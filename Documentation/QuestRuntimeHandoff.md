@@ -183,12 +183,15 @@ below for the exact count on each new capture). The car, road, storefront
 and passthrough were visible. The packaged APK had one 9,429/0 startup capture,
 later 9,448/9,348; seven captures on the next cold launch had both eyes.
 Keep the startup failure open. Desk placement does not establish floor lock.
-**Quest placement crash, still unattributed (Nov 26).** The Nov 24 tombstone
+**Quest placement crash: single-target mesh draw (Nov 26).** The Nov 24 tombstone
 (PID 27819, TID 27849, embedding ELF build ID
 `d743a6213cf0435dd663f298a661eb24d1906cae`) faults inside Qualcomm's
-graphics compiler during synchronous render-pipeline creation. Neither a
-pipeline descriptor nor a successful physical select was recorded in that
-process's final app log. The later N-API teardown crash has a different PID.
+graphics compiler during synchronous render-pipeline creation. The native call
+retains a 1,020-byte serialized descriptor (libc++ string in frame 23),
+render-pipeline ID (13, epoch 1), a 69-byte label, one color target, three
+vertex bindings and reverse-depth comparison. The partial JSON includes a
+12-byte vertex stride and location 0 as float32x3. No shader source or
+physical select was logged by this PID. The later N-API teardown crash has a different PID.
 On the same Quest, forcing the **shared pre-pass** gave these controls:
 
 | Native renderer / JS | Placement and coverage | Instrumented calls returned |
@@ -205,9 +208,29 @@ inputs, including the Hill Valley GLB and KTX textures, matched the archived
 iOS build byte-for-byte. The visibility fragment
 (`b0859a94`), geometry reduction (`47ca077a`), both R8 blurs (`8c799275`,
 `84527396`) and surface combine (`7ecb0c0d`) returned in the archived
-selection replay. These are finished-WGSL fingerprints, not driver cache keys.
-The replays had no physical input source. Don't infer a fix in the WGSL, Naga,
-or Babylon from these controls. A stereo capture also showed a doubled doorway
+selection replay. The only matches for the surviving vertex layout, label
+length and target count in the full Touch replay were the two windings of
+`skel_controller_materials_controllerMTL` (PBR `29beac44` / `ab631d1b`,
+RGBA8 + depth24plus-stencil8, 1 sample, cull none). Hill Valley's packed
+meshes use snorm16x4 at location 0. Do not equate a replay sequence number
+with the original wgpu registry ID, or call winding or three bindings causal:
+both stock variants also compiled. These are finished-WGSL fingerprints, not
+driver cache keys.
+
+Candidate mitigation: run `node Apps/scripts/diagnostics/interleaveQuestTouch.mjs
+INPUT.glb OUTPUT.glb` on the original Touch v2 left/right profile assets.
+This interleaves just the Touch GLB (POSITION/NORMAL/TEXCOORD_0,
+stride 32, offsets 0/12/24). On Quest this preserved both PBR hashes and all
+23 accessors and two embedded images byte-for-byte per hand, with one binding instead
+of three. Both controller modules passed Naga 30.0.2 and offline SPIR-V 1.3
+validation for Vulkan 1.1. The fragment uses front-facing for two-sided
+normals; do not merge the two windings. On the original embedding, all 46
+instrumented pipelines returned after replaying the Touch input with the
+interleaved model. Startup also reports an unrelated internal-video pipeline
+validation error (TEXTURE_EXTERNAL). The regular geometry-buffer GT-VBAO run passed the doorway pixel
+check (7,289 left / 7,573 right); a shared-prepass capture had zero in both.
+These desk replays had no physical input source. Do not ship a global shader
+change or disable AO on this evidence. A stereo capture also showed a doubled doorway
 on the right despite passing the doorway-presence check. Keep that separate.
 
 To capture an actual trigger without rebuilding, push

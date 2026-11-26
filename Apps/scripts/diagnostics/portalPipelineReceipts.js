@@ -7,6 +7,20 @@
         const modules = new WeakMap();
         const createModule = device.createShaderModule;
         const createPipeline = device.createRenderPipeline;
+        let draw;
+        const prototype = globalThis.BABYLON?.SubMesh?.prototype;
+        if (prototype?.render) {
+            const render = prototype.render;
+            prototype.render = function (...args) {
+                const previousDraw = draw;
+                draw = this;
+                try {
+                    return render.apply(this, args);
+                } finally {
+                    draw = previousDraw;
+                }
+            };
+        }
         let sequence = 0;
         device.createShaderModule = function (descriptor) {
             const module = createModule.call(this, descriptor);
@@ -25,6 +39,12 @@
             const fragment = descriptor.fragment;
             const state = {
                 label: descriptor.label,
+                mesh: draw?.getMesh()?.name,
+                material: draw?.getMaterial()?.name,
+                buffers: Array.isArray(descriptor.vertex.buffers) ? descriptor.vertex.buffers.map(b => b && [b.arrayStride,
+                    Array.isArray(b.attributes) ? b.attributes.map(a => [a.shaderLocation, a.format, a.offset]) : undefined]) : undefined,
+                winding: descriptor.primitive?.frontFace ?? "ccw",
+                cull: descriptor.primitive?.cullMode ?? "none",
                 vertex: modules.get(descriptor.vertex.module),
                 fragment: fragment && modules.get(fragment.module),
                 targets: Array.isArray(fragment?.targets) ? fragment.targets.map(t => t && [t.format, t.writeMask ?? 15, !!t.blend]) : undefined,
