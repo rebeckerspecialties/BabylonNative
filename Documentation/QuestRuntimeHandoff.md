@@ -183,10 +183,43 @@ below for the exact count on each new capture). The car, road, storefront
 and passthrough were visible. The packaged APK had one 9,429/0 startup capture,
 later 9,448/9,348; seven captures on the next cold launch had both eyes.
 Keep the startup failure open. Desk placement does not establish floor lock.
-An older Quest crash entered Qualcomm's graphics-pipeline compiler after
-selection; its trace did not identify the effect. Current f32 AO, geometry,
-blur and combine all compiled. Do not diagnose an unsupported workgroup
-size from that stack. Patch 0011 remains necessary to bind the right eye.
+**Quest placement crash, still unattributed (Nov 26).** The Nov 24 tombstone
+(PID 27819, TID 27849, embedding ELF build ID
+`d743a6213cf0435dd663f298a661eb24d1906cae`) faults inside Qualcomm's
+graphics compiler during synchronous render-pipeline creation. Neither a
+pipeline descriptor nor a successful physical select was recorded in that
+process's final app log. The later N-API teardown crash has a different PID.
+On the same Quest, forcing the **shared pre-pass** gave these controls:
+
+| Native renderer / JS | Placement and coverage | Instrumented calls returned |
+| --- | --- | ---: |
+| Installed `03c8116bd56ed2ad7a5630b379d0fe673ff1c64b` / installed | Desk placement | 26/26 |
+| Recovered Nov 24 renderer / installed | Desk placement | 27/27 |
+| Recovered renderer / archived Nov 24 Babylon and AO scripts | Two-minute warm-up; then off-frustum materials included | 28/28 |
+| Same archived stack | Render marker, replay page select in an XR frame | 30/30 |
+| Same archived stack | Same select with official right Touch GLB visible | 43/43 |
+| Same archived stack | Babylon Touch v2 profile, pointer observers, gamepad press/release and page select | 46/46 |
+
+All six runs reached post-placement frame submissions. The 108 compared scene
+inputs, including the Hill Valley GLB and KTX textures, matched the archived
+iOS build byte-for-byte. The visibility fragment
+(`b0859a94`), geometry reduction (`47ca077a`), both R8 blurs (`8c799275`,
+`84527396`) and surface combine (`7ecb0c0d`) returned in the archived
+selection replay. These are finished-WGSL fingerprints, not driver cache keys.
+The replays had no physical input source. Don't infer a fix in the WGSL, Naga,
+or Babylon from these controls. A stereo capture also showed a doubled doorway
+on the right despite passing the doorway-presence check. Keep that separate.
+
+To capture an actual trigger without rebuilding, push
+`Apps/scripts/diagnostics/portalPipelineReceipts.js` to
+`/sdcard/Android/data/com.android.babylonnative.playground/files/`; insert its
+`file:///sdcard/Android/data/com.android.babylonnative.playground/files/portalPipelineReceipts.js`
+URL after the manual prelude in the explicit `gt-vbao` launch. Start
+`adb logcat -T 1 -v threadtime -s BabylonNative libc DEBUG` **before** launch;
+require `portal-pipeline:installed`, capture through placement, and pair
+`begin`/`returned` by PID and ID. A returned pipeline alone is not validation
+success; check WebGPU errors and subsequent submissions. Do not enable the
+logger for performance runs. Patch 0011 remains necessary to bind the right eye.
 With stock shared-prepass SSAO2
 the main MRT contains color, normals and depth for both eyes, but the doorway
 is missing from the display. The combine's saved scene color and AO are nonzero;
