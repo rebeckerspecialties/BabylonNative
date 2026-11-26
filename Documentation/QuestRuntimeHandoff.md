@@ -5,6 +5,15 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
 
 ## Known-good inputs
 
+- **Quest 1 passthrough projection:** check an entire fixed-pose, post-placement
+  side-by-side display recording with `node Apps/scripts/checkQuestPortalEyes.mjs capture.mp4`.
+  The asynchronous baseline lost the complete right doorway in 31/186 frames.
+  A GPU memory barrier still lost 32/361 complete and 20 partial right doorways.
+  Waiting outside the context mutex for the final projection submission had
+  zero complete or partial losses in 1,559 captured frames (22 seconds).
+  The app was rendering only 4–5 new frames/s. Separately test floor lock
+  under translation; compositor frames are not independent app frames.
+
 - To make the Playground icon launch Hill Valley, build Android Release with
   `"-PplaygroundDefaultArgs=$(sh Apps/scripts/runPortalAr.sh print:quest1)"`.
   Explicit intent arguments still win. Test the icon with a normal MAIN launch:
