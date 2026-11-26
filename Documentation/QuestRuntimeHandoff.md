@@ -155,6 +155,44 @@ To correlate GC, enable `debug.babylon.gc=1` for a separate run, retain
 and restart before timing. A 24/72 direct VP9 run had nine steady render-isolate
 collections but none overlapping its four late callbacks or dispatch waits.
 The decoder wrote to the compositor Surface; there were zero app movie uploads.
+
+V8 drains Node-API finalizers in a separate runtime task after GC (#2056).
+For a diagnostic process, set `debug.babylon.finalizers=1` before launch and retain
+the `BabylonFinalize` tag. Group by PID and render-isolate TID, not the compositor
+thread. Run `node Apps/scripts/summarizeQuestFinalizers.mjs LOG PID TID "Education checkpoint"`.
+Use `debug.babylon.fin_detail=1` (callback clocks and ELF offsets) and
+`debug.babylon.fin_heap=1` (process-wide net allocator bytes) only in a separate
+attribution run. Restore the properties and restart before ordinary timing.
+On Quest 1, 20 batch-only drains after the education checkpoint cost 4.01–9.34 ms
+wall (median 7.37 ms; median thread CPU 7.28 ms). Their median initial queue
+was 2,873 entries; the drain began a median 13.53 ms after V8's GC epilogue.
+In a separate detailed capture, no single callback exceeded 0.672 ms. The most expensive callbacks in some batches
+resolved to native GPU handles or XR subimages; a slowest-callback address
+does not identify the most frequent allocation type. Compare against XR frame
+intervals: most of the first 24 predicted gaps did not overlap a drain.
+
+Run the same packaged Hill Valley scene with `sh Apps/scripts/runPortalAr.sh
+adb:SERIAL` on Android or the iOS UDID on Apple. With detected planes it
+settles on a semantic floor; without them a tracked-pointer select confirms
+the position on local-floor. A reference floor is not a detected plane.
+The XS Max placed with shared-prepass GT-VBAO and passed physical inspection.
+Quest 1 defaults to `gt-vbao-geometry`: the same 12-sample cosine shader
+and R8 filter, with separate geometry-buffer inputs. On the Release desk
+comparison, the doorway had 9,290/9,320 pixels left/right (see the check
+below for the exact count on each new capture). The car, road, storefront
+and passthrough were visible. The packaged APK had one 9,429/0 startup capture,
+later 9,448/9,348; seven captures on the next cold launch had both eyes.
+Keep the startup failure open. Desk placement does not establish floor lock.
+An older Quest crash entered Qualcomm's graphics-pipeline compiler after
+selection; its trace did not identify the effect. Current f32 AO, geometry,
+blur and combine all compiled. Do not diagnose an unsupported workgroup
+size from that stack. Patch 0011 remains necessary to bind the right eye.
+With stock shared-prepass SSAO2
+the main MRT contains color, normals and depth for both eyes, but the doorway
+is missing from the display. The combine's saved scene color and AO are nonzero;
+a constant-color marker in its final shader is also missing. Direct WebGPU commands,
+per-eye clears and resizing did not restore it. For the fixed desk view, run
+`node Apps/scripts/checkQuestPortalEyes.mjs CAPTURE.png` (requires FFmpeg).
 Do not launch Factotum over a still-active Samples
 session for the education check: Android can resume Factotum and advance the
 tour while the display continues showing Samples. Test normal app handoff
