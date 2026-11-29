@@ -3097,9 +3097,9 @@ namespace Babylon::Plugins::NativeWebGPU
             pass.Set("end", MakeGpuFunction(env, [](const Napi::CallbackInfo& info) {
                 const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::ComputePass);
                 babylon_wgpu_native_compute_pass_end(passId);
-                if (receiver)
+                if (auto* state = GetNativeHandleState(info.This()))
                 {
-                    receiver->Id = 0;
+                    state->Id = 0;
                 }
             }));
             pass.Set("pushDebugGroup", noOp);
