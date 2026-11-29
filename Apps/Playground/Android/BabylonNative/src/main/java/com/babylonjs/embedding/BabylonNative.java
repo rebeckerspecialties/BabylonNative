@@ -124,6 +124,9 @@ public final class BabylonNative {
     /** Returns an opaque handle; release with {@link #viewDetach(long)}. */
     public static native long viewAttach(long runtimeHandle, Surface surface);
 
+    /** Attach without a window presentation target. Resize before the first frame. */
+    public static native long viewAttachOffscreen(long runtimeHandle);
+
     public static native void viewDetach(long handle);
 
     public static native void viewRenderFrame(long handle);
