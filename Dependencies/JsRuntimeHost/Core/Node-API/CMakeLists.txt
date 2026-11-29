@@ -165,6 +165,8 @@ if(NAPI_BUILD_ABI)
             else()
                 list(APPEND INCLUDE_DIRECTORIES PUBLIC "${V8_ANDROID_DIR}/include")
                 list(APPEND LINK_LIBRARIES PUBLIC "${V8_ANDROID_DIR}/jni/${ANDROID_ABI}/libv8android.so")
+                # The Android V8 finalizer timing in env_v8.cc uses liblog.
+                list(APPEND LINK_LIBRARIES PRIVATE log)
             endif()
         elseif(WIN32)
             set_cpu_platform_arch()
