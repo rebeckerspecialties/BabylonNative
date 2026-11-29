@@ -103,8 +103,17 @@ TEST(GraphicsWgpuFrameCompletion, CallbackBetweenFramesWaitsForTheNextFrame)
     entered.get_future().wait();
     EXPECT_EQ(result.wait_for(std::chrono::milliseconds{100}), std::future_status::timeout);
     device.StartRenderingCurrentFrame();
-    EXPECT_EQ(result.wait_for(std::chrono::seconds{30}), std::future_status::ready);
     device.FinishRenderingCurrentFrame();
+    // A closed-gate request belongs to this frame even if Finish wins the mutex
+    // before the worker wakes. Do not give the worker an artificial head start.
+    const auto admitted = result.wait_for(std::chrono::seconds{0});
+    EXPECT_EQ(admitted, std::future_status::ready);
+    if (admitted != std::future_status::ready)
+    {
+        device.StartRenderingCurrentFrame();
+        result.wait();
+        device.FinishRenderingCurrentFrame();
+    }
 }
 
 TEST(GraphicsWgpuFrameCompletion, NonblockingAcquisitionDefersClosedFramesWithoutStrandingScopes)
