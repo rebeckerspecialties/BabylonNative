@@ -420,20 +420,26 @@ namespace Babylon::Plugins::NativeWebGPU
             auto device = ResourceMethod ? std::shared_ptr<NativeDeviceState>{} : g_activeDevice;
             return Napi::Function::New(env, [device, callback = std::move(callback)](const Napi::CallbackInfo& info) -> Napi::Value {
                 auto owner = device;
+                NativeHandleState* receiver{};
                 if constexpr (ResourceMethod)
                 {
                     // Shared prototype methods are installed before devices exist.
-                    auto* handle = GetNativeHandleState(info.This());
-                    owner = handle ? handle->Device : nullptr;
+                    receiver = GetNativeHandleState(info.This());
+                    owner = receiver ? receiver->Device : nullptr;
                 }
                 DeviceCall call{owner};
                 auto registry = owner ? owner->Registry.lock() : nullptr;
                 try
                 {
                     Napi::Value result = info.Env().Undefined();
-                    if constexpr (std::is_void_v<std::invoke_result_t<Callback, const Napi::CallbackInfo&>>)
-                        callback(info);
-                    else result = callback(info);
+                    auto invoke = [&]() -> decltype(auto) {
+                        if constexpr (std::is_invocable_v<Callback, const Napi::CallbackInfo&, NativeHandleState*>)
+                            return callback(info, receiver);
+                        else
+                            return callback(info);
+                    };
+                    if constexpr (std::is_void_v<decltype(invoke())>) invoke();
+                    else result = invoke();
                     if (registry) registry->Drain(info.Env());
                     return result;
                 }
@@ -961,11 +967,6 @@ namespace Babylon::Plugins::NativeWebGPU
             }
 
             auto object = value.As<Napi::Object>();
-            if (!object.Has(JS_NATIVE_HANDLE_NAME))
-            {
-                return nullptr;
-            }
-
             auto handleValue = object.Get(JS_NATIVE_HANDLE_NAME);
             if (!handleValue.IsExternal())
             {
@@ -987,14 +988,18 @@ namespace Babylon::Plugins::NativeWebGPU
             return !state.Device || !state.Device->Destroyed;
         }
 
-        uint64_t GetNativeHandleId(const Napi::Value& value, NativeResourceKind expectedKind)
+        uint64_t GetNativeHandleId(Napi::Env env, NativeHandleState* state, NativeResourceKind expectedKind)
         {
-            auto* state = GetNativeHandleState(value);
-            if (state == nullptr || state->Id == 0 || state->Kind != expectedKind || !ValidateHandleOwner(value.Env(), *state))
+            if (state == nullptr || state->Id == 0 || state->Kind != expectedKind || !ValidateHandleOwner(env, *state))
             {
                 return 0;
             }
             return state->Id;
+        }
+
+        uint64_t GetNativeHandleId(const Napi::Value& value, NativeResourceKind expectedKind)
+        {
+            return GetNativeHandleId(value.Env(), GetNativeHandleState(value), expectedKind);
         }
 
         void DestroyNativeHandleState(NativeHandleState* state)
@@ -2662,16 +2667,16 @@ namespace Babylon::Plugins::NativeWebGPU
             auto pass = env.Global().Get("GPURenderPassEncoder").As<Napi::Object>().Get("prototype").As<Napi::Object>();
             auto noOp = GetNoOpFunction(env);
 
-            pass.Set("setPipeline", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("setPipeline", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto pipelineId = info.Length() > 0 ? GetNativeHandleId(info[0], NativeResourceKind::RenderPipeline) : 0;
                 if (babylon_wgpu_native_render_pass_set_pipeline(passId, pipelineId))
                 {
                     MarkDrawRequestedCallback(info);
                 }
             }));
-            pass.Set("setBindGroup", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("setBindGroup", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto index = info.Length() > 0 ? ToUint32(info[0], 0) : 0;
                 const auto bindGroupId = info.Length() > 1 ? GetNativeHandleId(info[1], NativeResourceKind::BindGroup) : 0;
                 auto dynamicOffsets = GetDynamicOffsets(info);
@@ -2682,41 +2687,41 @@ namespace Babylon::Plugins::NativeWebGPU
                     dynamicOffsets.empty() ? nullptr : dynamicOffsets.data(),
                     dynamicOffsets.size());
             }));
-            pass.Set("setVertexBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("setVertexBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto slot = info.Length() > 0 ? ToUint32(info[0], 0) : 0;
                 const auto bufferId = info.Length() > 1 ? GetNativeHandleId(info[1], NativeResourceKind::Buffer) : 0;
                 const auto offset = info.Length() > 2 && info[2].IsNumber() ? static_cast<uint64_t>(std::max<int64_t>(0, info[2].As<Napi::Number>().Int64Value())) : 0;
                 const auto size = info.Length() > 3 && info[3].IsNumber() ? static_cast<uint64_t>(std::max<int64_t>(0, info[3].As<Napi::Number>().Int64Value())) : UINT64_MAX;
                 babylon_wgpu_native_render_pass_set_vertex_buffer(passId, slot, bufferId, offset, size);
             }));
-            pass.Set("setIndexBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("setIndexBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto bufferId = info.Length() > 0 ? GetNativeHandleId(info[0], NativeResourceKind::Buffer) : 0;
                 const auto format = info.Length() > 1 && info[1].IsString() ? info[1].As<Napi::String>().Utf8Value() : std::string{"uint16"};
                 const auto offset = info.Length() > 2 && info[2].IsNumber() ? static_cast<uint64_t>(std::max<int64_t>(0, info[2].As<Napi::Number>().Int64Value())) : 0;
                 const auto size = info.Length() > 3 && info[3].IsNumber() ? static_cast<uint64_t>(std::max<int64_t>(0, info[3].As<Napi::Number>().Int64Value())) : UINT64_MAX;
                 babylon_wgpu_native_render_pass_set_index_buffer(passId, bufferId, format.c_str(), offset, size);
             }));
-            pass.Set("setViewport", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("setViewport", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto f = [&info](size_t index, double fallback) {
                     return info.Length() > index && info[index].IsNumber() ? info[index].As<Napi::Number>().DoubleValue() : fallback;
                 };
                 babylon_wgpu_native_render_pass_set_viewport(passId, static_cast<float>(f(0, 0)), static_cast<float>(f(1, 0)), static_cast<float>(f(2, 1)), static_cast<float>(f(3, 1)), static_cast<float>(f(4, 0)), static_cast<float>(f(5, 1)));
             }));
-            pass.Set("setScissorRect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("setScissorRect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto scissor = ReadScissorRect(info);
                 babylon_wgpu_native_render_pass_set_scissor_rect(passId, scissor.X, scissor.Y, scissor.Width, scissor.Height);
             }));
-            pass.Set("setStencilReference", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
+            pass.Set("setStencilReference", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
                 babylon_wgpu_native_render_pass_set_stencil_reference(
-                    GetNativeHandleId(info.This(), NativeResourceKind::RenderPass),
+                    GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass),
                     info.Length() > 0 ? ToUint32(info[0], 0) : 0);
             }));
-            pass.Set("setBlendConstant", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("setBlendConstant", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 double r{}, g{}, b{}, a{1.0};
                 if (info.Length() > 0 && info[0].IsObject())
                 {
@@ -2728,8 +2733,8 @@ namespace Babylon::Plugins::NativeWebGPU
                 }
                 babylon_wgpu_native_render_pass_set_blend_constant(passId, r, g, b, a);
             }));
-            pass.Set("draw", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("draw", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 if (babylon_wgpu_native_render_pass_draw(
                         passId,
                         info.Length() > 0 ? ToUint32(info[0], 0) : 0,
@@ -2740,8 +2745,8 @@ namespace Babylon::Plugins::NativeWebGPU
                     MarkDrawCallCallback(info);
                 }
             }));
-            pass.Set("drawIndexed", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("drawIndexed", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 if (babylon_wgpu_native_render_pass_draw_indexed(
                         passId,
                         info.Length() > 0 ? ToUint32(info[0], 0) : 0,
@@ -2753,8 +2758,8 @@ namespace Babylon::Plugins::NativeWebGPU
                     MarkDrawCallCallback(info);
                 }
             }));
-            pass.Set("drawIndirect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("drawIndirect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto bufferId = info.Length() > 0 ? GetNativeHandleId(info[0], NativeResourceKind::Buffer) : 0;
                 const auto offset = info.Length() > 1 && info[1].IsNumber()
                     ? static_cast<uint64_t>(std::max<int64_t>(0, info[1].As<Napi::Number>().Int64Value()))
@@ -2764,8 +2769,8 @@ namespace Babylon::Plugins::NativeWebGPU
                     MarkDrawCallCallback(info);
                 }
             }));
-            pass.Set("drawIndexedIndirect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("drawIndexedIndirect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto bufferId = info.Length() > 0 ? GetNativeHandleId(info[0], NativeResourceKind::Buffer) : 0;
                 const auto offset = info.Length() > 1 && info[1].IsNumber()
                     ? static_cast<uint64_t>(std::max<int64_t>(0, info[1].As<Napi::Number>().Int64Value()))
@@ -2775,8 +2780,8 @@ namespace Babylon::Plugins::NativeWebGPU
                     MarkDrawCallCallback(info);
                 }
             }));
-            pass.Set("multiDrawIndirect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("multiDrawIndirect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto bufferId = info.Length() > 0 ? GetNativeHandleId(info[0], NativeResourceKind::Buffer) : 0;
                 const auto offset = info.Length() > 1 && info[1].IsNumber()
                     ? static_cast<uint64_t>(std::max<int64_t>(0, info[1].As<Napi::Number>().Int64Value()))
@@ -2787,8 +2792,8 @@ namespace Babylon::Plugins::NativeWebGPU
                     MarkMultiDrawCalls(count);
                 }
             }));
-            pass.Set("multiDrawIndexedIndirect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("multiDrawIndexedIndirect", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto bufferId = info.Length() > 0 ? GetNativeHandleId(info[0], NativeResourceKind::Buffer) : 0;
                 const auto offset = info.Length() > 1 && info[1].IsNumber()
                     ? static_cast<uint64_t>(std::max<int64_t>(0, info[1].As<Napi::Number>().Int64Value()))
@@ -2799,8 +2804,8 @@ namespace Babylon::Plugins::NativeWebGPU
                     MarkMultiDrawCalls(count);
                 }
             }));
-            pass.Set("_recordCommands", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("_recordCommands", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) -> Napi::Value {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 if (passId == 0 || info.Length() == 0 || !info[0].IsTypedArray())
                 {
                     return Napi::Boolean::New(info.Env(), false);
@@ -2835,13 +2840,13 @@ namespace Babylon::Plugins::NativeWebGPU
 
                 return Napi::Boolean::New(info.Env(), false);
             }));
-            pass.Set("executeBundles", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
+            pass.Set("executeBundles", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
                 if (info.Length() == 0 || !info[0].IsArray())
                 {
                     return;
                 }
 
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 const auto bundles = info[0].As<Napi::Array>();
                 uint64_t bundledDrawCalls{};
 
@@ -2883,12 +2888,12 @@ namespace Babylon::Plugins::NativeWebGPU
             pass.Set("pushDebugGroup", noOp);
             pass.Set("popDebugGroup", noOp);
             pass.Set("insertDebugMarker", noOp);
-            pass.Set("end", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::RenderPass);
+            pass.Set("end", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto passId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::RenderPass);
                 babylon_wgpu_native_render_pass_end(passId);
-                if (auto* state = GetNativeHandleState(info.This()))
+                if (receiver)
                 {
-                    state->Id = 0;
+                    receiver->Id = 0;
                 }
             }));
         }
@@ -3092,9 +3097,9 @@ namespace Babylon::Plugins::NativeWebGPU
             pass.Set("end", MakeGpuFunction(env, [](const Napi::CallbackInfo& info) {
                 const auto passId = GetNativeHandleId(info.This(), NativeResourceKind::ComputePass);
                 babylon_wgpu_native_compute_pass_end(passId);
-                if (auto* state = GetNativeHandleState(info.This()))
+                if (receiver)
                 {
-                    state->Id = 0;
+                    receiver->Id = 0;
                 }
             }));
             pass.Set("pushDebugGroup", noOp);
@@ -3120,9 +3125,9 @@ namespace Babylon::Plugins::NativeWebGPU
         {
             auto encoder = env.Global().Get("GPUCommandEncoder").As<Napi::Object>().Get("prototype").As<Napi::Object>();
             auto noOp = GetNoOpFunction(env);
-            encoder.Set("beginRenderPass", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
+            encoder.Set("beginRenderPass", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) -> Napi::Value {
                 g_renderPassBeginCount.fetch_add(1, std::memory_order_relaxed);
-                const auto encoderId = GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder);
+                const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
                 const auto descriptorJson = info.Length() > 0 && info[0].IsObject() ? ToJson(info[0]) : std::string{"{}"};
                 if (IsWebGpuTraceEnabled())
                 {
@@ -3135,8 +3140,8 @@ namespace Babylon::Plugins::NativeWebGPU
                 }
                 return CreateGpuRenderPassEncoder(info.Env(), passId);
             }));
-            encoder.Set("beginComputePass", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
-                const auto encoderId = GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder);
+            encoder.Set("beginComputePass", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) -> Napi::Value {
+                const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
                 const auto descriptorJson = info.Length() > 0 && info[0].IsObject() ? ToJson(info[0]) : std::string{"{}"};
                 const auto passId = babylon_wgpu_native_command_encoder_begin_compute_pass(encoderId, descriptorJson.c_str());
                 if (passId == 0)
@@ -3146,7 +3151,7 @@ namespace Babylon::Plugins::NativeWebGPU
                 return CreateGpuComputePassEncoder(info.Env(), passId);
             }));
 
-            encoder.Set("resolveQuerySet", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
+            encoder.Set("resolveQuerySet", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
                 if (info.Length() < 5)
                 {
                     throw Napi::TypeError::New(info.Env(), "GPUCommandEncoder.resolveQuerySet requires five arguments.");
@@ -3159,12 +3164,12 @@ namespace Babylon::Plugins::NativeWebGPU
                 {
                     throw Napi::TypeError::New(info.Env(), "Query range exceeds GPUSize32.");
                 }
-                babylon_wgpu_native_resolve_query_set(GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder),
+                babylon_wgpu_native_resolve_query_set(GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder),
                     GetNativeHandleId(info[0], NativeResourceKind::QuerySet), static_cast<uint32_t>(*first), static_cast<uint32_t>(*count),
                     GetNativeHandleId(info[3], NativeResourceKind::Buffer), *offset);
             }));
-            encoder.Set("copyBufferToBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto encoderId = GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder);
+            encoder.Set("copyBufferToBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
                 const auto sourceId = info.Length() > 0 ? GetNativeHandleId(info[0], NativeResourceKind::Buffer) : 0;
                 const bool shorthand = info.Length() > 1 && GetNativeHandleState(info[1]) != nullptr;
                 const auto sourceOffset = shorthand ? std::optional<size_t>{0} : ReadGpuSizeArgument(info, 1, 0, "sourceOffset", "GPUCommandEncoder.copyBufferToBuffer");
@@ -3176,29 +3181,29 @@ namespace Babylon::Plugins::NativeWebGPU
                 const auto size = ReadGpuSizeArgument(info, shorthand ? 2 : 4, remaining, "size", "GPUCommandEncoder.copyBufferToBuffer");
                 if (size) babylon_wgpu_native_command_encoder_copy_buffer_to_buffer(encoderId, sourceId, *sourceOffset, destinationId, *destinationOffset, *size);
             }));
-            encoder.Set("copyTextureToTexture", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto encoderId = GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder);
+            encoder.Set("copyTextureToTexture", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
                 const auto sourceJson = info.Length() > 0 ? ToJson(info[0]) : std::string{"{}"};
                 const auto destinationJson = info.Length() > 1 ? ToJson(info[1]) : std::string{"{}"};
                 const auto sizeJson = info.Length() > 2 ? ToJson(info[2]) : std::string{"{}"};
                 babylon_wgpu_native_command_encoder_copy_texture_to_texture(encoderId, sourceJson.c_str(), destinationJson.c_str(), sizeJson.c_str());
             }));
-            encoder.Set("copyTextureToBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto encoderId = GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder);
+            encoder.Set("copyTextureToBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
                 const auto sourceJson = info.Length() > 0 ? ToJson(info[0]) : std::string{"{}"};
                 const auto destinationJson = info.Length() > 1 ? ToJson(info[1]) : std::string{"{}"};
                 const auto sizeJson = info.Length() > 2 ? ToJson(info[2]) : std::string{"{}"};
                 babylon_wgpu_native_command_encoder_copy_texture_to_buffer(encoderId, sourceJson.c_str(), destinationJson.c_str(), sizeJson.c_str());
             }));
-            encoder.Set("copyBufferToTexture", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto encoderId = GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder);
+            encoder.Set("copyBufferToTexture", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
                 const auto sourceJson = info.Length() > 0 ? ToJson(info[0]) : std::string{"{}"};
                 const auto destinationJson = info.Length() > 1 ? ToJson(info[1]) : std::string{"{}"};
                 const auto sizeJson = info.Length() > 2 ? ToJson(info[2]) : std::string{"{}"};
                 babylon_wgpu_native_command_encoder_copy_buffer_to_texture(encoderId, sourceJson.c_str(), destinationJson.c_str(), sizeJson.c_str());
             }));
-            encoder.Set("clearBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) {
-                const auto encoderId = GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder);
+            encoder.Set("clearBuffer", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
                 const auto bufferId = info.Length() > 0 ? GetNativeHandleId(info[0], NativeResourceKind::Buffer) : 0;
                 const auto offset = info.Length() > 1 && info[1].IsNumber()
                     ? static_cast<uint64_t>(std::max<int64_t>(0, info[1].As<Napi::Number>().Int64Value()))
@@ -3212,12 +3217,12 @@ namespace Babylon::Plugins::NativeWebGPU
             encoder.Set("popDebugGroup", noOp);
             encoder.Set("insertDebugMarker", noOp);
 
-            encoder.Set("finish", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info) -> Napi::Value {
-                const auto encoderId = GetNativeHandleId(info.This(), NativeResourceKind::CommandEncoder);
+            encoder.Set("finish", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) -> Napi::Value {
+                const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
                 const auto commandBufferId = babylon_wgpu_native_command_encoder_finish(encoderId);
-                if (auto* state = GetNativeHandleState(info.This()))
+                if (receiver)
                 {
-                    state->Id = 0;
+                    receiver->Id = 0;
                 }
                 if (commandBufferId == 0)
                 {
