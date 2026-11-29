@@ -1,0 +1,133 @@
+diff --git a/wgpu-hal/src/vulkan/adapter.rs b/wgpu-hal/src/vulkan/adapter.rs
+index 196daf4c5..0abe98fc5 100644
+--- a/wgpu-hal/src/vulkan/adapter.rs
++++ b/wgpu-hal/src/vulkan/adapter.rs
+@@ -2614,6 +2614,14 @@ impl super::Adapter {
+         } else {
+             None
+         };
++        let maintenance1_fn = if self.phd_capabilities.device_api_version < vk::API_VERSION_1_1 {
++            Some(khr::maintenance1::Device::new(
++                &self.instance.raw,
++                &raw_device,
++            ))
++        } else {
++            None
++        };
+         let timeline_semaphore_fn = if enabled_extensions.contains(&khr::timeline_semaphore::NAME) {
+             Some(super::ExtensionFn::Extension(
+                 khr::timeline_semaphore::Device::new(&self.instance.raw, &raw_device),
+@@ -2912,6 +2920,7 @@ impl super::Adapter {
+             physical_device: self.raw,
+             enabled_extensions: enabled_extensions.into(),
+             extension_fns: super::DeviceExtensionFunctions {
++                maintenance1: maintenance1_fn,
+                 debug_utils: debug_utils_fn,
+                 draw_indirect_count: indirect_count_fn,
+                 timeline_semaphore: timeline_semaphore_fn,
+diff --git a/wgpu-hal/src/vulkan/command.rs b/wgpu-hal/src/vulkan/command.rs
+index 3ea853e67..22420caa0 100644
+--- a/wgpu-hal/src/vulkan/command.rs
++++ b/wgpu-hal/src/vulkan/command.rs
+@@ -4,7 +4,7 @@ use ash::vk;
+ use core::{mem, ops::Range};
+ use hashbrown::hash_map::Entry;
+ 
+-const ALLOCATION_GRANULARITY: u32 = 16;
++const ALLOCATION_GRANULARITY: u32 = 1;
+ const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+ 
+ impl super::Texture {
+@@ -178,6 +178,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
+         I: Iterator<Item = super::CommandBuffer>,
+     {
+         self.temp.clear();
++        let unused = self.free.len();
+         self.free
+             .extend(cmd_bufs.into_iter().map(|cmd_buf| cmd_buf.raw));
+         self.free.append(&mut self.discarded);
+@@ -190,6 +191,25 @@ impl crate::CommandEncoder for super::CommandEncoder {
+                 .raw
+                 .reset_command_pool(self.raw, vk::CommandPoolResetFlags::default())
+         };
++        // Keep only what this encoding used, or the encoder holds its busiest
++        // submission's buffers for the life of the device. Mesa only returns
++        // their memory on a trim, not on free. Every buffer was just reset, so
++        // it doesn't matter which `unused` buffers are freed.
++        self.min_unused = self.min_unused.min(unused);
++        self.resets_since_trim += 1;
++        // Upstream default. Keep the v30 public backend-options structure unchanged.
++        if self.resets_since_trim < 64 {
++            return;
++        }
++        self.resets_since_trim = 0;
++        let unused = mem::replace(&mut self.min_unused, usize::MAX);
++        if unused > 0 {
++            let excess = self.free.split_off(self.free.len() - unused);
++            unsafe {
++                self.device.raw.free_command_buffers(self.raw, &excess);
++                self.device.trim_command_pool(self.raw);
++            }
++        }
+     }
+ 
+     unsafe fn transition_buffers<'a, T>(&mut self, barriers: T)
+diff --git a/wgpu-hal/src/vulkan/device.rs b/wgpu-hal/src/vulkan/device.rs
+index 948f77a58..64bd67aae 100644
+--- a/wgpu-hal/src/vulkan/device.rs
++++ b/wgpu-hal/src/vulkan/device.rs
+@@ -1394,6 +1394,8 @@ impl crate::Device for super::Device {
+             temp: super::Temp::default(),
+             free: Vec::new(),
+             discarded: Vec::new(),
++            min_unused: usize::MAX,
++            resets_since_trim: 0,
+             rpass_debug_marker_active: false,
+             end_of_pass_timer_query: None,
+             framebuffers: Default::default(),
+diff --git a/wgpu-hal/src/vulkan/mod.rs b/wgpu-hal/src/vulkan/mod.rs
+index 51e7414b6..ac3ea3559 100644
+--- a/wgpu-hal/src/vulkan/mod.rs
++++ b/wgpu-hal/src/vulkan/mod.rs
+@@ -328,6 +328,9 @@ struct DeviceExtensionFunctions {
+     mesh_shading: Option<ext::mesh_shader::Device>,
+     #[cfg_attr(not(unix), allow(dead_code))]
+     external_memory_fd: Option<khr::external_memory_fd::Device>,
++    /// `Some` on devices below Vulkan 1.1, where `vkTrimCommandPool` comes
++    /// from `VK_KHR_maintenance1` (which the adapter requires there).
++    maintenance1: Option<khr::maintenance1::Device>,
+ }
+ 
+ struct RayTracingDeviceExtensionFunctions {
+@@ -536,6 +539,20 @@ struct DeviceShared {
+     drop_guard: Option<crate::DropGuard>,
+ }
+ 
++impl DeviceShared {
++    /// Return the memory of a command pool's unused command buffers to the
++    /// driver (`vkTrimCommandPool`, core in 1.1, `VK_KHR_maintenance1` before).
++    unsafe fn trim_command_pool(&self, pool: vk::CommandPool) {
++        match &self.extension_fns.maintenance1 {
++            Some(ext) => unsafe { ext.trim_command_pool(pool, vk::CommandPoolTrimFlags::empty()) },
++            None => unsafe {
++                self.raw
++                    .trim_command_pool(pool, vk::CommandPoolTrimFlags::empty())
++            },
++        }
++    }
++}
++
+ impl Drop for DeviceShared {
+     fn drop(&mut self) {
+         for &raw in self.render_passes.lock().values() {
+@@ -1072,6 +1089,10 @@ pub struct CommandEncoder {
+     /// These could be in any Vulkan state except "pending".
+     discarded: Vec<vk::CommandBuffer>,
+ 
++    /// Fewest buffers left in `free` at any reset since the last trim.
++    min_unused: usize,
++    resets_since_trim: u32,
++
+     /// If this is true, the active renderpass enabled a debug span,
+     /// and needs to be disabled on renderpass close.
+     rpass_debug_marker_active: bool,
