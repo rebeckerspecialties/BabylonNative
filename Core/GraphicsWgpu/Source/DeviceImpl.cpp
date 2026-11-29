@@ -565,7 +565,9 @@ namespace Babylon::Graphics
 
         {
             std::unique_lock lock{m_frameSyncMutex};
-            m_frameSyncCV.wait(lock, [this] { return m_pendingFrameScopes == 0; });
+            // Initialization can complete in Finish without Start having opened the gate.
+            // In that case queued scopes belong to the next frame, not this one.
+            m_frameSyncCV.wait(lock, [this] { return m_frameBlocked || m_pendingFrameScopes == 0; });
             m_frameBlocked = true;
         }
 
@@ -695,8 +697,9 @@ namespace Babylon::Graphics
     void DeviceImpl::IncrementPendingFrameScopes()
     {
         std::unique_lock lock{m_frameSyncMutex};
-        m_frameSyncCV.wait(lock, [this] { return !m_frameBlocked; });
+        // Reserve before releasing the mutex so Finish cannot overtake a waking caller.
         ++m_pendingFrameScopes;
+        m_frameSyncCV.wait(lock, [this] { return !m_frameBlocked; });
     }
 
     void DeviceImpl::DecrementPendingFrameScopes()
