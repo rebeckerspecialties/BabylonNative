@@ -429,6 +429,7 @@ if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     endforeach()
     unset(_shader_wgpu_dependencies)
     FetchContent_MakeAvailable_With_Message(wgpu_shader_codegen)
+    include("${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/qualify-backports.cmake")
     execute_process(COMMAND git rev-parse HEAD
         WORKING_DIRECTORY "${wgpu_shader_codegen_SOURCE_DIR}"
         OUTPUT_VARIABLE _shader_source_revision OUTPUT_STRIP_TRAILING_WHITESPACE

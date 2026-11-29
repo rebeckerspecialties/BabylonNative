@@ -1,0 +1,351 @@
+diff --git a/wgpu-core/src/command/compute.rs b/wgpu-core/src/command/compute.rs
+index c4bc341be..79871ffec 100644
+--- a/wgpu-core/src/command/compute.rs
++++ b/wgpu-core/src/command/compute.rs
+@@ -708,7 +708,7 @@ pub(super) fn encode_compute_pass(
+ 
+         immediate_slots_set: Default::default(),
+ 
+-        intermediate_trackers: Tracker::new(
++        intermediate_trackers: device.tracker_pool.acquire(
+             device.ordered_buffer_usages,
+             device.ordered_texture_usages,
+         ),
+@@ -950,6 +950,7 @@ pub(super) fn encode_compute_pass(
+         &intermediate_trackers,
+         parent_state.snatch_guard,
+     );
++    device.tracker_pool.release(intermediate_trackers);
+     // Close the command encoder, and swap it with the previous.
+     parent_state
+         .raw_encoder
+diff --git a/wgpu-core/src/command/mod.rs b/wgpu-core/src/command/mod.rs
+index e61429e7b..1a6b03f15 100644
+--- a/wgpu-core/src/command/mod.rs
++++ b/wgpu-core/src/command/mod.rs
+@@ -928,10 +928,9 @@ impl CommandEncoder {
+                         api: EncodingApi::Undecided,
+                         label: label.to_string(),
+                     },
+-                    trackers: Tracker::new(
+-                        device.ordered_buffer_usages,
+-                        device.ordered_texture_usages,
+-                    ),
++                    trackers: device
++                        .tracker_pool
++                        .acquire(device.ordered_buffer_usages, device.ordered_texture_usages),
+                     buffer_memory_init_actions: Default::default(),
+                     texture_memory_actions: Default::default(),
+                     as_actions: Default::default(),
+diff --git a/wgpu-core/src/device/life.rs b/wgpu-core/src/device/life.rs
+index 322c85588..d493362c7 100644
+--- a/wgpu-core/src/device/life.rs
++++ b/wgpu-core/src/device/life.rs
+@@ -342,7 +342,7 @@ impl LifetimeTracker {
+                 // This involves actually decrementing the ref count of all command buffer
+                 // resources, so can be _very_ expensive.
+                 profiling::scope!("drop command buffer trackers");
+-                drop(encoder);
++                encoder.release();
+             }
+             work_done_closures.extend(a.work_done_closures);
+         }
+diff --git a/wgpu-core/src/device/queue.rs b/wgpu-core/src/device/queue.rs
+index 1c0ac264a..d00f64c6d 100644
+--- a/wgpu-core/src/device/queue.rs
++++ b/wgpu-core/src/device/queue.rs
+@@ -355,6 +355,18 @@ pub(crate) struct EncoderInFlight {
+     pub(crate) pending_blas_s: FastHashMap<TrackerIndex, Arc<Blas>>,
+ }
+ 
++impl EncoderInFlight {
++    pub(crate) fn release(mut self) {
++        let device = self.inner.device.clone();
++        let trackers = mem::replace(
++            &mut self.trackers,
++            Tracker::new(wgt::BufferUses::empty(), wgt::TextureUses::empty()),
++        );
++        drop(self);
++        device.tracker_pool.release(trackers);
++    }
++}
++
+ /// A private command encoder for writes made directly on the device
+ /// or queue.
+ ///
+@@ -474,7 +486,10 @@ impl PendingWrites {
+                     api: crate::command::EncodingApi::InternalUse,
+                     label: "(wgpu internal) PendingWrites command encoder".into(),
+                 },
+-                trackers: Tracker::new(device.ordered_buffer_usages, device.ordered_texture_usages),
++                // Taken from the pool because `EncoderInFlight::release` returns it there.
++                trackers: device
++                    .tracker_pool
++                    .acquire(device.ordered_buffer_usages, device.ordered_texture_usages),
+                 temp_resources: mem::take(&mut self.temp_resources),
+                 _indirect_draw_validation_resources: crate::indirect_validation::DrawResources::new(
+                     device.clone(),
+diff --git a/wgpu-core/src/device/resource.rs b/wgpu-core/src/device/resource.rs
+index 2e09f25f3..f0d268127 100644
+--- a/wgpu-core/src/device/resource.rs
++++ b/wgpu-core/src/device/resource.rs
+@@ -54,7 +54,7 @@ use crate::{
+     resource_log,
+     snatch::{SnatchGuard, SnatchLock, Snatchable},
+     timestamp_normalization::TIMESTAMP_NORMALIZATION_BUFFER_USES,
+-    track::{BindGroupStates, DeviceTracker, TrackerIndexAllocators, UsageScope, UsageScopePool},
++    track::{BindGroupStates, DeviceTracker, TrackerIndexAllocators, TrackerPool, UsageScope, UsageScopePool},
+     validation::{self, check_color_attachment_count, PassthroughInterface, ShaderMetaData},
+     weak_vec::WeakVec,
+     FastHashMap, LabelHelpers, OnceCellOrLock,
+@@ -273,6 +273,7 @@ pub struct Device {
+     pub(crate) instance_flags: wgt::InstanceFlags,
+     pub(crate) deferred_destroy: Mutex<Vec<DeferredDestroy>>,
+     pub(crate) usage_scopes: UsageScopePool,
++    pub(crate) tracker_pool: TrackerPool,
+     pub(crate) indirect_validation: Option<crate::indirect_validation::IndirectValidation>,
+     // Optional so that we can late-initialize this after the queue is created.
+     pub(crate) timestamp_normalizer:
+@@ -558,6 +559,7 @@ impl Device {
+             instance_flags,
+             deferred_destroy: Mutex::new(rank::DEVICE_DEFERRED_DESTROY, Vec::new()),
+             usage_scopes: Mutex::new(rank::DEVICE_USAGE_SCOPES, Default::default()),
++            tracker_pool: TrackerPool::new(),
+             timestamp_normalizer: OnceCellOrLock::new(),
+             indirect_validation,
+         })
+diff --git a/wgpu-core/src/lock/rank.rs b/wgpu-core/src/lock/rank.rs
+index f177dc6c9..5326bbde2 100644
+--- a/wgpu-core/src/lock/rank.rs
++++ b/wgpu-core/src/lock/rank.rs
+@@ -112,6 +112,7 @@ define_lock_ranks! {
+         COMMAND_ALLOCATOR_FREE_ENCODERS,
+         BUFFER_POOL,
+         DEVICE_TRACE,
++        DEVICE_TRACKER_POOL,
+         DEVICE_USAGE_SCOPES,
+         HUB_OTHER,
+         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
+@@ -127,6 +128,7 @@ define_lock_ranks! {
+         BUFFER_INITIALIZATION_STATUS,
+         BUFFER_POOL,
+         DEVICE_TRACE,
++        DEVICE_TRACKER_POOL,
+         DEVICE_USAGE_SCOPES,
+         HUB_OTHER,
+         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
+@@ -143,6 +145,7 @@ define_lock_ranks! {
+         QUEUE_LIFE_TRACKER,
+         COMMAND_ALLOCATOR_FREE_ENCODERS,
+         DEVICE_DEFERRED_DESTROY,
++        DEVICE_TRACKER_POOL,
+         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
+     }
+     rank QUEUE_PENDING_WRITES "Queue::pending_writes" followed by {
+@@ -150,6 +153,7 @@ define_lock_ranks! {
+         DEVICE_TRACKERS,
+         COMMAND_ALLOCATOR_FREE_ENCODERS,
+         BUFFER_INITIALIZATION_STATUS,
++        DEVICE_TRACKER_POOL,
+         TEXTURE_INITIALIZATION_STATUS,
+         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
+     }
+@@ -166,6 +170,7 @@ define_lock_ranks! {
+         COMMAND_ALLOCATOR_FREE_ENCODERS,
+         DEVICE_DEFERRED_DESTROY,
+         DEVICE_TRACE,
++        DEVICE_TRACKER_POOL,
+         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
+     }
+     rank BUFFER_MAP_STATE "Buffer::map_state" followed by {
+@@ -202,6 +207,7 @@ define_lock_ranks! {
+     rank BUFFER_POOL "BufferPool::buffers" followed by { }
+     rank DEVICE_DEFERRED_DESTROY "Device::deferred_destroy" followed by { }
+     rank DEVICE_TRACE "Device::trace" followed by { }
++    rank DEVICE_TRACKER_POOL "Device::tracker_pool" followed by { }
+     rank DEVICE_USAGE_SCOPES "Device::usage_scopes" followed by { }
+     rank HUB_EXTERNAL_TEXTURES "Hub::external_textures" followed by { }
+     rank SHARED_TRACKER_INDEX_ALLOCATOR_INNER "SharedTrackerIndexAllocator::inner" followed by { }
+diff --git a/wgpu-core/src/track/blas.rs b/wgpu-core/src/track/blas.rs
+index dec86aa1a..89df9c9ea 100644
+--- a/wgpu-core/src/track/blas.rs
++++ b/wgpu-core/src/track/blas.rs
+@@ -36,6 +36,12 @@ impl BlasTracker {
+         }
+     }
+ 
++    /// Removes all BLASes from the tracker, keeping the capacity of its storage.
++    pub fn clear(&mut self) {
++        self.metadata.clear();
++        self.size = 0;
++    }
++
+     /// Sets the size of all the vectors inside the tracker.
+     ///
+     /// Must be called with the highest possible Texture ID before
+diff --git a/wgpu-core/src/track/buffer.rs b/wgpu-core/src/track/buffer.rs
+index 8fdbe8101..3e1dc83f6 100644
+--- a/wgpu-core/src/track/buffer.rs
++++ b/wgpu-core/src/track/buffer.rs
+@@ -309,6 +309,14 @@ impl BufferTracker {
+         self.metadata.tracker_assert_in_bounds(index);
+     }
+ 
++    /// Removes all buffers from the tracker, keeping the capacity of its vectors.
++    pub fn clear(&mut self) {
++        self.start.clear();
++        self.end.clear();
++        self.metadata.clear();
++        self.temp.clear();
++    }
++
+     /// Sets the size of all the vectors inside the tracker.
+     ///
+     /// Must be called with the highest possible Buffer ID before
+diff --git a/wgpu-core/src/track/metadata.rs b/wgpu-core/src/track/metadata.rs
+index f946a5337..c56bae01a 100644
+--- a/wgpu-core/src/track/metadata.rs
++++ b/wgpu-core/src/track/metadata.rs
+@@ -34,9 +34,10 @@ impl<T: Clone> ResourceMetadata<T> {
+         resize_bitvec(&mut self.owned, size);
+     }
+ 
++    /// Removes all resources and sets the size to zero, keeping the capacity of the vectors.
+     pub(super) fn clear(&mut self) {
+         self.resources.clear();
+-        self.owned.fill(false);
++        self.owned.truncate(0);
+     }
+ 
+     /// Ensures a given index is in bounds for all arrays and does
+diff --git a/wgpu-core/src/track/mod.rs b/wgpu-core/src/track/mod.rs
+index bc88a300c..9bbd03f88 100644
+--- a/wgpu-core/src/track/mod.rs
++++ b/wgpu-core/src/track/mod.rs
+@@ -600,6 +600,41 @@ impl<'a> UsageScope<'a> {
+     }
+ }
+ 
++/// A pool of [`Tracker`]s for command encoders and compute passes, owned by a `Device`.
++///
++/// A tracker's vectors grow to the number of resources on the device. Taking a tracker
++/// from the pool reuses that memory instead of allocating it again for each command
++/// encoder and compute pass.
++pub(crate) struct TrackerPool {
++    trackers: Mutex<Vec<Tracker>>,
++}
++
++impl TrackerPool {
++    pub fn new() -> Self {
++        Self {
++            trackers: Mutex::new(rank::DEVICE_TRACKER_POOL, Vec::new()),
++        }
++    }
++
++    /// Returns an empty tracker, from the pool if it has one.
++    pub fn acquire(
++        &self,
++        ordered_buffer_usages: wgt::BufferUses,
++        ordered_texture_usages: wgt::TextureUses,
++    ) -> Tracker {
++        let pooled = self.trackers.lock().pop();
++        pooled.unwrap_or_else(|| Tracker::new(ordered_buffer_usages, ordered_texture_usages))
++    }
++
++    /// Empties `tracker` and adds it to the pool.
++    pub fn release(&self, mut tracker: Tracker) {
++        // Drop the references before taking the lock: dropping the last
++        // reference to a resource takes locks of its own.
++        tracker.clear();
++        self.trackers.lock().push(tracker);
++    }
++}
++
+ /// A tracker used by Device.
+ pub(crate) struct DeviceTracker {
+     pub buffers: DeviceBufferTracker,
+@@ -671,6 +706,32 @@ impl Tracker {
+         }
+     }
+ 
++    /// Removes all resources from the tracker, keeping the capacity of its storage.
++    pub fn clear(&mut self) {
++        let Self {
++            buffers,
++            textures,
++            blas_s,
++            tlas_s,
++            views,
++            bind_groups,
++            compute_pipelines,
++            render_pipelines,
++            bundles,
++            query_sets,
++        } = self;
++        buffers.clear();
++        textures.clear();
++        blas_s.clear();
++        tlas_s.clear();
++        views.clear();
++        bind_groups.clear();
++        compute_pipelines.clear();
++        render_pipelines.clear();
++        bundles.clear();
++        query_sets.clear();
++    }
++
+     /// Iterates through all resources in the given bind group and adopts
+     /// the state given for those resources in the UsageScope. It also
+     /// removes all touched resources from the usage scope.
+diff --git a/wgpu-core/src/track/query_set.rs b/wgpu-core/src/track/query_set.rs
+index 9f49362dd..ec7af16c1 100644
+--- a/wgpu-core/src/track/query_set.rs
++++ b/wgpu-core/src/track/query_set.rs
+@@ -36,6 +36,12 @@ impl QuerySetTracker {
+         }
+     }
+ 
++    /// Removes all query sets from the tracker, keeping the capacity of its storage.
++    pub fn clear(&mut self) {
++        self.metadata.clear();
++        self.size = 0;
++    }
++
+     /// Sets the size of all the vectors inside the tracker.
+     ///
+     /// Must be called with the highest possible Texture ID before
+diff --git a/wgpu-core/src/track/stateless.rs b/wgpu-core/src/track/stateless.rs
+index 26aec9308..46c1a3f66 100644
+--- a/wgpu-core/src/track/stateless.rs
++++ b/wgpu-core/src/track/stateless.rs
+@@ -16,6 +16,11 @@ impl<T> StatelessTracker<T> {
+         }
+     }
+ 
++    /// Removes all resources from the tracker, keeping the capacity of its vector.
++    pub fn clear(&mut self) {
++        self.resources.clear();
++    }
++
+     /// Inserts a single resource into the resource tracker.
+     ///
+     /// Returns a reference to the newly inserted resource.
+diff --git a/wgpu-core/src/track/texture.rs b/wgpu-core/src/track/texture.rs
+index 6cea59290..6b4d82bba 100644
+--- a/wgpu-core/src/track/texture.rs
++++ b/wgpu-core/src/track/texture.rs
+@@ -451,6 +451,14 @@ impl TextureTracker {
+         self.end_set.tracker_assert_in_bounds(index);
+     }
+ 
++    /// Removes all textures from the tracker, keeping the capacity of its storage.
++    pub fn clear(&mut self) {
++        self.start_set.clear();
++        self.end_set.clear();
++        self.metadata.clear();
++        self.temp.clear();
++    }
++
+     /// Sets the size of all the vectors inside the tracker.
+     ///
+     /// Must be called with the highest possible Texture ID before
