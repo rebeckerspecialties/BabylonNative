@@ -34,6 +34,8 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
 
     private final SurfaceView primarySurfaceView;
     private final SurfaceView xrSurfaceView;
+    public enum Presentation { WINDOW, OFFSCREEN }
+    private final Presentation presentation;
 
     /** Runtime handle borrowed from the host. Not owned by this view. */
     private final long mRuntimeHandle;
@@ -53,8 +55,13 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
     private int mSurfaceHeight = 0;
 
     public BabylonView(Context context, long runtimeHandle) {
+        this(context, runtimeHandle, Presentation.WINDOW);
+    }
+
+    public BabylonView(Context context, long runtimeHandle, Presentation presentation) {
         super(context);
         mRuntimeHandle = runtimeHandle;
+        this.presentation = presentation;
 
         this.primarySurfaceView = new SurfaceView(context);
         this.primarySurfaceView.setLayoutParams(BabylonView.childViewLayoutParams);
@@ -139,7 +146,9 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
      * not normally called or subclassed by clients of BabylonView.
      */
     public void surfaceCreated(SurfaceHolder holder) {
-        mViewHandle = BabylonNative.viewAttach(mRuntimeHandle, holder.getSurface());
+        mViewHandle = presentation == Presentation.OFFSCREEN
+                ? BabylonNative.viewAttachOffscreen(mRuntimeHandle)
+                : BabylonNative.viewAttach(mRuntimeHandle, holder.getSurface());
     }
 
     /**
