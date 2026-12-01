@@ -364,6 +364,12 @@ With the ASTC feature granted, medians for stereo scene color were 19.32/21.61/
 21.23/19.10 ms (KTX/PNG/PNG/KTX, 12 samples and 14,400 drawn particles per
 condition, same 4x sampler). With 173 meshes and 143 materials in both runs,
 tracked GPU allocation fell from 176.49 to 175.54 MiB.
+The ordinary launcher still missed the target: 2.71 s first stereo, 3.95 s
+reference-floor placement, 11.03 fps and 1,972 stale counts in 30 reports.
+Both eyes retained doorway coverage in 223 recorded frames, but the centered
+jamb check failed on both KTX and PNG controls at this pose. It split the
+cyan edges of a continuous near-white jamb into separate column runs.
+Keep the failing gate distinct from a missing eye or physical motion stability.
 
 Release `ef57e2f8516a` includes Babylon.js #19277's compressed mip queue writes.
 Across two control/write pairs on Quest, the gap between the previous render
