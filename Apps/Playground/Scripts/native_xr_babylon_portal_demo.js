@@ -90,6 +90,24 @@ function updatePortalFloorAim(state, source, point, now) {
     return now - state.since >= 350;
 }
 
+function portalUsesReferenceFloor(features) {
+    return !!features && features.includes("local-floor") &&
+        !(features.includes("plane-detection") && features.includes("hit-test"));
+}
+
+function createPortalWorldScheduler(scene, load, onError) {
+    var scheduled = false;
+    return function () {
+        if (scheduled || scene.isDisposed) return;
+        scheduled = true;
+        scene.onAfterRenderObservable.addOnce(function () {
+            setTimeout(function () {
+                if (!scene.isDisposed) load().catch(onError);
+            }, 0);
+        });
+    };
+}
+
 function createPortalAoGeometryRenderer(scene, camera) {
     if (scene.geometryBufferRenderer) return scene.geometryBufferRenderer;
     if (typeof scene.enableGeometryBufferRenderer !== "function") return null;
@@ -1671,6 +1689,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
 
         var world = null;
         var nativePortalIblShadows = null;
+        var schedulePortalWorld = createPortalWorldScheduler(scene, loadPortalWorld, function (error) {
+            reportStatus("native-xr-portal:world-load-error:" + String(error && error.stack || error));
+        });
         function showPlacedWorld() {
             if (!world || !portalAppearded) return;
             rootScene.setEnabled(true);
@@ -2242,6 +2263,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 applyMarkerVisibility(false);
                 applyPortalOcclusionForInsideState(portalInside);
                 showPlacedWorld();
+                schedulePortalWorld();
                 Promise.all(particleLoads).then(function () {
                     freezeStaticPortalMeshes();
                 });
@@ -2270,14 +2292,17 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             requestNativePlaneDetection("session-init");
             var session = sessionManager.session;
             var features = session.enabledFeatures;
-            if (features && features.includes("local-floor") &&
-                !(features.includes("plane-detection") && features.includes("hit-test"))) {
+            if (portalUsesReferenceFloor(features)) {
                 session.requestReferenceSpace("local-floor").then(function (floor) {
                     if (sessionManager.session !== session) return;
                     referenceFloor = floor;
                     session.addEventListener("select", selectReferenceFloor);
                     reportStatus("native-xr-portal:aim-at-reference-floor");
-                }).catch(function (error) { reportStatus("native-xr-portal:reference-floor-error:" + error); });
+                }).catch(function (error) {
+                    if (sessionManager.session !== session) return;
+                    reportStatus("native-xr-portal:reference-floor-error:" + error);
+                    schedulePortalWorld();
+                });
             }
         });
         xr.baseExperience.sessionManager.onXRSessionEnded.add(function () {
@@ -2295,14 +2320,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 optionalFeatures: ["hit-test", "plane-detection", "anchors", "local-floor"]
             }).then(function () {
                 reportStatus("native-xr-portal:xr-entered");
-                // Let the compositor receive the placement scene before preparing its content.
-                scene.onAfterRenderObservable.addOnce(function () {
-                    setTimeout(function () {
-                        loadPortalWorld().catch(function (error) {
-                            reportStatus("native-xr-portal:world-load-error:" + String(error && error.stack || error));
-                        });
-                    }, 0);
-                });
+                // Tracked local-floor placement needs consecutive poses, not a GLB.
+                // Plane detection can take longer; prepare content while it scans.
+                if (!portalUsesReferenceFloor(sessionManager.session.enabledFeatures)) schedulePortalWorld();
                 requestNativePlaneDetection("xr-entered");
             }).catch(function (error) {
                 reportStatus("native-xr-portal:xr-error:" + String(error && error.message ? error.message : error));
