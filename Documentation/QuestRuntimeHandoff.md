@@ -189,12 +189,22 @@ Keep the startup failure open. Desk placement does not establish floor lock.
 portal preset uses `--xr-only`; omit it for window/spectator output. Cold
 launch from the ordinary activity, log epoch timestamps starting before launch,
 and measure first stereo submission, `:placed:` and `:virtual-world:`
-separately. Two runs measured 2.68/2.71 s, 4.78/4.97 s and 6.46/6.61 s,
-respectively. The five-second display capture showed the doorway but not the
-car. The 30-report windows averaged 7.27 fps at 72 Hz with 2158/2160 stale
-counts. The sub-five-second **interactive** and sustained >36 fps gates fail.
-At fixed pose the two-jamb check passed all 851 frames. Moving-view flashes
-and sharpness remain unqualified. Do not promote the shared integration pin.
+separately. The floor-space halo replaces full-eye bloom only while the
+calibrated-floor reticle is visible: holding the marker at a fixed pose gave
+24-26 fps with bloom, then 64-72 fps with the halo restored. In the ordinary
+launcher retest: 2.57 s first stereo, 4.57 s calibrated-floor placement,
+6.35 s world attachment; 7.30 fps at 72 Hz across 30 reports, 2160 stale.
+Fast held-marker cadence is not fast cold-start interactivity. The sub-five-
+second interactive and sustained >36 fps gates fail. The geometry-buffer
+path passed 851 fixed-pose frames, but moving-view flashes and sharpness
+remain unqualified. Do not promote the shared integration pin.
+
+Opt-in shared pre-pass: four attachments previously used the 2880x1600
+canvas. At a fixed pose, canvas/eye/canvas sizing gave 4/8/4-5 fps
+and 257.29/206.24/257.29 MiB tracked. The packaged backport of Babylon.js
+#19271 produced 1216x1344 for all four attachments and both eyes without a
+runtime override. The centered two-jamb check passed all 151 recorded frames;
+it detects missing or doubled jambs, not flickering materials.
 
 At full eye size (1216x1344) the separate geometry depth attachment only needs
 R16F on this device, saving 9.35 MiB over RGBA16F. For isolation, run
