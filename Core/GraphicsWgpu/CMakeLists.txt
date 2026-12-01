@@ -43,6 +43,7 @@ babylon_add_rust_static_crate(babylon_graphics_backend
     SOURCES
         "${RUST_CRATE_DIR}/build.rs"
         "${RUST_CRATE_DIR}/src/lib.rs"
+        "${RUST_CRATE_DIR}/src/upstream_wgpu_native/render_bundle.rs"
         "${RUST_CRATE_DIR}/src/error_bridge.rs"
         "${RUST_CRATE_DIR}/src/canvas_snapshot.rs"
         "${RUST_CRATE_DIR}/src/canvas_snapshot.wgsl"

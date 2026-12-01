@@ -5,6 +5,16 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
 
 ## Known-good inputs
 
+- **Native render bundles:** run `NativeWebGPUAsyncBridge.FinishedRenderBundleIsImmutableAndReusable`
+  and `NativeWebGPUAsyncBridge.RenderBundlesValidateAttachmentLayout` before comparing performance.
+  For Hill Valley, compare the actual per-eye depth/normal attachments with
+  `Apps/scripts/diagnostics/portalOpaqueGeometryReplay.js`. The Quest 1 native bundle
+  path matched direct draws in both eyes. Replaying opaque color and geometry together
+  reduced render-thread CPU from 55.9 to 41.4 ms per stereo frame at a fixed pose
+  (11.69 to 12.98 fps). This was an opt-in static-scene experiment; keep normal
+  material/visibility evaluation and the ordinary launcher as the acceptance baseline.
+  The empty-list state reset works around [wgpu #11199](https://github.com/gfx-rs/wgpu/pull/11199).
+
 - **Quest 1 passthrough projection:** check an entire fixed-pose, post-placement
   side-by-side display recording with `node Apps/scripts/checkQuestPortalEyes.mjs capture.mp4`.
   The asynchronous baseline lost the complete right doorway in 31/186 frames.

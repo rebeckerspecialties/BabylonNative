@@ -344,6 +344,39 @@ TEST(NativeWebGPUAsyncBridge, TextureViewsRequireAnExplicitAlternateFormat)
     )JS");
 }
 
+TEST(NativeWebGPUAsyncBridge, RenderBundlesValidateAttachmentLayout)
+{
+    RunNativeWebGpuAsyncScript(R"JS(
+        (async () => {
+            const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+            const texture = device.createTexture({ size: [1, 1], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+            try {
+                async function check(format, fail) {
+                    const bundle = device.createRenderBundleEncoder({
+                        colorFormats: new Set([format]), toJSON() { throw Error("A render bundle descriptor is not JSON"); },
+                    }).finish();
+                    device.pushErrorScope("validation");
+                    const encoder = device.createCommandEncoder();
+                    const pass = encoder.beginRenderPass({ colorAttachments: [{
+                        view: texture.createView(), clearValue: [0, 0, 0, 1], loadOp: "clear", storeOp: "store",
+                    }] });
+                    pass.executeBundles(new Set([bundle]));
+                    pass.end();
+                    encoder.finish();
+                    const error = await device.popErrorScope();
+                    if (fail ? !(error instanceof GPUValidationError) : error !== null) {
+                        throw Error("Unexpected validation for " + format + " bundle: " + (error?.message ?? "success"));
+                    }
+                }
+                await check("rgba8unorm", false);
+                await check("bgra8unorm", true);
+                await check("rgba8unorm", false);
+            } finally { texture.destroy(); }
+            __nativeWebGpuTestDone(true, "");
+        })().catch(error => __nativeWebGpuTestDone(false, error.stack || String(error)));
+    )JS");
+}
+
 TEST(NativeWebGPUAsyncBridge, FinishedRenderBundleIsImmutableAndReusable)
 {
     RunNativeWebGpuAsyncScript(R"JS(
@@ -391,6 +424,25 @@ TEST(NativeWebGPUAsyncBridge, FinishedRenderBundleIsImmutableAndReusable)
                 pixels.unmap();
                 if (!(writeAfterFinish instanceof GPUValidationError) || !(doubleFinish instanceof GPUValidationError))
                     throw Error("Missing validation for writing or finishing an ended encoder");
+                for (const bundles of [[], [empty]]) {
+                    for (const rebind of [false, true]) {
+                        device.pushErrorScope("validation");
+                        const enc = device.createCommandEncoder();
+                        const pass = enc.beginRenderPass({ colorAttachments: [{
+                            view: target.createView(), clearValue: [0, 0, 0, 1], loadOp: "clear", storeOp: "store",
+                        }] });
+                        pass.setPipeline(pipeline);
+                        pass.executeBundles(bundles);
+                        if (rebind) pass.setPipeline(pipeline);
+                        pass.draw(3);
+                        pass.end();
+                        enc.finish();
+                        const error = await device.popErrorScope();
+                        if (rebind ? error !== null : !(error instanceof GPUValidationError)) {
+                            throw Error("Pipeline reset failed: bundles=" + bundles.length + ", rebind=" + rebind);
+                        }
+                    }
+                }
             } finally { pixels.destroy(); target.destroy(); }
             __nativeWebGpuTestDone(true, "");
         })().catch(error => __nativeWebGpuTestDone(false, error.stack || String(error)));

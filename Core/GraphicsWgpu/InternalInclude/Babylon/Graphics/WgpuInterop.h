@@ -168,6 +168,9 @@ extern "C"
     uint64_t babylon_wgpu_native_create_compute_pipeline(const char* descriptor_json);
     uint64_t babylon_wgpu_native_compute_pipeline_get_bind_group_layout(uint64_t pipeline_id, uint32_t index);
     uint64_t babylon_wgpu_native_create_command_encoder();
+    uint64_t babylon_wgpu_native_create_bundle_encoder(const char* descriptorJson);
+    uint64_t babylon_wgpu_native_finish_bundle(uint64_t id, const char* label);
+    uint64_t babylon_wgpu_native_execute_bundles(uint64_t pass, const uint64_t* ids, size_t count);
     uint64_t babylon_wgpu_native_command_encoder_begin_render_pass(uint64_t encoder_id, const char* descriptor_json);
     uint64_t babylon_wgpu_native_command_encoder_begin_compute_pass(uint64_t encoder_id, const char* descriptor_json);
     bool babylon_wgpu_native_command_encoder_copy_buffer_to_buffer(

@@ -1142,6 +1142,29 @@ pub extern "C" fn babylon_wgpu_native_resolve_query_set(encoder: u64, queries: u
 }
 
 #[no_mangle]
+pub extern "C" fn babylon_wgpu_native_create_bundle_encoder(desc: *const c_char) -> u64 {
+    run_with_active_backend("GPUDevice.createRenderBundleEncoder", 0, |backend| {
+        backend.create_bundle_encoder(read_c_string(desc, "GPURenderBundleEncoderDescriptor")?)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_finish_bundle(id: u64, label: *const c_char) -> u64 {
+    run_with_active_backend("GPURenderBundleEncoder.finish", 0, |backend| {
+        backend.finish_bundle(id, read_c_string(label, "GPURenderBundleDescriptor.label")?)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_execute_bundles(pass: u64, ids: *const u64, count: usize) -> u64 {
+    run_with_active_backend("GPURenderPassEncoder.executeBundles", 0, |backend| {
+        let ids = if count == 0 { &[] } else if ids.is_null() { return Err("Missing bundle ids".into()); }
+            else { unsafe { std::slice::from_raw_parts(ids, count) } };
+        backend.execute_bundles(pass, ids)
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn babylon_wgpu_native_create_command_encoder() -> u64 {
     run_with_active_backend("GPUDevice.createCommandEncoder", 0, |backend| {
         backend.create_command_encoder()
@@ -2451,6 +2474,7 @@ pub extern "C" fn babylon_wgpu_dispatch_compute_global(
 }
 
 mod upstream_wgpu_native {
+    mod render_bundle;
     use super::{
         add_estimated_gpu_memory_bytes, bytes_to_mib, estimated_gpu_memory_bytes,
         opaque_ptr_as_ref, subtract_estimated_gpu_memory_bytes, webgpu_memory_trace_enabled,
@@ -2739,7 +2763,6 @@ mod upstream_wgpu_native {
     struct ColorAttachmentCommand {
         #[cfg(target_os = "android")]
         output_layer: u32,
-        #[cfg(target_os = "android")]
         format: wgpu::TextureFormat,
         #[cfg(target_os = "android")]
         output_texture_id: u64,
@@ -2781,6 +2804,7 @@ mod upstream_wgpu_native {
 
     #[derive(Clone)]
     pub(super) enum RenderPassCommand {
+        ExecuteBundles { bundles: Vec<wgpu::RenderBundle>, draws: bool },
         SetPipeline {
             id: u64,
             pipeline: wgpu::RenderPipeline,
@@ -3030,6 +3054,9 @@ mod upstream_wgpu_native {
         compute_pipelines: HashMap<u64, ComputePipelineResource>,
         command_encoders: HashMap<u64, CommandEncoderResource>,
         render_passes: HashMap<u64, RenderPassResource>,
+        bundle_encoders: HashMap<u64, render_bundle::Recording>,
+        render_bundles: HashMap<u64, (wgpu::RenderBundle, u64)>,
+        empty_bundle: Option<(render_bundle::EmptyLayout, wgpu::RenderBundle)>,
         compute_passes: HashMap<u64, ComputePassResource>,
         command_buffers: HashMap<u64, CommandBufferResource>,
     }
@@ -5897,7 +5924,6 @@ mod upstream_wgpu_native {
                         output_layer: attachment.get("resolveTarget").and_then(native_id)
                             .and_then(|id| self.resources.texture_views.get(&id))
                             .unwrap_or(view).base_array_layer,
-                        #[cfg(target_os = "android")]
                         format: view.format,
                         #[cfg(target_os = "android")]
                         output_texture_id: attachment.get("resolveTarget").and_then(native_id)
@@ -6104,6 +6130,10 @@ mod upstream_wgpu_native {
                 Err(error) => {
                     // A failed direct bind invalidates the encoder. Dropping just the
                     // bind would replay subsequent draws with the previous pipeline.
+                    if let Some(recording) = self.resources.bundle_encoders.get_mut(&pass_id) {
+                        recording.error.get_or_insert(error);
+                        return Ok(false);
+                    }
                     let Some(encoder) = self.resources.render_passes.get(&pass_id)
                         .and_then(|pass| self.resources.command_encoders.get_mut(&pass.encoder_id))
                     else { return Err(error) };
@@ -6125,17 +6155,11 @@ mod upstream_wgpu_native {
                 .ok_or_else(|| format!("GPURenderPipeline {pipeline_id} was not found"))?;
             let pipeline_handle = pipeline.pipeline.clone();
             let vertex_buffer_slot_map = pipeline.vertex_buffer_slot_map.clone();
-            let pass = self
-                .resources
-                .render_passes
-                .get_mut(&pass_id)
-                .ok_or_else(|| format!("GPURenderPassEncoder {pass_id} was not found"))?;
-            pass.commands.push(RenderPassCommand::SetPipeline {
+            self.render_pass_push_command(pass_id, RenderPassCommand::SetPipeline {
                 id: pipeline_id,
                 pipeline: pipeline_handle,
                 vertex_buffer_slot_map,
-            });
-            Ok(())
+            })
         }
 
         pub fn render_pass_set_bind_group(
@@ -6157,18 +6181,12 @@ mod upstream_wgpu_native {
                         .clone(),
                 )
             };
-            let pass = self
-                .resources
-                .render_passes
-                .get_mut(&pass_id)
-                .ok_or_else(|| format!("GPURenderPassEncoder {pass_id} was not found"))?;
-            pass.commands.push(RenderPassCommand::SetBindGroup {
+            self.render_pass_push_command(pass_id, RenderPassCommand::SetBindGroup {
                 index,
                 id: bind_group_id,
                 bind_group,
                 dynamic_offsets: dynamic_offsets.to_vec(),
-            });
-            Ok(())
+            })
         }
 
         pub fn render_pass_set_vertex_buffer(
@@ -6190,19 +6208,13 @@ mod upstream_wgpu_native {
                 size
             };
             let buffer = buffer_resource.buffer.clone();
-            let pass = self
-                .resources
-                .render_passes
-                .get_mut(&pass_id)
-                .ok_or_else(|| format!("GPURenderPassEncoder {pass_id} was not found"))?;
-            pass.commands.push(RenderPassCommand::SetVertexBuffer {
+            self.render_pass_push_command(pass_id, RenderPassCommand::SetVertexBuffer {
                 slot,
                 id: buffer_id,
                 buffer,
                 offset,
                 size: Some(size),
-            });
-            Ok(())
+            })
         }
 
         pub fn render_pass_set_index_buffer(
@@ -6226,18 +6238,12 @@ mod upstream_wgpu_native {
                 size
             };
             let buffer = buffer_resource.buffer.clone();
-            let pass = self
-                .resources
-                .render_passes
-                .get_mut(&pass_id)
-                .ok_or_else(|| format!("GPURenderPassEncoder {pass_id} was not found"))?;
-            pass.commands.push(RenderPassCommand::SetIndexBuffer {
+            self.render_pass_push_command(pass_id, RenderPassCommand::SetIndexBuffer {
                 buffer,
                 format,
                 offset,
                 size: Some(size),
-            });
-            Ok(())
+            })
         }
 
         pub fn render_pass_push_command(
@@ -6245,12 +6251,13 @@ mod upstream_wgpu_native {
             pass_id: u64,
             command: RenderPassCommand,
         ) -> Result<(), String> {
-            let pass = self
-                .resources
-                .render_passes
-                .get_mut(&pass_id)
-                .ok_or_else(|| format!("GPURenderPassEncoder {pass_id} was not found"))?;
-            pass.commands.push(command);
+            if let Some(pass) = self.resources.render_passes.get_mut(&pass_id) {
+                pass.commands.push(command);
+            } else if let Some(encoder) = self.resources.bundle_encoders.get_mut(&pass_id) {
+                encoder.commands.push(command);
+            } else {
+                return Err(format!("Render encoder {pass_id} was not found"));
+            }
             Ok(())
         }
 
@@ -6691,7 +6698,8 @@ mod upstream_wgpu_native {
                 #[cfg(target_os = "android")]
                 if let (Some(writes), EncoderCommand::RenderPass { descriptor, commands }) = (&mut warp, command) {
                     let views = descriptor.multiview_mask.map_or(1, |mask| mask.get());
-                    let draw = commands.iter().any(|op| matches!(op, RenderPassCommand::Draw { .. } | RenderPassCommand::DrawIndexed { .. }
+                    let draw = commands.iter().any(|op| matches!(op, RenderPassCommand::ExecuteBundles { draws: true, .. }
+                        | RenderPassCommand::Draw { .. } | RenderPassCommand::DrawIndexed { .. }
                         | RenderPassCommand::DrawIndirect { .. } | RenderPassCommand::DrawIndexedIndirect { .. }
                         | RenderPassCommand::MultiDrawIndirect { .. } | RenderPassCommand::MultiDrawIndexedIndirect { .. }));
                     for color in descriptor.color_attachments.iter().flatten() {
@@ -6736,6 +6744,7 @@ mod upstream_wgpu_native {
                     // at pipeline changes, carrying all state and attachments.
                     // Never use this mode for performance comparisons.
                     if profile_pipeline_markers_enabled()
+                        && !commands.iter().any(|op| matches!(op, RenderPassCommand::ExecuteBundles { .. }))
                         && descriptor.label.as_deref().is_some_and(|label| label.contains("sceneprePassRT"))
                         && descriptor.color_attachments.iter().flatten().all(|a| a.resolve_target.is_none())
                         && commands.iter().any(|command| matches!(command,
@@ -6806,6 +6815,7 @@ mod upstream_wgpu_native {
                         let command_labels = commands
                             .iter()
                             .map(|command| match command {
+                                RenderPassCommand::ExecuteBundles { bundles, .. } => format!("executeBundles({})", bundles.len()),
                                 RenderPassCommand::SetPipeline { id, .. } => {
                                     format!("setPipeline({id})")
                                 }
@@ -6989,6 +6999,10 @@ mod upstream_wgpu_native {
                                 dynamic_offsets,
                                 ..
                             } => pass.set_bind_group(*index, bind_group.as_ref(), dynamic_offsets),
+                            RenderPassCommand::ExecuteBundles { bundles, .. } => {
+                                pass.execute_bundles(bundles.iter());
+                                current_vertex_buffer_slot_map = None;
+                            }
                             RenderPassCommand::SetVertexBuffer {
                                 slot,
                                 buffer,
@@ -8090,6 +8104,8 @@ mod upstream_wgpu_native {
                     .is_some(),
                 14 => self.resources.compute_passes.remove(&resource_id).is_some(),
                 15 => self.resources.query_sets.remove(&resource_id).is_some(),
+                16 => self.resources.bundle_encoders.remove(&resource_id).is_some(),
+                17 => self.resources.render_bundles.remove(&resource_id).is_some(),
                 _ => false,
             }
         }
