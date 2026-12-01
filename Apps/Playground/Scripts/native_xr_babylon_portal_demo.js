@@ -9,7 +9,6 @@ function setNativeArPortalDefault(name, value) {
 setNativeArPortalDefault("__nativeArPortalDebugDisableOccluders", false);
 setNativeArPortalDefault("__nativeArPortalDebugBrightHillValley", false);
 setNativeArPortalDefault("__nativeArPortalUseGpuParticles", true);
-setNativeArPortalDefault("__nativeArPortalParticleCapacity", 1024);
 setNativeArPortalDefault("__nativeArPortalUseWebGPUFastPath", false);
 setNativeArPortalDefault("__nativeArPortalUseSceneStaticFastPath", false);
 setNativeArPortalDefault("__nativeArPortalFreezeMaterials", false);

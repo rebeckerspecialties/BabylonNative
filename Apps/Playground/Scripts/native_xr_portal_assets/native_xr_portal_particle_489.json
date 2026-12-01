@@ -1,7 +1,7 @@
 {
   "name": "Smoke particle system",
   "id": "default system",
-  "capacity": 10000,
+  "capacity": 256,
   "disposeOnStop": false,
   "manualEmitCount": -1,
   "emitterId": "pilar1",
