@@ -90,6 +90,52 @@ function updatePortalFloorAim(state, source, point, now) {
     return now - state.since >= 350;
 }
 
+function createPortalAoGeometryRenderer(scene, camera) {
+    if (scene.geometryBufferRenderer) return scene.geometryBufferRenderer;
+    if (typeof scene.enableGeometryBufferRenderer !== "function") return null;
+
+    // The stereo cameras share AO storage, not the Android spectator window.
+    var size = { width: 0, height: 0 };
+    function updateSize() {
+        var width = 0, height = 0;
+        var eyes = camera && camera.rigCameras;
+        if (!eyes || !eyes.length) return false;
+        for (var i = 0; i < eyes.length; i++) {
+            var target = eyes[i].outputRenderTarget;
+            if (!target) return false;
+            var w = target.getRenderWidth(), h = target.getRenderHeight();
+            if (!(w > 0 && h > 0)) return false;
+            width = Math.max(width, w);
+            height = Math.max(height, h);
+        }
+        if (size.width === width && size.height === height) return false;
+        size.width = width;
+        size.height = height;
+        return true;
+    }
+    if (!updateSize()) return scene.enableGeometryBufferRenderer();
+
+    // Preserve GeometryBufferRenderer's floating-point precision. AO only reads
+    // the red component of linear depth; storing three extra channels wastes bandwidth.
+    var engine = scene.getEngine();
+    var caps = engine.getCaps();
+    var type = caps.textureFloat && caps.textureFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_FLOAT :
+        caps.textureHalfFloat && caps.textureHalfFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_HALF_FLOAT : null;
+    var formats;
+    if (engine.isWebGPU && type !== null) {
+        formats = {};
+        formats[BABYLON.GeometryBufferRenderer.DEPTH_TEXTURE_TYPE] = { textureFormat: BABYLON.Constants.TEXTUREFORMAT_R, textureType: type };
+    }
+    var renderer = scene.enableGeometryBufferRenderer(size, undefined, formats);
+    if (renderer) {
+        var observer = scene.onBeforeRenderObservable.add(function () {
+            if (scene.geometryBufferRenderer !== renderer) scene.onBeforeRenderObservable.remove(observer);
+            else if (updateSize()) renderer.getGBuffer().resize(size);
+        });
+    }
+    return renderer;
+}
+
 function findNativeArPortalFloorForPosition(position, floorPlanes) {
     if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y) || !Number.isFinite(position.z)) {
         return null;
@@ -1146,7 +1192,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             var usePrePass = globalThis.__nativeArPortalSSAOUsePrePass === true;
             var renderer = usePrePass
                 ? (scene.prePassRenderer || (typeof scene.enablePrePassRenderer === "function" ? scene.enablePrePassRenderer() : null))
-                : (scene.geometryBufferRenderer || (typeof scene.enableGeometryBufferRenderer === "function" ? scene.enableGeometryBufferRenderer() : null));
+                : createPortalAoGeometryRenderer(scene, camera);
             if (!renderer) {
                 reportStatus("native-xr-portal:ssao2=disabled:" + (usePrePass ? "no-pre-pass" : "no-geometry-buffer"));
                 return null;
