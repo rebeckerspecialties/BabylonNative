@@ -192,12 +192,12 @@ and measure first stereo submission, `:placed:` and `:virtual-world:`
 separately. The floor-space halo replaces full-eye bloom only while the
 calibrated-floor reticle is visible: holding the marker at a fixed pose gave
 24-26 fps with bloom, then 64-72 fps with the halo restored. In the ordinary
-launcher retest with animation-phase GPU particles: 2.56 s first stereo,
-3.98 s calibrated-floor placement, 5.82 s world attachment; 8.13 fps at
-72 Hz across 30 reports, 2160 stale (previously 7.50 fps, also 2160 stale).
+launcher retest with per-eye AO geometry: 2.67 s first stereo,
+3.97 s calibrated-floor placement, 5.77 s world attachment; 7.40 fps at
+72 Hz across 30 reports, 2160 stale.
 Fast held-marker cadence is not fast cold-start interactivity. The sub-five-
 second interactive and sustained >36 fps gates fail. The geometry-buffer
-path passed all 263 fixed-pose frames in this build, but moving-view flashes and sharpness
+path passed all 257 fixed-pose frames in this build, but moving-view flashes and sharpness
 remain unqualified. Do not promote the shared integration pin.
 
 Reusing the original per-eye color input for GT-VBAO removed two copies:
@@ -242,6 +242,13 @@ produced three binary16 NaNs (0x7e00) on Quest. The reducer now falls back to
 the selected plane normal. Require all five pixel fixtures, including negative
 Z, majority and cutout controls. This isolates a shader bug; evaluating the
 reported moving-view flashes still requires the real scene.
+
+**Two-pass stereo AO:** the previous geometry-buffer baseline rendered 28
+passes/frame but sampled left-eye geometry for right-eye AO. The geometry
+component from Babylon.js #19262 restores the missing pass (29 passes, 350
+draws per stereo frame at the desk pose). Add diagnostic prelude
+`Apps/scripts/diagnostics/portalEyeGeometry.js` after the AO preludes and before
+the scene. Require `portal-eye-geometry:pass:3:geometry0,ao0,geometry1,ao1`.
 
 **Quest placement crash: single-target mesh draw (Nov 26).** The Nov 24 tombstone
 (PID 27819, TID 27849, embedding ELF build ID

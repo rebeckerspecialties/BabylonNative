@@ -20,3 +20,4 @@
 0016-restore-disabled-scissor.patch
 0017-no-mirror-parent-restore.patch
 0018-honor-session-feature-grants.patch
+0019-gather-geometry-for-each-rig-eye.patch

@@ -315,3 +315,8 @@ upload path still compiles and caches its pipeline on demand.
 Run `Apps/scripts/diagnostics/webgpuScissorPixels.js` as a standalone Playground
 script. A clipped draw on an 8x4 attachment writes eight red pixels; after
 disabling scissor the green draw must cover all 32, not the original eight.
+
+`0019-gather-geometry-for-each-rig-eye.patch` backports only the geometry-buffer
+scene component and stage constant from [Babylon.js #19262](https://github.com/BabylonJS/Babylon.js/pull/19262).
+Without it, both GT-VBAO combines run but only the left eye renders geometry.
+Run `node --test Apps/scripts/testNativeXrPortalEyeGeometry.mjs` against the installed bundle.
