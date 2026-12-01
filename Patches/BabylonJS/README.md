@@ -326,3 +326,10 @@ Run `node --test Apps/scripts/testNativeXrPortalEyeGeometry.mjs` against the ins
 XR pointer picking still considers a custom or existing utility scene without
 creating a new scene just to test an empty ray. Disabling unused near interaction
 is a separate portal setting, not an engine default.
+
+`0021-reuse-compute-binding-groups.patch` backports
+[Babylon.js #19276](https://github.com/BabylonJS/Babylon.js/pull/19276).
+Particle compute alternates buffer bindings. Retain two matching groups per
+compute context, pipeline and group index; never retain an external-texture
+group across invalidation. At the settled Quest portal pose, new bind groups
+fell from 12 per frame to zero at the same 346 draws/frame. Cadence did not improve.

@@ -214,6 +214,21 @@ attachment at 4.78 s. Cadence remained poor: 7.77 fps over 30 reports at 72 Hz,
 2160 stale. Both eyes passed 214 fixed-pose captured frames; repeats are
 possible at this cadence. This is an asset-size and memory win, not a pacing fix.
 
+With Babylon.js #19276, local Release APK `69b88de943da` reached first stereo
+submission at 2.63 s, calibrated reference-floor placement at 3.13 s (no
+semantic plane), and world attachment at 4.88 s. Settled stats had zero new
+bind groups instead of 12/frame, at unchanged 346 draws/frame and 129.93 MiB.
+The ordinary launcher averaged 7.63 fps over 30 VrApi reports at 72 Hz, with
+2160 stale. Both jambs persisted in both eyes across 208 captured fixed-pose
+frames. This does not qualify moving-view sharpness, flashes or interactive startup.
+
+In a separate pass-isolation run, scissoring the four intermediate AO passes
+in both eyes to the center quarter changed median GPU time from 71.5 to
+57.2 ms (70.4 ms restored). This omits pixels and changes downstream work;
+it is diagnostic only. Keeping full raster coverage but discarding unused
+hardware depth after the original color and geometry passes measured 68.2 vs
+70.1 ms in one run. Verify depth consumers across views before adopting it.
+
 For a Quest APK, pass the full output of `sh Apps/scripts/runPortalAr.sh print:quest1`
 as the Gradle `playgroundDefaultArgs` property. Plain `assembleRelease` packages
 the GLB too but launches the flat smoke scene; verify from the launcher without extras.

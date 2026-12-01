@@ -22,3 +22,4 @@
 0018-honor-session-feature-grants.patch
 0019-gather-geometry-for-each-rig-eye.patch
 0020-pick-existing-utility-layer.patch
+0021-reuse-compute-binding-groups.patch
