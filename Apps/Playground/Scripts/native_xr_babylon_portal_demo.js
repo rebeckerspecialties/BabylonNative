@@ -1448,6 +1448,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             entityTypes: nativeHitTestEntityTypes
         }, true, false);
         var xrCamera = xr.baseExperience.camera;
+        if (globalThis._playgroundOptions && globalThis._playgroundOptions.xrOnly === true) {
+            xrCamera.skipUnusedParentFramebufferClear = true;
+        }
         createPortalEnvironmentTexture(scene);
         var nativePlaneDetector = null;
         var nativeAnchorSystem = null;

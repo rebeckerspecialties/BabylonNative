@@ -18,3 +18,4 @@
 0014-size-prepass-from-output.patch
 0015-defer-external-video-pipeline.patch
 0016-restore-disabled-scissor.patch
+0017-no-mirror-parent-restore.patch
