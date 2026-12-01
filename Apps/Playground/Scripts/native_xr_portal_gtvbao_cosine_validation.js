@@ -283,7 +283,10 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             count += 1.0;
         }
     }
-    normal = normalize(normal);
+    // Opposing coplanar surfaces can cancel. Keep the selected plane rather
+    // than publishing an undefined normal to the AO filter and upsampler.
+    let lengthSquared = dot(normal, normal);
+    normal = select(plane, normal * inverseSqrt(max(lengthSquared, 1e-8)), lengthSquared > 1e-8);
     // Place the texel on the accepted taps' plane along its own center ray, so a
     // partly covered texel does not take the depth of the taps' centroid.
     let ray = portalViewPosition(input.vUV, 1.0, depthSign);

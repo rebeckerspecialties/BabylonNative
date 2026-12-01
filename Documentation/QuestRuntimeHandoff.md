@@ -235,6 +235,14 @@ used queue writes for 280 aligned ASTC mip uploads (17,683,968 bytes), removing
 280 startup submissions without improving steady FPS. That upload experiment
 is not in the APK.
 
+**GT-VBAO normal cancellation.** After the cosine prelude, run
+`Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
+script (no XR/CTS required). Four coplanar texels with opposite normals
+produced three binary16 NaNs (0x7e00) on Quest. The reducer now falls back to
+the selected plane normal. Require all five pixel fixtures, including negative
+Z, majority and cutout controls. This isolates a shader bug; evaluating the
+reported moving-view flashes still requires the real scene.
+
 **Quest placement crash: single-target mesh draw (Nov 26).** The Nov 24 tombstone
 (PID 27819, TID 27849, embedding ELF build ID
 `d743a6213cf0435dd663f298a661eb24d1906cae`) faults inside Qualcomm's
