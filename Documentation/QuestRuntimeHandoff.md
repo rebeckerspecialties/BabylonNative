@@ -359,13 +359,18 @@ in stage compilation, 0.26 s integrating diffuse irradiance, 0.15 s in GC.
 Only one of 59 modules had identical WGSL and label (0.55 ms on the control).
 Target first-use pipeline work rather than a shader-source deduplication map.
 
-Do not bake the currently reported irradiance coefficients. On Quest and
-Chromium, converted WebGPU cube readback returned padded compressed blocks,
-not decoded texels ([Babylon.js #19278](https://github.com/BabylonJS/Babylon.js/issues/19278)).
-On Quest, hardware-sampling all six ASTC faces and passing them to the same
-integrator changed the red xx coefficient from 0.01574 to 0.25684. Diffuse
-lighting and specular texture sampling are separate; this does not identify
-the source of moving-view flashes.
+Generate the diffuse irradiance from the original six sRGB JPEGs alongside
+the ASTC cube with `Apps/scripts/generateNativeXrPortalEnvironment.js`
+(basisu and ImageMagick). Do not integrate WebGPU `readPixels` blocks from
+compressed faces ([Babylon.js #19278](https://github.com/BabylonJS/Babylon.js/issues/19278)).
+The source-baked red xx coefficient is 0.25683; it was 0.01574 with block
+readback. After placement, the untimed `portalIrradiancePixels.js` prelude
+requires all 27 channels within 0.001 of the hardware-decoded base mip.
+Quest Release `c2851657874a`: max error 0.000849; AO receivers 15585/15566,
+none outside. Normal launch: first stereo 2.63 s, calibrated-floor placement
+3.12 s, town attachment 4.65 s, 11.47 fps (minimum 1), 1963 stale/30 reports.
+Both jambs persisted in 238/238 captured frames. The lighting fix did not
+restore cadence or qualify the reported motion-dependent flashes.
 
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground

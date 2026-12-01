@@ -1239,13 +1239,19 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
     }
 
-    function createPortalEnvironmentTexture(scene) {
+    async function createPortalEnvironmentTexture(scene) {
         if (globalThis.__nativeArPortalUseRealtimeLighting === false || !BABYLON.CubeTexture) {
             return null;
         }
 
         try {
             var environmentUrl = ASSET_ROOT_URL + ENVIRONMENT_CUBE_FILE;
+            var irradiance = JSON.parse(await BABYLON.Tools.LoadFileAsync(environmentUrl + ".json", false));
+            if (scene.isDisposed) return null;
+            if (!Array.isArray(irradiance.coefficients) || irradiance.coefficients.length !== 9 ||
+                !irradiance.coefficients.every(function (row) { return Array.isArray(row) && row.length === 3 && row.every(Number.isFinite); })) {
+                throw new Error("Invalid diffuse irradiance in " + environmentUrl + ".json");
+            }
             var environmentTexture = new BABYLON.CubeTexture(
                 environmentUrl,
                 scene,
@@ -1255,7 +1261,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                     files: [],
                     noMipmap: false,
                     forcedExtension: ".ktx",
-                    createPolynomials: true,
+                    createPolynomials: false,
                     lodScale: 0.8,
                     lodOffset: 0,
                     useSRGBBuffer: true,
@@ -1268,6 +1274,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                     }
                 });
             environmentTexture.name = "native-xr-portal-environment";
+            environmentTexture.sphericalPolynomial = BABYLON.SphericalPolynomial.FromArray(irradiance.coefficients);
             environmentTexture.coordinatesMode = BABYLON.Texture.CUBIC_MODE;
             environmentTexture.level = 1.0;
             scene.environmentTexture = environmentTexture;
@@ -1496,7 +1503,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         if (globalThis._playgroundOptions && globalThis._playgroundOptions.xrOnly === true) {
             xrCamera.skipUnusedParentFramebufferClear = true;
         }
-        createPortalEnvironmentTexture(scene);
+        await createPortalEnvironmentTexture(scene);
         var nativePlaneDetector = null;
         var nativeAnchorSystem = null;
         var nativePortalAnchor = null;
@@ -2559,7 +2566,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
         scene.activeCamera = camera;
 
-        createPortalEnvironmentTexture(scene);
+        await createPortalEnvironmentTexture(scene);
         var virtualWorldResult = await BABYLON.SceneLoader.ImportMeshAsync("", ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
         configurePortalRealtimeLights(scene, virtualWorldResult.meshes);
         applyRealtimeMaterialOverrides(scene);
