@@ -1,0 +1,52 @@
+diff --git a/packages/dev/core/src/Layers/thinEffectLayer.ts b/packages/dev/core/src/Layers/thinEffectLayer.ts
+index 52da0bc643..1dcb244a43 100644
+--- a/packages/dev/core/src/Layers/thinEffectLayer.ts
++++ b/packages/dev/core/src/Layers/thinEffectLayer.ts
+@@ -906,8 +906,7 @@ export class ThinEffectLayer {
+             return;
+         }
+ 
+-        // Do not block in blend mode.
+-        if (!this._canRenderMesh(renderingMesh, material)) {
++        if (!this._canRenderMesh(renderingMesh, material) || !this._shouldRenderMesh(renderingMesh)) {
+             return;
+         }
+ 
+@@ -926,11 +925,6 @@ export class ThinEffectLayer {
+             return;
+         }
+ 
+-        // Early Exit per mesh
+-        if (!this._shouldRenderMesh(renderingMesh)) {
+-            return;
+-        }
+-
+         const hardwareInstancedRendering = batch.hardwareInstancedRendering[subMesh._id] || renderingMesh.hasThinInstances;
+ 
+         this._setEmissiveTextureAndColor(renderingMesh, subMesh, material);
+diff --git a/packages/dev/core/src/Layers/thinSelectionOutlineLayer.ts b/packages/dev/core/src/Layers/thinSelectionOutlineLayer.ts
+index 31b8346677..5ae0d2d007 100644
+--- a/packages/dev/core/src/Layers/thinSelectionOutlineLayer.ts
++++ b/packages/dev/core/src/Layers/thinSelectionOutlineLayer.ts
+@@ -509,8 +509,7 @@ export class ThinSelectionOutlineLayer extends ThinEffectLayer {
+             return;
+         }
+ 
+-        // Do not block in blend mode.
+-        if (!this._canRenderMesh(renderingMesh, material)) {
++        if (!this._canRenderMesh(renderingMesh, material) || !this._shouldRenderMesh(renderingMesh)) {
+             return;
+         }
+ 
+@@ -530,11 +529,6 @@ export class ThinSelectionOutlineLayer extends ThinEffectLayer {
+             return;
+         }
+ 
+-        // Early Exit per mesh
+-        if (!this._shouldRenderMesh(renderingMesh)) {
+-            return;
+-        }
+-
+         const hardwareInstancedRendering =
+             batch.hardwareInstancedRendering[subMesh._id] ||
+             renderingMesh.hasThinInstances ||

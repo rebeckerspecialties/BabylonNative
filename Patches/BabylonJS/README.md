@@ -360,3 +360,10 @@ both glow levels in both eyes must match depth-enabled references.
 [Babylon.js #19282](https://github.com/BabylonJS/Babylon.js/pull/19282).
 The standalone geometry shader counts MRT color attachments, excluding the
 sampleable hardware depth texture. The linked pre-pass layout is unchanged.
+
+`0026-filter-effect-layer-draws-before-batching.patch` backports
+[Babylon.js #19293](https://github.com/BabylonJS/Babylon.js/pull/19293).
+Keep intermediate-mesh cleanup before testing layer membership; don't prepare
+instance batches or face orientation for excluded draws. In the placed Quest
+portal, load `Apps/scripts/diagnostics/portalGlowBatchEligibility.js` before
+the scene and require `portal-glow-batches` with `pass:true` in an untimed run.
