@@ -320,3 +320,9 @@ disabling scissor the green draw must cover all 32, not the original eight.
 scene component and stage constant from [Babylon.js #19262](https://github.com/BabylonJS/Babylon.js/pull/19262).
 Without it, both GT-VBAO combines run but only the left eye renders geometry.
 Run `node --test Apps/scripts/testNativeXrPortalEyeGeometry.mjs` against the installed bundle.
+
+`0020-pick-existing-utility-layer.patch` backports
+[Babylon.js #19275](https://github.com/BabylonJS/Babylon.js/pull/19275):
+XR pointer picking still considers a custom or existing utility scene without
+creating a new scene just to test an empty ray. Disabling unused near interaction
+is a separate portal setting, not an engine default.
