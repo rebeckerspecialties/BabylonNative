@@ -405,6 +405,27 @@ still has depth. Normal launch: stereo 2.64 s, calibrated floor 3.13 s,
 world attached 4.53 s, 11.37 fps, minimum 1, 1938 stale/30 reports.
 222/222 fixed-pose recording frames had both jambs per eye. No FPS gain.
 
+**Stereo submit gaps:** run `Apps/scripts/diagnostics/portalStereoQueueSpans.js`
+alone after the GT-VBAO preludes (no other readback or timing scripts).
+The seven GPU intervals in ms are left, inter-eye gap, right, gap to the next
+left, then left/gap/right again. The nine host intervals are encoding before
+the first flush, first flush, encoding to the end flush, end flush, gap to the
+next beginFrame, then the four encoding/flush intervals again. On Quest 1:
+24 valid frame pairs, GPU 26.0/7.6/23.2/**42.6**/26.1/5.7/23.6 ms. These are
+queue timestamp intervals, not utilization or compositor ownership. In the
+same PID's last ten seconds, 24 slow-frame reports had median callback thread
+CPU 61.94 ms, projection release 20.45 ms and XR wait 13.07 ms. The intervals
+overlap; do not add release time to GPU time or remove the stereo release fence.
+
+Fixed-pose controls with the full-frame timer: replacing only PBR final RGB
+(keeping alpha/depth) saved about 1-2 ms on the scene-color target. Reducing
+town index ranges to one triangle in each of the two passes left 44.3/44.5 ms
+stereo spans (full 53.1-56.3 ms); neither visual shortcut ships. In a separate
+settled A/B, neither of the two internal Babylon upload encoders per frame
+recorded a command. Skipping their creation and finish kept all 190 queue
+submissions in each eight-second window, without a cadence gain. Real uploads
+and timestamp writes still require ordering before render commands.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
