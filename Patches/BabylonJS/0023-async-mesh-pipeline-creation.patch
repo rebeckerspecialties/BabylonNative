@@ -1,0 +1,2443 @@
+diff --git a/packages/dev/core/src/Collisions/gpuPicker.ts b/packages/dev/core/src/Collisions/gpuPicker.ts
+index 5bbfc5f..8222b87 100644
+--- a/packages/dev/core/src/Collisions/gpuPicker.ts
++++ b/packages/dev/core/src/Collisions/gpuPicker.ts
+@@ -1051,6 +1051,9 @@ export class GPUPicker {
+ 
+     private _addPickingTextureToRenderTargets(): void {
+         this._removePickingTextureFromRenderTargets();
++        // a request reads the one rendering it asks for, which draws every mesh, none waiting for its pipeline (WebGPU asynchronous
++        // pipeline creation); it asks for another only while the picking shaders are not ready (see _checkRenderStatus)
++        this._pickingTexture!.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+         this._cachedScene!.customRenderTargets.push(this._pickingTexture!);
+         this._renderPickingTexture = true;
+     }
+@@ -1412,6 +1415,7 @@ export class GPUPicker {
+         }
+ 
+         this._meshRenderingCount = 0;
++        this._pickingTexture!.resetRefreshCounter(); // rendered again in the next frame
+         return false; // Wait for shaders to be ready
+     }
+ 
+diff --git a/packages/dev/core/src/Engines/WebGPU/webgpuCacheRenderPipeline.ts b/packages/dev/core/src/Engines/WebGPU/webgpuCacheRenderPipeline.ts
+index 1382d78..2769ce9 100644
+--- a/packages/dev/core/src/Engines/WebGPU/webgpuCacheRenderPipeline.ts
++++ b/packages/dev/core/src/Engines/WebGPU/webgpuCacheRenderPipeline.ts
+@@ -91,8 +91,60 @@ export abstract class WebGPUCacheRenderPipeline {
+ 
+     public disabled: boolean;
+ 
++    /**
++     * The pipeline being created for the last tryGetRenderPipeline call that returned null
++     */
++    public lastPendingPipeline: Nullable<Promise<GPURenderPipeline>> = null;
++
+     private static _NumPipelineCreationCurrentFrame = 0;
+ 
++    // pipelines being created asynchronously, by cache token (the cache is shared): one creation per pipeline configuration
++    private static _PendingPipelines = new Map<any, Promise<GPURenderPipeline>>();
++    // cache tokens whose asynchronous creation failed: created synchronously at their next miss, which reports the error as usual
++    private static _FailedPipelines = new Set<any>();
++    // bumped when the cache is reset (a device change, the last engine disposed): a creation that completes after it is ignored
++    private static _AsyncGeneration = 0;
++
++    /**
++     * The number of pipelines being created asynchronously, for all the engines (they share the pipeline cache). The readiness of an
++     * engine counts only the creations it waits for (numAwaitedPipelines of its cache)
++     */
++    public static get NumPendingPipelines(): number {
++        return WebGPUCacheRenderPipeline._PendingPipelines.size;
++    }
++
++    /**
++     * Forgets the asynchronous creations, pending and failed (the cache was reset): one that completes later, on the device it was
++     * started on, is ignored, neither kept nor reported.
++     * @internal
++     */
++    public static _ResetAsyncCreations(): void {
++        WebGPUCacheRenderPipeline._AsyncGeneration++;
++        WebGPUCacheRenderPipeline._PendingPipelines.clear();
++        WebGPUCacheRenderPipeline._FailedPipelines.clear();
++    }
++
++    // the asynchronous creations this cache (its engine) waits for: started by it, or by another engine and drawn by this one too. A
++    // creation removes itself from the set it was added to, so one that completes after the set was forgotten does not count
++    private _awaitedPipelines = new Set<Promise<GPURenderPipeline>>();
++
++    /**
++     * The number of pipelines this cache waits for while they are created asynchronously: the readiness of its engine. A creation
++     * for another engine counts once this one draws the same pipeline
++     */
++    public get numAwaitedPipelines(): number {
++        return this._awaitedPipelines.size;
++    }
++
++    /**
++     * Forgets the creations this cache waits for (its device was lost, its engine disposed): they no longer count, even when they
++     * complete later.
++     * @internal
++     */
++    public _forgetAwaitedPipelines(): void {
++        this._awaitedPipelines = new Set();
++    }
++
+     protected _states: number[];
+     protected _statesLength: number;
+     protected _stateDirtyLowestIndex: number;
+@@ -267,6 +319,35 @@ export abstract class WebGPUCacheRenderPipeline {
+         return this._parameter.pipeline;
+     }
+ 
++    /**
++     * Like getRenderPipeline, but a pipeline missing from the cache is created asynchronously (preWarmPipeline) and null is returned
++     * until it is cached; the pending creation is then in lastPendingPipeline. A pipeline whose asynchronous creation failed is
++     * created synchronously at its next miss, so that its error is reported as with getRenderPipeline.
++     * @param fillMode defines the fill mode used to configure the rasterization state
++     * @param effect defines the effect containing the shader and vertex input layout
++     * @param sampleCount defines the number of samples to use for MSAA
++     * @param textureState defines the encoded texture state used for the pipeline cache key
++     * @returns the pipeline, or null while it is being created
++     */
++    public tryGetRenderPipeline(fillMode: number, effect: Effect, sampleCount: number, textureState = 0): Nullable<GPURenderPipeline> {
++        if (this.disabled) {
++            return this.getRenderPipeline(fillMode, effect, sampleCount, textureState);
++        }
++
++        const cached = this._lookupRenderPipeline(fillMode, effect, WebGPUTextureHelper.GetSample(sampleCount), textureState);
++        if (cached) {
++            return cached;
++        }
++
++        if (WebGPUCacheRenderPipeline._FailedPipelines.delete(this._parameter.token)) {
++            return this.getRenderPipeline(fillMode, effect, sampleCount, textureState);
++        }
++
++        this.lastPendingPipeline = this.preWarmPipeline(fillMode, effect, sampleCount, textureState);
++
++        return null;
++    }
++
+     public endFrame(): void {
+         WebGPUCacheRenderPipeline.NumPipelineCreationLastFrame = WebGPUCacheRenderPipeline._NumPipelineCreationCurrentFrame;
+         WebGPUCacheRenderPipeline._NumPipelineCreationCurrentFrame = 0;
+@@ -1235,21 +1316,61 @@ export abstract class WebGPUCacheRenderPipeline {
+             return null;
+         }
+ 
++        // Capture the cache token before any subsequent cache operations overwrite it
++        const token = this._parameter.token;
++
++        // the same pipeline configuration is created once
++        const pending = WebGPUCacheRenderPipeline._PendingPipelines.get(token);
++        if (pending) {
++            this._awaitPipeline(pending);
++            return pending;
++        }
++
+         const topology = WebGPUCacheRenderPipeline._GetTopology(fillMode);
++        const descriptor = this._buildRenderPipelineDescriptor(effect, topology, sampleCount);
++        const generation = WebGPUCacheRenderPipeline._AsyncGeneration;
+ 
+-        // Capture the cache token before any subsequent cache operations overwrite it
+-        const capturedParam = { token: this._parameter.token, pipeline: null as Nullable<GPURenderPipeline> };
++        // eslint-disable-next-line github/no-then
++        const promise = this._device.createRenderPipelineAsync(descriptor).then(
++            (pipeline) => {
++                if (generation !== WebGPUCacheRenderPipeline._AsyncGeneration) {
++                    return pipeline;
++                }
++                WebGPUCacheRenderPipeline._PendingPipelines.delete(token);
++                this._setRenderPipeline({ token, pipeline });
+ 
+-        const promise = this._device.createRenderPipelineAsync(this._buildRenderPipelineDescriptor(effect, topology, sampleCount));
++                WebGPUCacheRenderPipeline.NumCacheMiss++;
+ 
++                return pipeline;
++            },
++            (error) => {
++                if (generation !== WebGPUCacheRenderPipeline._AsyncGeneration) {
++                    throw error;
++                }
++                WebGPUCacheRenderPipeline._PendingPipelines.delete(token);
++                WebGPUCacheRenderPipeline._FailedPipelines.add(token);
++                Logger.Error(`WebGPU: the asynchronous creation of the render pipeline "${descriptor.label}" failed: ${error?.message ?? error}`);
++                throw error;
++            }
++        );
++        WebGPUCacheRenderPipeline._PendingPipelines.set(token, promise);
++        this._awaitPipeline(promise);
++        // the error is reported above; callers still get the rejection
+         // eslint-disable-next-line github/no-then
+-        return promise.then((pipeline) => {
+-            capturedParam.pipeline = pipeline;
+-            this._setRenderPipeline(capturedParam);
++        promise.catch(() => {});
+ 
+-            WebGPUCacheRenderPipeline.NumCacheMiss++;
++        return promise;
++    }
+ 
+-            return pipeline;
+-        });
++    // this cache waits for the creation until it completes or fails
++    private _awaitPipeline(promise: Promise<GPURenderPipeline>): void {
++        const awaitedPipelines = this._awaitedPipelines;
++        if (awaitedPipelines.has(promise)) {
++            return;
++        }
++        awaitedPipelines.add(promise);
++        const done = () => awaitedPipelines.delete(promise);
++        // eslint-disable-next-line github/no-then
++        promise.then(done, done);
+     }
+ }
+diff --git a/packages/dev/core/src/Engines/WebGPU/webgpuCacheRenderPipelineTree.ts b/packages/dev/core/src/Engines/WebGPU/webgpuCacheRenderPipelineTree.ts
+index a3035c8..76e56a0 100644
+--- a/packages/dev/core/src/Engines/WebGPU/webgpuCacheRenderPipelineTree.ts
++++ b/packages/dev/core/src/Engines/WebGPU/webgpuCacheRenderPipelineTree.ts
+@@ -58,6 +58,7 @@ export class WebGPUCacheRenderPipelineTree extends WebGPUCacheRenderPipeline {
+ 
+     public static ResetCache() {
+         WebGPUCacheRenderPipelineTree._Cache = new NodeState();
++        WebGPUCacheRenderPipeline._ResetAsyncCreations();
+     }
+ 
+     public override reset(): void {
+diff --git a/packages/dev/core/src/Engines/WebGPU/webgpuSnapshotRendering.ts b/packages/dev/core/src/Engines/WebGPU/webgpuSnapshotRendering.ts
+index 0801333..490b26c 100644
+--- a/packages/dev/core/src/Engines/WebGPU/webgpuSnapshotRendering.ts
++++ b/packages/dev/core/src/Engines/WebGPU/webgpuSnapshotRendering.ts
+@@ -87,6 +87,18 @@ export class WebGPUSnapshotRendering {
+         }
+     }
+ 
++    /**
++     * The frame being recorded misses draws: it is recorded again at the next frame
++     */
++    public invalidateRecording(): void {
++        if (!this._record) {
++            return;
++        }
++
++        this._allBundleLists.length = 0;
++        this._recordingInvalidated = true;
++    }
++
+     public endRenderPass(currentRenderPass: GPURenderPassEncoder): boolean {
+         if (!this._record && !this._play) {
+             // Snapshot rendering mode is not enabled
+diff --git a/packages/dev/core/src/Engines/abstractEngine.pure.ts b/packages/dev/core/src/Engines/abstractEngine.pure.ts
+index 781554a..6f2f079 100644
+--- a/packages/dev/core/src/Engines/abstractEngine.pure.ts
++++ b/packages/dev/core/src/Engines/abstractEngine.pure.ts
+@@ -495,6 +495,35 @@ export abstract class AbstractEngine {
+      */
+     public currentRenderPassId = Constants.RENDERPASS_MAIN;
+ 
++    /**
++     * @internal True while the scene renders a pass it renders again in the next frames (its cameras, the render targets of its frame,
++     * the frame graph): only there can a mesh draw wait for its pipeline (WebGPU asynchronous pipeline creation). A pass rendered once
++     * (an object renderer, of a render target or a frame graph task, with REFRESHRATE_RENDER_ONCE or rendered by a call that its
++     * shouldRender() did not ask for: a GPU picking, the voxelization of IBL shadows, a decal of MeshUVSpaceRenderer; a screenshot through
++     * a render target, a render outside the scene's frame) draws every mesh in that rendering.
++     */
++    public _drawsMayWait = false;
++
++    /**
++     * @internal The depth of the renderings done once that are in progress (an object renderer rendered once, a screenshot through a
++     * render target): while it is not zero, the passes of the scene's frame they render do not let their draws wait either.
++     */
++    public _renderingOnce = 0;
++
++    /**
++     * @internal The mesh whose draws are being submitted (Mesh._processRendering, in any of its passes and whatever draw context its
++     * material gives them): its draws wait together for their render pipelines (WebGPU asynchronous pipeline creation). Null for every
++     * other draw (the bounding box of an occlusion query, a post-process, sprites, particles...), which never waits.
++     */
++    public _pipelineWaitOwner: Nullable<{ _pipelinePendingFrameId: number; _pipelineDrawnFrameId: number }> = null;
++
++    /**
++     * @internal The last frame in which a mesh draw waited for its render pipeline (WebGPU asynchronous pipeline creation). A mesh is held
++     * back in its passes in the frame of its last wait and the next one; until the frame after those, a render target refreshed every N
++     * frames renders in every frame (ObjectRenderer.shouldRender), so that it shows a mesh in the same frames as the other passes.
++     */
++    public _lastPipelineWaitFrameId = -Infinity;
++
+     /**
+      * Gets a boolean indicating if the pointer is currently locked
+      */
+@@ -2599,9 +2628,10 @@ export abstract class AbstractEngine {
+ 
+     /**
+      * @internal While a snapshot records, encodes again the draw last recorded for this draw wrapper, if it is still valid,
+-     * instead of binding its mesh and material. Returns false when the draw must be rendered normally.
++     * instead of binding its mesh and material. Returns false when the draw must be rendered normally. waitOwner is the owner its full
++     * draw would have (see _pipelineWaitOwner): the draws of a mesh wait together for their render pipelines, recorded ones too
+      */
+-    public _replayRecordedDraw(_drawWrapper: DrawWrapper): boolean {
++    public _replayRecordedDraw(_drawWrapper: DrawWrapper, _waitOwner: Nullable<{ _pipelinePendingFrameId: number; _pipelineDrawnFrameId: number }> = null): boolean {
+         return false;
+     }
+ 
+@@ -2617,7 +2647,7 @@ export abstract class AbstractEngine {
+      * @internal Whether _replayRecordedDraw would encode again the draw last recorded for this draw wrapper now: a mesh runs the scene's
+      * steps around its draw only once it knows the draw will not be rendered normally instead
+      */
+-    public _canEncodeRecordedDraw(_drawWrapper: DrawWrapper): boolean {
++    public _canEncodeRecordedDraw(_drawWrapper: DrawWrapper, _waitOwner: Nullable<{ _pipelinePendingFrameId: number; _pipelineDrawnFrameId: number }> = null): boolean {
+         return false;
+     }
+ 
+diff --git a/packages/dev/core/src/Engines/webgpuEngine.pure.ts b/packages/dev/core/src/Engines/webgpuEngine.pure.ts
+index 9362745..1249099 100644
+--- a/packages/dev/core/src/Engines/webgpuEngine.pure.ts
++++ b/packages/dev/core/src/Engines/webgpuEngine.pure.ts
+@@ -627,6 +627,33 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+         }
+     }
+ 
++    /**
++     * Asynchronous pipeline creation (off by default). When enabled, a draw of a mesh whose render pipeline is not created yet is
++     * omitted while the pipeline is created asynchronously (one creation per pipeline configuration, shared with preWarmPipeline),
++     * instead of creating it synchronously in the frame. The mesh is omitted in all of its passes (shadow maps, depth, main pass...)
++     * from the frame one of its draws had to wait until a frame in which none did. Meanwhile, a render target refreshed every N frames
++     * renders in every frame, up to the frame in which the mesh is drawn again (two frames after the last wait: that recovery frame
++     * included), so that it shows the mesh in the same frames as the other passes. That is the case of every such render target of the
++     * engine, including those that do not draw the meshes that wait: while pipelines are created, these extra renders are the cost of
++     * the option. A pass that nothing renders again (a render target or a frame graph task with REFRESHRATE_RENDER_ONCE, such as a GPU
++     * picking; an object renderer rendered by a direct call to render() that its shouldRender() did not ask for, such as the
++     * voxelization of IBL shadows or a decal of MeshUVSpaceRenderer; a screenshot through a render target) draws every mesh, creating
++     * the pipelines it lacks synchronously. Limitation:
++     * in the frame of that first wait, the passes rendered before it have already drawn the mesh, so that frame can show the mesh in
++     * some of its passes only (the shadow of a mesh whose main pass draw waits, for instance). Other draws (the bounding boxes of
++     * occlusion queries, post-processes, sprites, particles...) still create their pipelines synchronously. A snapshot recorded while
++     * draws were omitted is replayed until their pipelines are created, then recorded again.
++     */
++    public asynchronousPipelineCreation = false;
++
++    // pipelines a snapshot recording had to wait for: the snapshot is recorded again once they are all created
++    private _snapshotPendingPipelines = new Set<Promise<GPURenderPipeline>>();
++    private _snapshotRecordAgain = false;
++    // a recording held back draws whose pipelines are ready (for the other passes of their mesh)
++    private _snapshotHeldBack = false;
++    // bumped when the pending creations no longer apply (device lost, engine disposed)
++    private _pendingPipelinesGeneration = 0;
++
+     /**
+      * When true (default), the "leftover" uniform buffer of an effect (the buffer that holds the uniforms not declared in a named
+      * uniform block) keeps one GPU buffer per draw context, so a given draw call always binds the same buffer for a given effect.
+@@ -655,7 +682,9 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+      * @returns true if all effects are ready
+      */
+     public areAllEffectsReady(): boolean {
+-        return true;
++        // with asynchronous pipeline creation, a pipeline this engine waits for is a draw not done yet (the creations of another engine
++        // are not this engine's)
++        return !this.asynchronousPipelineCreation || !this._cacheRenderPipeline || this._cacheRenderPipeline.numAwaitedPipelines === 0;
+     }
+ 
+     /**
+@@ -1428,6 +1457,7 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+     protected override _restoreEngineAfterContextLost(initEngine: () => void | Promise<void>) {
+         WebGPUCacheRenderPipelineTree.ResetCache();
+         WebGPUCacheBindGroups.ResetCache();
++        this._forgetPendingPipelines();
+ 
+         // Clear the draw wrappers and material contexts
+         const cleanScenes = (scenes: Scene[]) => {
+@@ -3389,6 +3419,12 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+      */
+     public override beginFrame(): void {
+         this._measureFps();
++        if (this._snapshotRecordAgain) {
++            this._snapshotRecordAgain = false;
++            if (this._snapshotRendering.enabled) {
++                this._snapshotRendering.reset();
++            }
++        }
+         super.beginFrame();
+     }
+ 
+@@ -3398,6 +3434,14 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+     public override endFrame() {
+         this._endCurrentRenderPass();
+ 
++        if (this._snapshotHeldBack) {
++            // draws were held back for their mesh, and no pipeline the snapshot waits for will record it again: record the next frame
++            this._snapshotHeldBack = false;
++            if (this._snapshotPendingPipelines.size === 0) {
++                this._snapshotRendering.invalidateRecording();
++            }
++        }
++
+         this._snapshotRendering.endFrame();
+ 
+         this._timestampQuery.endFrame(this._renderEncoder);
+@@ -4118,6 +4162,48 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+         }
+     }
+ 
++    // A draw of a mesh that waits for its render pipeline (asynchronous pipeline creation): omitted while the pipeline is created,
++    // and in all the passes of its mesh until a frame in which none of its draws waited, so that the passes show the mesh together
++    // (only the passes drawn before the first wait, in that frame, show it alone)
++    private _omitDraw(owner: { _pipelinePendingFrameId: number; _pipelineDrawnFrameId: number }, pipeline: Nullable<GPURenderPipeline>, bundleList: WebGPUBundleList): void {
++        if (!pipeline) {
++            owner._pipelinePendingFrameId = this._lastPipelineWaitFrameId = this.frameId;
++        }
++        if (!this._snapshotRendering.record) {
++            return;
++        }
++
++        bundleList.numDrawCalls--;
++
++        const pending = pipeline ? null : this._cacheRenderPipeline.lastPendingPipeline;
++        if (!pending) {
++            // ready, held back for the other passes of its mesh (see endFrame)
++            this._snapshotHeldBack = true;
++        } else if (owner._pipelineDrawnFrameId === this.frameId) {
++            // an earlier pass drew the mesh in this frame: a snapshot must not replay it in some passes only, record the next frame
++            this._snapshotRendering.invalidateRecording();
++        } else if (!this._snapshotPendingPipelines.has(pending)) {
++            // the snapshot is replayed without the draw while its pipeline is created, and recorded again once all are created
++            this._snapshotPendingPipelines.add(pending);
++            const generation = this._pendingPipelinesGeneration;
++            const created = () => {
++                if (generation === this._pendingPipelinesGeneration && this._snapshotPendingPipelines.delete(pending) && this._snapshotPendingPipelines.size === 0) {
++                    this._snapshotRecordAgain = true;
++                }
++            };
++            // eslint-disable-next-line github/no-then
++            pending.then(created, created);
++        }
++    }
++
++    private _forgetPendingPipelines(): void {
++        this._pendingPipelinesGeneration++;
++        this._cacheRenderPipeline?._forgetAwaitedPipelines();
++        this._snapshotPendingPipelines.clear();
++        this._snapshotRecordAgain = false;
++        this._snapshotHeldBack = false;
++    }
++
+     // A bit for each texture of the shader that is a depth texture, or a float texture the device can't filter linearly: a draw that binds
+     // one uses a pipeline of its own (see WebGPUMaterialContext.textureState). The draws and createRenderPipelineAsync both derive it here.
+     private _getTextureState(webgpuPipelineContext: WebGPUPipelineContext, materialContext: WebGPUMaterialContext): number {
+@@ -4186,6 +4272,13 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+         if (useFastPath || this._snapshotRendering.record) {
+             this._applyRenderPassChanges(bundleList);
+             if (!this._snapshotRendering.record) {
++                if (this.asynchronousPipelineCreation && this._drawsMayWait && this._lastPipelineWaitFrameId >= this.frameId - 1) {
++                    const waitOwner = this._pipelineWaitOwner;
++                    if (waitOwner && waitOwner._pipelinePendingFrameId >= this.frameId - 1) {
++                        // the bundle of this draw exists, but its mesh waits for the pipeline of another pass
++                        return;
++                    }
++                }
+                 this._counters.numBundleReuseNonCompatMode++;
+                 // the arguments of a bound application buffer are written on the GPU: the CPU does not touch them
+                 if (this._currentDrawContext.indirectDrawBuffer && !this._currentDrawContext._externalIndirectDrawBuffer) {
+@@ -4204,7 +4297,24 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+ 
+         this._currentMaterialContext.textureState = textureState;
+ 
+-        const pipeline = this._cacheRenderPipeline.getRenderPipeline(fillMode, this._currentEffect!, this.currentSampleCount, textureState);
++        let pipeline: Nullable<GPURenderPipeline>;
++        // only the draw of a mesh waits (Mesh._processRendering gives it its owner), and only in a pass rendered again in the next frames:
++        // a pass rendered once draws every mesh, and no other draw (the bounding box of an occlusion query, a post-process...) ever waits
++        const waitOwner = this.asynchronousPipelineCreation && this._drawsMayWait ? this._pipelineWaitOwner : null;
++        if (waitOwner) {
++            pipeline = this._cacheRenderPipeline.tryGetRenderPipeline(fillMode, this._currentEffect!, this.currentSampleCount, textureState);
++            // the state of the mesh is only read while draws waited (in this frame or the previous one)
++            if (!pipeline || (this._lastPipelineWaitFrameId >= this.frameId - 1 && waitOwner._pipelinePendingFrameId >= this.frameId - 1)) {
++                this._omitDraw(waitOwner, pipeline, bundleList);
++                return;
++            }
++            if (this._snapshotRendering.record) {
++                // tells a coherent recording from one in which an earlier pass drew the mesh (see _omitDraw)
++                waitOwner._pipelineDrawnFrameId = this.frameId;
++            }
++        } else {
++            pipeline = this._cacheRenderPipeline.getRenderPipeline(fillMode, this._currentEffect!, this.currentSampleCount, textureState);
++        }
+ 
+         const bindGroups = this._cacheBindGroups.getBindGroups(webgpuPipelineContext, this._currentDrawContext, this._currentMaterialContext);
+         const vertexBuffers = this._cacheRenderPipeline.vertexBuffers;
+@@ -4379,7 +4489,7 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+     }
+ 
+     /** @internal */
+-    public override _canEncodeRecordedDraw(drawWrapper: DrawWrapper): boolean {
++    public override _canEncodeRecordedDraw(drawWrapper: DrawWrapper, waitOwner: Nullable<{ _pipelinePendingFrameId: number; _pipelineDrawnFrameId: number }> = null): boolean {
+         const drawContext = drawWrapper.drawContext as Nullable<WebGPUDrawContext>;
+         const materialContext = drawWrapper.materialContext as Nullable<WebGPUMaterialContext>;
+         const draw = drawContext?._recordedDraw;
+@@ -4403,16 +4513,30 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+         ) {
+             return false;
+         }
++        // a mesh that waits for a render pipeline in one of its passes is left out of all of them (see _draw): its full draw does it
++        if (
++            waitOwner &&
++            this.asynchronousPipelineCreation &&
++            this._drawsMayWait &&
++            this._lastPipelineWaitFrameId >= this.frameId - 1 &&
++            waitOwner._pipelinePendingFrameId >= this.frameId - 1
++        ) {
++            return false;
++        }
+         return true;
+     }
+ 
+     /** @internal */
+-    public override _replayRecordedDraw(drawWrapper: DrawWrapper): boolean {
+-        if (!this._canEncodeRecordedDraw(drawWrapper)) {
++    public override _replayRecordedDraw(drawWrapper: DrawWrapper, waitOwner: Nullable<{ _pipelinePendingFrameId: number; _pipelineDrawnFrameId: number }> = null): boolean {
++        if (!this._canEncodeRecordedDraw(drawWrapper, waitOwner)) {
+             return false;
+         }
+         const drawContext = drawWrapper.drawContext as WebGPUDrawContext;
+         const draw = drawContext._recordedDraw!;
++        // drawn while recording, as a full draw marks it: a later pass whose pipeline the mesh waits for records the next frame (see _omitDraw)
++        if (waitOwner && this.asynchronousPipelineCreation && this._drawsMayWait) {
++            waitOwner._pipelineDrawnFrameId = this.frameId;
++        }
+         // the bind groups reference the slot of the draw context: used this frame, it is neither overwritten nor taken by another one
+         (drawWrapper.effect?._pipelineContext as Nullable<WebGPUPipelineContext>)?.uniformBuffer?._markOwnerSlotUsed(drawContext);
+ 
+@@ -4620,6 +4744,9 @@ export class WebGPUEngine extends ThinWebGPUEngine {
+         this._isDisposed = true;
+         // the commands not submitted yet never will be: their readbacks go on, and return nothing
+         this._resolveSubmitted?.();
++        // pipelines still being created complete into nothing
++        this._pendingPipelinesGeneration++;
++        this._cacheRenderPipeline?._forgetAwaitedPipelines();
+         this.hideLoadingUI?.();
+         this._timestampQuery?.dispose();
+         this._mainTexture?.destroy();
+diff --git a/packages/dev/core/src/Lights/Shadows/shadowGenerator.ts b/packages/dev/core/src/Lights/Shadows/shadowGenerator.ts
+index 1da5e31..8f3862b 100644
+--- a/packages/dev/core/src/Lights/Shadows/shadowGenerator.ts
++++ b/packages/dev/core/src/Lights/Shadows/shadowGenerator.ts
+@@ -1463,12 +1463,14 @@ export class ShadowGenerator implements IShadowGenerator {
+             !this.onAfterShadowMapRenderMeshObservable.hasObservers();
+         if (replayable) {
+             const recorded = subMesh._getDrawWrapper();
++            // the owner its full draw would have (see Mesh._processRendering): a recorded draw waits with the other passes of its mesh too
++            const meshDataInfo = subMesh.getMesh()._internalAbstractMeshDataInfo;
+             if (
+                 recorded &&
+                 // as _processRendering: a mesh still rendered for its instances or its batch but not drawn itself draws nothing
+                 batch.renderSelf[subMesh._id] &&
+                 renderingMesh._isRecordedDrawUnchanged(recorded, subMesh, material, effectiveMesh, false, this._getRecordedDrawsDomain(), domainState) &&
+-                engine._replayRecordedDraw(recorded)
++                engine._replayRecordedDraw(recorded, meshDataInfo._pipelineWaitOwner ?? meshDataInfo)
+             ) {
+                 // as the update of a full draw: a later write of the frame goes to a new buffer, not to the one this draw binds
+                 effectiveMesh._uniformBuffer._markBufferUsed();
+diff --git a/packages/dev/core/src/Meshes/GaussianSplatting/gaussianPointSplattingController.pure.ts b/packages/dev/core/src/Meshes/GaussianSplatting/gaussianPointSplattingController.pure.ts
+index 3424132..97d516a 100644
+--- a/packages/dev/core/src/Meshes/GaussianSplatting/gaussianPointSplattingController.pure.ts
++++ b/packages/dev/core/src/Meshes/GaussianSplatting/gaussianPointSplattingController.pure.ts
+@@ -359,6 +359,8 @@ export class GaussianPointSplattingController implements IGaussianPointSplatting
+         blitMesh.setEnabled(false);
+         blitMesh.reservedDataStore = { hidden: true };
+         blitMesh.computeWorldMatrix(true);
++        // its draws wait for their pipelines with those of the splats it composites (WebGPU asynchronous pipeline creation)
++        blitMesh._internalAbstractMeshDataInfo._pipelineWaitOwner = this._mesh._internalAbstractMeshDataInfo;
+         return blitMesh;
+     }
+ 
+diff --git a/packages/dev/core/src/Meshes/abstractMesh.pure.ts b/packages/dev/core/src/Meshes/abstractMesh.pure.ts
+index 99ee569..daf8766 100644
+--- a/packages/dev/core/src/Meshes/abstractMesh.pure.ts
++++ b/packages/dev/core/src/Meshes/abstractMesh.pure.ts
+@@ -348,6 +348,17 @@ class _InternalAbstractMeshDataInfo {
+      * Used in frame graph mode only, to know which meshes to update when in frozen mode
+      */
+     public _wasActiveLastFrame = false;
++    /**
++     * Asynchronous pipeline creation: the last frame in which a draw of the mesh waited for its render pipeline, and the last frame in
++     * which one was done (shared by the draw contexts of all the passes of the mesh)
++     */
++    public _pipelinePendingFrameId = -2;
++    public _pipelineDrawnFrameId = -1;
++    /**
++     * Asynchronous pipeline creation: the mesh whose draws the draws of this mesh wait with (a compositor drawn for another mesh), or
++     * null for its own
++     */
++    public _pipelineWaitOwner: Nullable<_InternalAbstractMeshDataInfo> = null;
+ }
+ 
+ /**
+diff --git a/packages/dev/core/src/Meshes/mesh.pure.ts b/packages/dev/core/src/Meshes/mesh.pure.ts
+index 19fb9f1..66dd974 100644
+--- a/packages/dev/core/src/Meshes/mesh.pure.ts
++++ b/packages/dev/core/src/Meshes/mesh.pure.ts
+@@ -2143,12 +2143,20 @@ export class Mesh extends AbstractMesh implements IGetSetVerticesData {
+             return this;
+         }
+ 
++        const scene = this.getScene();
++        const engine = scene.getEngine();
++
+         if (this._internalMeshDataInfo._onBeforeDrawObservable) {
+-            this._internalMeshDataInfo._onBeforeDrawObservable.notifyObservers(this);
++            // what the observers draw is not the mesh's: it never waits for its pipeline (see _processRendering)
++            const pipelineWaitOwner = engine._pipelineWaitOwner;
++            engine._pipelineWaitOwner = null;
++            try {
++                this._internalMeshDataInfo._onBeforeDrawObservable.notifyObservers(this);
++            } finally {
++                engine._pipelineWaitOwner = pipelineWaitOwner;
++            }
+         }
+ 
+-        const scene = this.getScene();
+-        const engine = scene.getEngine();
+         const currentMaterialContext = engine._currentMaterialContext;
+         const useVertexPulling = currentMaterialContext && currentMaterialContext.useVertexPulling;
+ 
+@@ -2518,51 +2526,61 @@ export class Mesh extends AbstractMesh implements IGetSetVerticesData {
+         const indirect = subMesh._indirectDrawBuffers?.get(engine.currentRenderPassId);
+         engine._currentDrawContext?._setExternalIndirectDraw?.(indirect?.buffer ?? null, indirect?.byteOffset ?? 0);
+ 
+-        if (hardwareInstancedRendering && subMesh.getRenderingMesh().hasThinInstances) {
+-            this._renderWithThinInstances(subMesh, fillMode, effect, engine);
+-            return this;
+-        }
+-
+-        if (hardwareInstancedRendering) {
+-            this._renderWithInstances(subMesh, fillMode, batch, effect, engine);
+-        } else {
+-            if (engine._currentDrawContext) {
+-                engine._currentDrawContext.useInstancing = false;
++        // the draws below are the mesh's, in whatever draw context its material gives them (its own, or one shared by the meshes of the
++        // material): in all its passes they wait together for their render pipelines (WebGPU asynchronous pipeline creation). A draw done
++        // anywhere else never waits
++        const pipelineWaitOwner = engine._pipelineWaitOwner;
++        const meshDataInfo = subMesh.getMesh()._internalAbstractMeshDataInfo;
++        engine._pipelineWaitOwner = meshDataInfo._pipelineWaitOwner ?? meshDataInfo;
++        try {
++            if (hardwareInstancedRendering && subMesh.getRenderingMesh().hasThinInstances) {
++                this._renderWithThinInstances(subMesh, fillMode, effect, engine);
++                return this;
+             }
+ 
+-            let instanceCount = 0;
+-            if (batch.renderSelf[subMesh._id]) {
+-                // Draw
+-                if (onBeforeDraw) {
+-                    onBeforeDraw(false, renderingMesh.getWorldMatrix(), effectiveMaterial);
++            if (hardwareInstancedRendering) {
++                this._renderWithInstances(subMesh, fillMode, batch, effect, engine);
++            } else {
++                if (engine._currentDrawContext) {
++                    engine._currentDrawContext.useInstancing = false;
+                 }
+-                instanceCount++;
+ 
+-                this._draw(subMesh, fillMode, this._instanceDataStorage.overridenInstanceCount);
+-            }
++                let instanceCount = 0;
++                if (batch.renderSelf[subMesh._id]) {
++                    // Draw
++                    if (onBeforeDraw) {
++                        onBeforeDraw(false, renderingMesh.getWorldMatrix(), effectiveMaterial);
++                    }
++                    instanceCount++;
+ 
+-            const visibleInstancesForSubMesh = batch.visibleInstances[subMesh._id];
++                    this._draw(subMesh, fillMode, this._instanceDataStorage.overridenInstanceCount);
++                }
+ 
+-            if (visibleInstancesForSubMesh) {
+-                const visibleInstanceCount = visibleInstancesForSubMesh.length;
+-                instanceCount += visibleInstanceCount;
++                const visibleInstancesForSubMesh = batch.visibleInstances[subMesh._id];
+ 
+-                // Stats
+-                for (let instanceIndex = 0; instanceIndex < visibleInstanceCount; instanceIndex++) {
+-                    const instance = visibleInstancesForSubMesh[instanceIndex];
++                if (visibleInstancesForSubMesh) {
++                    const visibleInstanceCount = visibleInstancesForSubMesh.length;
++                    instanceCount += visibleInstanceCount;
+ 
+-                    // World
+-                    const world = instance.getWorldMatrix();
+-                    if (onBeforeDraw) {
+-                        onBeforeDraw(true, world, effectiveMaterial);
++                    // Stats
++                    for (let instanceIndex = 0; instanceIndex < visibleInstanceCount; instanceIndex++) {
++                        const instance = visibleInstancesForSubMesh[instanceIndex];
++
++                        // World
++                        const world = instance.getWorldMatrix();
++                        if (onBeforeDraw) {
++                            onBeforeDraw(true, world, effectiveMaterial);
++                        }
++                        // Draw
++                        this._draw(subMesh, fillMode);
+                     }
+-                    // Draw
+-                    this._draw(subMesh, fillMode);
+                 }
+-            }
+ 
+-            // Stats
+-            scene._activeIndices.addCount(subMesh.indexCount * instanceCount, false);
++                // Stats
++                scene._activeIndices.addCount(subMesh.indexCount * instanceCount, false);
++            }
++        } finally {
++            engine._pipelineWaitOwner = pipelineWaitOwner;
+         }
+         return this;
+     }
+@@ -3124,8 +3142,11 @@ export class Mesh extends AbstractMesh implements IGetSetVerticesData {
+         }
+         if (recordsDraw) {
+             const recordedDrawWrapper = this._getUnchangedRecordedDraw(subMesh);
++            // the owner its full draw would have (see _processRendering): a recorded draw waits with the other passes of its mesh too
++            const meshDataInfo = subMesh.getMesh()._internalAbstractMeshDataInfo;
++            const pipelineWaitOwner = meshDataInfo._pipelineWaitOwner ?? meshDataInfo;
+             // as _processRendering: a mesh still rendered for its instances or its batch but not drawn itself draws nothing
+-            if (recordedDrawWrapper && batch.renderSelf[subMesh._id] && engine._canEncodeRecordedDraw(recordedDrawWrapper)) {
++            if (recordedDrawWrapper && batch.renderSelf[subMesh._id] && engine._canEncodeRecordedDraw(recordedDrawWrapper, pipelineWaitOwner)) {
+                 if (enableAlphaMode) {
+                     this._setAlphaModes(engine, subMesh.getMaterial()!);
+                 }
+@@ -3136,7 +3157,7 @@ export class Mesh extends AbstractMesh implements IGetSetVerticesData {
+                 // the states its material sets before it binds, as in its full draw: the stencil an earlier draw set would stay in the
+                 // engine, whose reference the render pass reads at the draw
+                 subMesh.getMaterial()!._setStates(recordedDrawWrapper._recordedReverse);
+-                engine._replayRecordedDraw(recordedDrawWrapper);
++                engine._replayRecordedDraw(recordedDrawWrapper, pipelineWaitOwner);
+                 this._uniformBuffer._markBufferUsed();
+                 subMesh.getMaterial()!._uniformBuffer._markBufferUsed();
+                 for (const step of scene._afterRenderingMeshStage) {
+diff --git a/packages/dev/core/src/Misc/screenshotTools.pure.ts b/packages/dev/core/src/Misc/screenshotTools.pure.ts
+index cc77181..aa48908 100644
+--- a/packages/dev/core/src/Misc/screenshotTools.pure.ts
++++ b/packages/dev/core/src/Misc/screenshotTools.pure.ts
+@@ -427,10 +427,12 @@ export function CreateScreenshotUsingRenderTarget(
+                 const currentMeshList = scene.meshes;
+                 scene.meshes = texture.renderList || scene.meshes;
+ 
+-                // render the scene on the RTT
++                // render the scene on the RTT, once: every mesh is drawn in it, none waits for its pipeline (asynchronous pipeline creation)
++                engine._renderingOnce++;
+                 try {
+                     scene.render();
+                 } finally {
++                    engine._renderingOnce--;
+                     // Restore the original scene camera setup
+                     scene.activeCamera = originalCamera;
+                     scene.activeCameras = originalCameras;
+diff --git a/packages/dev/core/src/Rendering/objectRenderer.ts b/packages/dev/core/src/Rendering/objectRenderer.ts
+index f2d12cf..19b8b4f 100644
+--- a/packages/dev/core/src/Rendering/objectRenderer.ts
++++ b/packages/dev/core/src/Rendering/objectRenderer.ts
+@@ -294,6 +294,9 @@ export class ObjectRenderer {
+     public _waitingRenderList?: string[];
+     protected _currentRefreshId = -1;
+     protected _refreshRate = 1;
++    // from a shouldRender() that returned true to the end of that rendering (finishRender): a rendering its scheduler asked for (the
++    // scene's frame, the frame graph), which asks again in the next frames
++    private _renderScheduled = false;
+     protected _currentApplyByPostProcessSetting = false;
+     protected _activeMeshes = new SmartArray<AbstractMesh>(256);
+     protected _activeBoundingBoxes = new SmartArray<BoundingBox>(32);
+@@ -575,9 +578,19 @@ export class ObjectRenderer {
+      * The output is based on the specified refresh rate.
+      * When snapshot rendering is active, this always returns true to ensure render pass
+      * topology stays consistent between the recording frame and playback frames.
++     * While mesh draws wait for their pipelines (WebGPU asynchronous pipeline creation), a renderer
++     * refreshed every N frames renders in every frame, up to the frame in which those meshes are drawn
++     * again (two frames after the last wait: that recovery frame included), so that it shows them in the
++     * same frames as the other passes. Every such renderer of the engine does, including one that does not
++     * draw the meshes that wait. Only a rendering it asks for lets them wait (see render).
+      * @returns true if the renderer should render the current frame
+      */
+     public shouldRender(): boolean {
++        this._renderScheduled = this._isRenderDue();
++        return this._renderScheduled;
++    }
++
++    private _isRenderDue(): boolean {
+         if (this._engine.snapshotRendering) {
+             // When snapshot rendering is active (recording or playing), we must always render
+             // to ensure the number of render passes stays consistent between the recording frame
+@@ -599,7 +612,8 @@ export class ObjectRenderer {
+         }
+ 
+         this._currentRefreshId++;
+-        return false;
++        // a mesh is drawn again two frames after its last wait (see AbstractEngine._lastPipelineWaitFrameId)
++        return this.refreshRate > 1 && this._engine._lastPipelineWaitFrameId >= this._engine.frameId - 2;
+     }
+ 
+     /**
+@@ -718,6 +732,7 @@ export class ObjectRenderer {
+      * This method must be called after the "render" call(s), to complete the rendering process.
+      */
+     public finishRender() {
++        this._renderScheduled = false;
+         const scene = this._scene;
+ 
+         if (this._useUBO) {
+@@ -746,10 +761,32 @@ export class ObjectRenderer {
+ 
+     /**
+      * Renders all the objects (meshes, particles systems, sprites) to the currently bound render target texture.
++     * Its mesh draws may wait for their pipelines (WebGPU asynchronous pipeline creation) only in a rendering that shouldRender() asked
++     * for: any other rendering, as one with REFRESHRATE_RENDER_ONCE, draws every mesh.
+      * @param passIndex defines the pass index to use (default: 0)
+      * @param skipOnAfterRenderObservable defines a flag to skip raising the onAfterRenderObservable
+      */
+     public render(passIndex = 0, skipOnAfterRenderObservable = false): void {
++        if (this._renderScheduled && this.refreshRate !== ObjectRenderer.REFRESHRATE_RENDER_ONCE) {
++            this._render(passIndex, skipOnAfterRenderObservable);
++            return;
++        }
++        // rendered once (REFRESHRATE_RENDER_ONCE, or a direct call that no shouldRender() asked for, from an observer of the scene's
++        // frame say): every mesh is drawn in this rendering, none waits for its pipeline (asynchronous pipeline creation), since nothing
++        // renders it again
++        const engine = this._engine;
++        const drawsMayWait = engine._drawsMayWait;
++        engine._drawsMayWait = false;
++        engine._renderingOnce++;
++        try {
++            this._render(passIndex, skipOnAfterRenderObservable);
++        } finally {
++            engine._renderingOnce--;
++            engine._drawsMayWait = drawsMayWait;
++        }
++    }
++
++    private _render(passIndex: number, skipOnAfterRenderObservable: boolean): void {
+         const currentRenderPassId = this._engine.currentRenderPassId;
+ 
+         this._engine.currentRenderPassId = this._renderPassIds[passIndex];
+diff --git a/packages/dev/core/src/scene.pure.ts b/packages/dev/core/src/scene.pure.ts
+index be566ea..85814ec 100644
+--- a/packages/dev/core/src/scene.pure.ts
++++ b/packages/dev/core/src/scene.pure.ts
+@@ -5687,8 +5687,15 @@ export class Scene implements IAnimatable, IClipPlanesHolder, IAssetContainer {
+             }
+         }
+ 
+-        // Render the graph
+-        this.frameGraph?.execute();
++        // Render the graph: its passes are rendered again in the next frames, so their mesh draws may wait for their pipelines (but for
++        // those rendered once: an object renderer with REFRESHRATE_RENDER_ONCE, the voxelization of IBL shadows)
++        const drawsMayWait = this._engine._drawsMayWait;
++        this._engine._drawsMayWait = this._engine._renderingOnce === 0;
++        try {
++            this.frameGraph?.execute();
++        } finally {
++            this._engine._drawsMayWait = drawsMayWait;
++        }
+     }
+ 
+     /**
+@@ -5711,7 +5718,14 @@ export class Scene implements IAnimatable, IClipPlanesHolder, IAssetContainer {
+             // Camera
+             this.updateTransformMatrix();
+ 
+-            renderTarget.render(useCameraPostProcess, dumpForDebug);
++            // rendered by the scene's frame: its mesh draws may wait for their pipelines, unless it renders once (ObjectRenderer.render)
++            const drawsMayWait = this._engine._drawsMayWait;
++            this._engine._drawsMayWait = this._engine._renderingOnce === 0;
++            try {
++                renderTarget.render(useCameraPostProcess, dumpForDebug);
++            } finally {
++                this._engine._drawsMayWait = drawsMayWait;
++            }
+         }
+         this._intermediateRendering = false;
+     }
+@@ -5856,17 +5870,24 @@ export class Scene implements IAnimatable, IClipPlanesHolder, IAssetContainer {
+                 step.action(this._renderTargets);
+             }
+ 
+-            // Multi-cameras?
+-            if (this.activeCameras && this.activeCameras.length > 0) {
+-                for (let cameraIndex = 0; cameraIndex < this.activeCameras.length; cameraIndex++) {
+-                    this._processSubCameras(this.activeCameras[cameraIndex], cameraIndex > 0);
+-                }
+-            } else {
+-                if (!this.activeCamera) {
+-                    throw new Error("No camera defined");
+-                }
++            // Multi-cameras? The cameras are rendered again in the next frames: their mesh draws may wait for their pipelines, unless this
++            // frame is rendered once (a screenshot)
++            const drawsMayWait = this._engine._drawsMayWait;
++            this._engine._drawsMayWait = this._engine._renderingOnce === 0;
++            try {
++                if (this.activeCameras && this.activeCameras.length > 0) {
++                    for (let cameraIndex = 0; cameraIndex < this.activeCameras.length; cameraIndex++) {
++                        this._processSubCameras(this.activeCameras[cameraIndex], cameraIndex > 0);
++                    }
++                } else {
++                    if (!this.activeCamera) {
++                        throw new Error("No camera defined");
++                    }
+ 
+-                this._processSubCameras(this.activeCamera, !!this.activeCamera.outputRenderTarget);
++                    this._processSubCameras(this.activeCamera, !!this.activeCamera.outputRenderTarget);
++                }
++            } finally {
++                this._engine._drawsMayWait = drawsMayWait;
+             }
+         }
+ 
+diff --git a/packages/dev/core/test/unit/Engines/WebGPU/webgpuCacheRenderPipeline.test.ts b/packages/dev/core/test/unit/Engines/WebGPU/webgpuCacheRenderPipeline.test.ts
+index 12ddaed..1059e21 100644
+--- a/packages/dev/core/test/unit/Engines/WebGPU/webgpuCacheRenderPipeline.test.ts
++++ b/packages/dev/core/test/unit/Engines/WebGPU/webgpuCacheRenderPipeline.test.ts
+@@ -6,6 +6,8 @@ import { type VertexBuffer } from "core/Buffers/buffer";
+ import { type WebGPUPipelineContext } from "core/Engines/WebGPU/webgpuPipelineContext";
+ import { type InternalTexture } from "core/Materials/Textures/internalTexture";
+ import { RegisterEnginesWebGPUExtensionsEngineAlphaToCoverage } from "core/Engines/WebGPU/Extensions/engine.alphaToCoverage.pure";
++import { WebGPUEngine } from "core/Engines/webgpuEngine.pure";
++import { Logger } from "core/Misc/logger";
+ 
+ // Minimal mock types for the pipeline cache tests
+ function createMockDevice(): GPUDevice {
+@@ -346,5 +348,169 @@ describe("WebGPUCacheRenderPipeline", () => {
+ 
+             expect(device.createRenderPipeline).not.toHaveBeenCalled();
+         });
++
++        it("should create a pipeline configuration once while it is pending", async () => {
++            const p1 = cache.preWarmPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0);
++            const p2 = cache.preWarmPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0);
++
++            expect(p2).toBe(p1);
++            expect(device.createRenderPipelineAsync).toHaveBeenCalledTimes(1);
++            expect(WebGPUCacheRenderPipelineTree.NumPendingPipelines).toBe(1);
++
++            await p1;
++            expect(WebGPUCacheRenderPipelineTree.NumPendingPipelines).toBe(0);
++        });
++    });
++
++    describe("tryGetRenderPipeline", () => {
++        it("should return null while the pipeline is created asynchronously, then the cached pipeline", async () => {
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).toBeNull();
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).toBeNull();
++            expect(device.createRenderPipelineAsync).toHaveBeenCalledTimes(1);
++
++            const pipeline = await cache.lastPendingPipeline!;
++
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).toBe(pipeline);
++            expect(device.createRenderPipeline).not.toHaveBeenCalled();
++        });
++
++        it("should share the creation started by preWarmPipeline", () => {
++            const prewarm = cache.preWarmPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0);
++
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).toBeNull();
++            expect(cache.lastPendingPipeline).toBe(prewarm);
++            expect(device.createRenderPipelineAsync).toHaveBeenCalledTimes(1);
++        });
++
++        it("should report a failed creation and create the pipeline synchronously at the next miss", async () => {
++            vi.mocked(device.createRenderPipelineAsync).mockImplementationOnce(() => Promise.reject(new Error("invalid pipeline")));
++            const error = vi.spyOn(Logger, "Error").mockImplementation(() => {});
++
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).toBeNull();
++            await expect(cache.lastPendingPipeline!).rejects.toThrow("invalid pipeline");
++            expect(error).toHaveBeenCalledTimes(1);
++
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).not.toBeNull();
++            expect(device.createRenderPipeline).toHaveBeenCalledTimes(1);
++            error.mockRestore();
++        });
++
++        it("should create the pipeline synchronously when the cache is disabled", () => {
++            cache.disabled = true;
++
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).not.toBeNull();
++            expect(device.createRenderPipelineAsync).not.toHaveBeenCalled();
++        });
++
++        it("should forget a pending creation when the cache is reset (a device change), and ignore it when it completes", async () => {
++            let resolve!: (pipeline: GPURenderPipeline) => void;
++            vi.mocked(device.createRenderPipelineAsync).mockImplementationOnce(() => new Promise((r) => (resolve = r)));
++
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).toBeNull();
++            const late = cache.lastPendingPipeline!;
++            WebGPUCacheRenderPipelineTree.ResetCache();
++            expect(WebGPUCacheRenderPipelineTree.NumPendingPipelines).toBe(0);
++
++            const misses = WebGPUCacheRenderPipelineTree.NumCacheMiss;
++            resolve({ label: "from the previous device" } as unknown as GPURenderPipeline);
++            await late;
++            expect(WebGPUCacheRenderPipelineTree.NumCacheMiss).toBe(misses);
++        });
++
++        it("should neither report nor mark as failed a creation that fails after the cache was reset", async () => {
++            let reject!: (error: Error) => void;
++            vi.mocked(device.createRenderPipelineAsync).mockImplementationOnce(() => new Promise((_, r) => (reject = r)));
++            const error = vi.spyOn(Logger, "Error").mockImplementation(() => {});
++
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).toBeNull();
++            const late = cache.lastPendingPipeline!;
++            WebGPUCacheRenderPipelineTree.ResetCache();
++            reject(new Error("device lost"));
++            await expect(late).rejects.toThrow("device lost");
++            expect(error).not.toHaveBeenCalled();
++
++            // the next miss is created asynchronously again, not synchronously as after a failure
++            expect(cache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0)).toBeNull();
++            expect(device.createRenderPipeline).not.toHaveBeenCalled();
++            error.mockRestore();
++        });
++    });
++
++    describe("the creations an engine waits for", () => {
++        // a WebGPU engine that opts in to asynchronous pipeline creation, with its own cache (one per engine, on its own device), and
++        // what it resets when its device is lost
++        const newEngine = (engineCache: WebGPUCacheRenderPipelineTree) =>
++            Object.assign(Object.create(WebGPUEngine.prototype), {
++                asynchronousPipelineCreation: true,
++                _cacheRenderPipeline: engineCache,
++                _snapshotPendingPipelines: new Set(),
++                _pendingPipelinesGeneration: 0,
++            }) as WebGPUEngine;
++        const newCache = () => {
++            const engineCache = new WebGPUCacheRenderPipelineTree(createMockDevice(), createMockVertexBuffer());
++            engineCache.reset();
++            return engineCache;
++        };
++        // the next asynchronous creation on the cache's device completes when the test says so
++        const nextCreation = (engineCache: WebGPUCacheRenderPipelineTree) => {
++            let resolve!: (pipeline: GPURenderPipeline) => void;
++            vi.mocked(engineCache["_device"].createRenderPipelineAsync).mockImplementationOnce(() => new Promise((r) => (resolve = r)));
++            return async () => {
++                resolve({ label: "created" } as unknown as GPURenderPipeline);
++                await new Promise((r) => setTimeout(r, 0));
++            };
++        };
++        const draw = (engineCache: WebGPUCacheRenderPipelineTree) => engineCache.tryGetRenderPipeline(Constants.MATERIAL_TriangleFillMode, effect, 1, 0);
++
++        it("keeps an engine ready while another engine creates a pipeline it does not draw", async () => {
++            const other = newCache();
++            const engines = [newEngine(cache), newEngine(other)];
++            const complete = nextCreation(cache);
++
++            // a draw of the first engine waits for its pipeline
++            expect(draw(cache)).toBeNull();
++            expect(engines.map((engine) => engine.areAllEffectsReady())).toEqual([false, true]);
++            // the creations of all the engines, for diagnostics
++            expect(WebGPUCacheRenderPipelineTree.NumPendingPipelines).toBe(1);
++
++            await complete();
++            expect(engines.map((engine) => engine.areAllEffectsReady())).toEqual([true, true]);
++            expect(WebGPUCacheRenderPipelineTree.NumPendingPipelines).toBe(0);
++        });
++
++        it("makes an engine wait for a pipeline another engine is creating once it draws it too", async () => {
++            const other = newCache();
++            const engines = [newEngine(cache), newEngine(other)];
++            const complete = nextCreation(cache);
++
++            expect(draw(cache)).toBeNull();
++            // the second engine draws the same pipeline configuration: it shares the creation, and waits for it
++            expect(draw(other)).toBeNull();
++            expect(other.lastPendingPipeline).toBe(cache.lastPendingPipeline);
++            expect(engines.map((engine) => engine.areAllEffectsReady())).toEqual([false, false]);
++
++            await complete();
++            expect(engines.map((engine) => engine.areAllEffectsReady())).toEqual([true, true]);
++        });
++
++        it("forgets the creations an engine waits for when its device is lost, and a creation that completes after it", async () => {
++            const engine = newEngine(cache);
++            const complete = nextCreation(cache);
++            expect(draw(cache)).toBeNull();
++            expect(engine.areAllEffectsReady()).toBe(false);
++
++            // what the engine resets when its device is lost (WebGPUEngine._restoreEngineAfterContextLost)
++            WebGPUCacheRenderPipelineTree.ResetCache();
++            (engine as unknown as { _forgetPendingPipelines: () => void })._forgetPendingPipelines();
++            expect(engine.areAllEffectsReady()).toBe(true);
++
++            // a draw waits again, for a new creation: the late completion of the forgotten one does not end it
++            const completeAgain = nextCreation(cache);
++            expect(draw(cache)).toBeNull();
++            await complete();
++            expect(engine.areAllEffectsReady()).toBe(false);
++            await completeAgain();
++            expect(engine.areAllEffectsReady()).toBe(true);
++        });
+     });
+ });
+diff --git a/packages/dev/core/test/unit/Engines/WebGPU/webgpuDrawSubmission.test.ts b/packages/dev/core/test/unit/Engines/WebGPU/webgpuDrawSubmission.test.ts
+index bceb204..3cb9573 100644
+--- a/packages/dev/core/test/unit/Engines/WebGPU/webgpuDrawSubmission.test.ts
++++ b/packages/dev/core/test/unit/Engines/WebGPU/webgpuDrawSubmission.test.ts
+@@ -180,6 +180,64 @@ describe("WebGPU draw submission", () => {
+         expect(engine).toHaveProperty("_renderPassCommandBatching", null);
+     });
+ 
++    it("never puts a draw that waits for its pipeline in a native batch, and submits it once when its pipeline is ready", () => {
++        const { engine, state, renderPass, pipeline } = createEngine();
++        const tryGetRenderPipeline = vi.fn((): object | null => null);
++        Object.assign(state._cacheRenderPipeline, { tryGetRenderPipeline });
++        const owner = { _pipelinePendingFrameId: -1, _pipelineDrawnFrameId: -1 };
++        Object.assign(engine, { asynchronousPipelineCreation: true, _drawsMayWait: true, _pipelineWaitOwner: owner, _lastPipelineWaitFrameId: -1, _frameId: 10 });
++        engine.renderPassCommandRecorderProvider = createProvider();
++        const frame = (frameId: number) => {
++            Object.assign(engine, { _frameId: frameId });
++            engine.drawElementsType(0, 0, 3);
++            engine._flushRenderPassCommands();
++        };
++
++        frame(10); // the pipeline is being created: nothing is batched or drawn
++        expect(state._reportDrawCall).not.toHaveBeenCalled();
++        expect(renderPass._recordCommands).not.toHaveBeenCalled();
++
++        tryGetRenderPipeline.mockReturnValue(pipeline);
++        frame(11); // ready, and held back one frame so that all the passes of the mesh show it together
++        expect(renderPass._recordCommands).not.toHaveBeenCalled();
++
++        frame(12);
++        expect(renderPass._recordCommands).toHaveBeenCalledExactlyOnceWith(expect.any(Uint32Array), 1, 0, 0, expect.any(Number));
++        expect(state._reportDrawCall).toHaveBeenCalledOnce();
++        expect(renderPass.drawIndexed).not.toHaveBeenCalled();
++    });
++
++    it("replays once a draw that waited for its pipeline when the host rejects its batch, and reports it once", () => {
++        const { engine, state, renderPass, pipeline } = createEngine();
++        const tryGetRenderPipeline = vi.fn((): object | null => null);
++        Object.assign(state._cacheRenderPipeline, { tryGetRenderPipeline });
++        const owner = { _pipelinePendingFrameId: -1, _pipelineDrawnFrameId: -1 };
++        Object.assign(engine, { asynchronousPipelineCreation: true, _drawsMayWait: true, _pipelineWaitOwner: owner, _lastPipelineWaitFrameId: -1, _frameId: 10 });
++        engine.renderPassCommandRecorderProvider = createProvider();
++        const frame = (frameId: number) => {
++            Object.assign(engine, { _frameId: frameId });
++            engine.drawElementsType(0, 0, 3);
++            engine._flushRenderPassCommands();
++        };
++        const errorSpy = vi.spyOn(Logger, "Error").mockImplementation(() => {});
++
++        try {
++            frame(10); // the pipeline is being created
++            tryGetRenderPipeline.mockReturnValue(pipeline);
++            frame(11); // ready, and held back one frame for the other passes of the mesh
++            expect(renderPass._recordCommands).not.toHaveBeenCalled();
++            expect(renderPass.drawIndexed).not.toHaveBeenCalled();
++
++            renderPass._recordCommands.mockReturnValueOnce(false);
++            frame(12);
++            expect(renderPass._recordCommands).toHaveBeenCalledOnce();
++            expect(renderPass.drawIndexed).toHaveBeenCalledExactlyOnceWith(3, 1, 0, 0, 0);
++            expect(state._reportDrawCall).toHaveBeenCalledOnce();
++        } finally {
++            errorSpy.mockRestore();
++        }
++    });
++
+     // SubMesh.setIndirectDrawBuffer: the application's buffer of GPU-written arguments goes at its byte offset on every path of a draw
+     describe.each([true, false])("an application's indirect buffer at a byte offset, with indexed=%s", (indexed) => {
+         const setUp = () => {
+diff --git a/packages/dev/core/test/unit/Engines/WebGPU/webgpuEngine.asynchronousPipelineCreation.test.ts b/packages/dev/core/test/unit/Engines/WebGPU/webgpuEngine.asynchronousPipelineCreation.test.ts
+new file mode 100644
+index 0000000..b7f8b5e
+--- /dev/null
++++ b/packages/dev/core/test/unit/Engines/WebGPU/webgpuEngine.asynchronousPipelineCreation.test.ts
+@@ -0,0 +1,809 @@
++import { afterEach, beforeEach, describe, it, expect, onTestFinished, vi } from "vitest";
++import { FreeCamera } from "core/Cameras/freeCamera";
++import { GPUPicker } from "core/Collisions/gpuPicker";
++import { Constants } from "core/Engines/constants";
++import { NullEngine } from "core/Engines/nullEngine";
++import { WebGPUEngine } from "core/Engines/webgpuEngine.pure";
++import { WebGPUBundleList } from "core/Engines/WebGPU/webgpuBundleList";
++import { WebGPUDrawContext } from "core/Engines/WebGPU/webgpuDrawContext";
++import {
++    ApplyWebGPURenderPassDrawCommand,
++    CreateWebGPURenderPassIndexedDrawCommand,
++    CreateWebGPURenderPassNonIndexedDrawCommand,
++    type IWebGPURenderPassDrawCommand,
++} from "core/Engines/WebGPU/webgpuRenderPassCommandStream";
++import { WebGPUSnapshotRendering } from "core/Engines/WebGPU/webgpuSnapshotRendering";
++import { type FrameGraph } from "core/FrameGraph/frameGraph";
++import { FrameGraphRenderContext } from "core/FrameGraph/frameGraphRenderContext";
++import { FrameGraphTextureManager } from "core/FrameGraph/frameGraphTextureManager";
++import { DrawWrapper } from "core/Materials/drawWrapper";
++import { Effect } from "core/Materials/effect";
++import { ShaderMaterial } from "core/Materials/shaderMaterial";
++import { RenderTargetTexture } from "core/Materials/Textures/renderTargetTexture";
++import { Matrix, Vector3 } from "core/Maths/math.vector";
++import { MeshBuilder } from "core/Meshes/meshBuilder";
++import { MeshUVSpaceRenderer } from "core/Meshes/meshUVSpaceRenderer";
++import { Observable } from "core/Misc/observable";
++import { _IblShadowsVoxelRenderer } from "core/Rendering/IBLShadows/iblShadowsVoxelRenderer";
++import { ObjectRenderer } from "core/Rendering/objectRenderer";
++import { Scene } from "core/scene";
++import { type Nullable } from "core/types";
++import "core/Materials/standardMaterial";
++import "core/Rendering/boundingBoxRenderer";
++import "core/Shaders/default.fragment";
++import "core/Shaders/default.vertex";
++
++/**
++ * Asynchronous pipeline creation, through the engine's own draw path: WebGPUEngine.drawElementsType (_draw, _omitDraw), beginFrame,
++ * endFrame and the end of each render pass, with the engine's snapshot rendering and bundle list. Only the GPU is replaced: the passes
++ * and bundle encoders record the pipelines they draw with, and the pipeline cache creates a pipeline asynchronously as the real one
++ * does (one creation per configuration, cached once it completes), but completes it when the test says so.
++ */
++
++type WaitOwner = { _pipelinePendingFrameId: number; _pipelineDrawnFrameId: number };
++
++// a render pass or a render bundle encoder: the labels of the pipelines it draws with, in order
++class GpuRecorder {
++    public draws: string[] = [];
++    private _pipeline: { label: string } = { label: "" };
++
++    public constructor(private _onEnd?: (draws: string[]) => void) {}
++
++    public setPipeline(pipeline: { label: string }) {
++        this._pipeline = pipeline;
++    }
++    public setIndexBuffer() {}
++    public setVertexBuffer() {}
++    public setBindGroup() {}
++    public drawIndexed() {
++        this.draws.push(this._pipeline.label);
++    }
++    public draw() {
++        this.draws.push(this._pipeline.label);
++    }
++    public executeBundles(bundles: Array<{ draws: string[] }>) {
++        for (const bundle of bundles) {
++            this.draws.push(...bundle.draws);
++        }
++    }
++    public finish() {
++        return { draws: this.draws.slice() };
++    }
++    public end() {
++        this._onEnd?.(this.draws);
++    }
++}
++
++// the render pipeline cache, by pipeline configuration (here the effect): tryGetRenderPipeline starts one asynchronous creation per
++// configuration and returns null until it completes, getRenderPipeline creates the pipeline synchronously
++class PipelineCache {
++    public lastPendingPipeline: Nullable<Promise<GPURenderPipeline>> = null;
++    public vertexBuffers = [];
++    public indexBuffer = null;
++    public colorFormats = ["bgra8unorm"];
++    // the configurations created synchronously, in a frame
++    public synchronous: string[] = [];
++    private _created = new Map<string, GPURenderPipeline>();
++    private _pending = new Map<string, { promise: Promise<GPURenderPipeline>; resolve: (pipeline: GPURenderPipeline) => void }>();
++
++    public tryGetRenderPipeline(_fillMode: number, effect: { key: string }): Nullable<GPURenderPipeline> {
++        const created = this._created.get(effect.key);
++        if (created) {
++            return created;
++        }
++        let pending = this._pending.get(effect.key);
++        if (!pending) {
++            let resolve!: (pipeline: GPURenderPipeline) => void;
++            const promise = new Promise<GPURenderPipeline>((ok) => (resolve = ok));
++            pending = { promise, resolve };
++            this._pending.set(effect.key, pending);
++        }
++        this.lastPendingPipeline = pending.promise;
++        return null;
++    }
++
++    public getRenderPipeline(_fillMode: number, effect: { key: string }): GPURenderPipeline {
++        let pipeline = this._created.get(effect.key);
++        if (!pipeline) {
++            pipeline = this._pipeline(effect.key);
++            this.synchronous.push(effect.key);
++        }
++        return pipeline;
++    }
++
++    // pipelines created before the frames of the test (by preWarmPipeline, say)
++    public prepare(...keys: string[]): void {
++        for (const key of keys) {
++            this._pipeline(key);
++        }
++    }
++
++    // the asynchronous creation of a configuration completes: the pipeline is cached, then the creation's promise resolves
++    public async completeAsync(key: string): Promise<void> {
++        const pending = this._pending.get(key)!;
++        this._pending.delete(key);
++        pending.resolve(this._pipeline(key));
++        await pending.promise;
++    }
++
++    // every asynchronous creation in progress completes
++    public async completeAllAsync(): Promise<void> {
++        for (const key of Array.from(this._pending.keys())) {
++            await this.completeAsync(key);
++        }
++    }
++
++    public endFrame(): void {}
++
++    // the creations its engine waits for are not counted here (see the real cache's tests)
++    public _forgetAwaitedPipelines(): void {}
++
++    private _pipeline(key: string): GPURenderPipeline {
++        const pipeline = { label: key } as unknown as GPURenderPipeline;
++        this._created.set(key, pipeline);
++        return pipeline;
++    }
++}
++
++function CreateEngine(compatibilityMode: boolean) {
++    // the passes the GPU ran, each with the pipelines of its draws
++    const passes: string[][] = [];
++    const device = { createRenderBundleEncoder: () => new GpuRecorder() } as unknown as GPUDevice;
++    const engine = Object.create(WebGPUEngine.prototype);
++    const bundleList = new WebGPUBundleList(device);
++    const counters = () => ({ numEnableEffects: 0, numEnableDrawWrapper: 0, numBundleCreationNonCompatMode: 0, numBundleReuseNonCompatMode: 0 });
++    Object.assign(engine, {
++        // what the engine's constructor and field initializers set up (Object.create runs neither)
++        compatibilityMode,
++        asynchronousPipelineCreation: true,
++        _drawsMayWait: true,
++        _renderingOnce: 0,
++        _pipelineWaitOwner: null,
++        _frameId: 0,
++        _device: device,
++        _bundleList: bundleList,
++        _snapshotRendering: new WebGPUSnapshotRendering(engine, Constants.SNAPSHOTRENDERING_STANDARD, bundleList),
++        _snapshotPendingPipelines: new Set(),
++        _snapshotRecordAgain: false,
++        _snapshotHeldBack: false,
++        _pendingPipelinesGeneration: 0,
++        _lastPipelineWaitFrameId: -Infinity,
++        _cacheRenderPipeline: new PipelineCache(),
++        _cacheBindGroups: {
++            getBindGroups: (_context: unknown, drawContext: WebGPUDrawContext, materialContext: { updateId: number }) => {
++                drawContext.resetIsDirty(materialContext.updateId);
++                return [];
++            },
++            endFrame: () => {},
++        },
++        _currentMaterialContext: { useVertexPulling: false, updateId: 1, isDirty: false, forceBindGroupCreation: false, hasFloatOrDepthTextures: false, textureState: 0 },
++        _currentRenderTarget: null,
++        _currentRenderPass: null,
++        _currentIndexBuffer: { is32Bits: false, underlyingResource: {} },
++        _currentVertexBuffers: {},
++        _currentOverrideVertexBuffers: null,
++        _counters: counters(),
++        countersLastFrame: counters(),
++        _scratchIndexedDrawCommand: CreateWebGPURenderPassIndexedDrawCommand(),
++        _scratchNonIndexedDrawCommand: CreateWebGPURenderPassNonIndexedDrawCommand(),
++        // the draws of the compatibility mode reach their pass in order
++        _renderPassDrawBatcher: { submit: (command: IWebGPURenderPassDrawCommand) => ApplyWebGPURenderPassDrawCommand(command) },
++        _timestampQuery: { endPass: () => {}, endFrame: () => {} },
++        _timestampIndex: 0,
++        _internalFrameCounter: 0,
++        _textureHelper: { destroyDeferredTextures: () => {} },
++        _bufferManager: { destroyDeferredBuffers: () => {} },
++        onBeginFrameObservable: new Observable(),
++        onEndFrameObservable: new Observable(),
++        // the steps that only talk to the GPU: states, uniform bindings, viewports, debug markers, the submission
++        _measureFps: () => {},
++        applyStates: () => {},
++        bindUniformBufferBase: () => {},
++        _applyRenderPassChanges: () => {},
++        _flushRenderPassCommands: () => {},
++        _debugPopBeforeEndOfEncoder: () => {},
++        _debugPendingPop: () => {},
++        _currentPassIsMainPass: () => true,
++        flushFramebuffer: () => {},
++        // a render pass begins at its clear (or its first draw) and gives the GPU its draws when it ends
++        _getCurrentRenderPass: () => (engine._currentRenderPass ??= new GpuRecorder((draws) => passes.push(draws))),
++    });
++
++    const effects = new Map<string, unknown>();
++    const effect = (key: string) => {
++        if (!effects.has(key)) {
++            effects.set(key, { key, _pipelineContext: { uniformBuffer: null, shaderProcessingContext: { textureNames: [], bufferNames: [] } } });
++        }
++        return effects.get(key);
++    };
++
++    return {
++        engine,
++        cache: engine._cacheRenderPipeline as PipelineCache,
++        // a draw as Mesh._processRendering submits it (the mesh's owner, and the draw context its material gives it), or any other draw
++        draw: (owner: Nullable<WaitOwner>, drawContext: WebGPUDrawContext, key: string) => {
++            engine._pipelineWaitOwner = owner;
++            engine._currentDrawContext = drawContext;
++            engine._currentEffect = effect(key);
++            engine.drawElementsType(Constants.MATERIAL_TriangleFillMode, 0, 36);
++            engine._pipelineWaitOwner = null;
++        },
++        // a frame: each function draws one render pass; returns what each pass drew on the GPU
++        frame: (...renderPasses: Array<() => void>): string[][] => {
++            const first = passes.length;
++            engine.beginFrame();
++            for (const renderPass of renderPasses) {
++                engine._getCurrentRenderPass();
++                renderPass();
++                engine._endCurrentRenderPass();
++            }
++            engine.endFrame();
++            return passes.slice(first);
++        },
++    };
++}
++
++// a draw context as the engine creates them
++const NewDrawContext = () => new WebGPUDrawContext({} as any, {} as any);
++
++describe("WebGPUEngine asynchronous pipeline creation, through the draw path", () => {
++    // the draw contexts come from the scene's objects (the sub mesh of a mesh, a material, the draw wrapper of a post-process), which
++    // create them as the engine creates them
++    let nullEngine: NullEngine;
++    let scene: Scene;
++
++    beforeEach(() => {
++        nullEngine = new NullEngine();
++        vi.spyOn(nullEngine, "createDrawContext").mockImplementation(() => NewDrawContext());
++        scene = new Scene(nullEngine);
++    });
++
++    afterEach(() => {
++        scene.dispose();
++        nullEngine.dispose();
++    });
++
++    // a mesh: the owner Mesh._processRendering gives its draws, and the draw context of its sub mesh in a pass
++    const newMesh = (name: string) => {
++        const mesh = MeshBuilder.CreateBox(name, {}, scene);
++        return {
++            mesh,
++            owner: mesh._internalAbstractMeshDataInfo,
++            context: (pass: number) => mesh.subMeshes[0]._getDrawWrapper(pass, true)!.drawContext as WebGPUDrawContext,
++        };
++    };
++    // the draw context of a draw that is no mesh's: a post-process, say
++    const otherContext = () => new DrawWrapper(nullEngine).drawContext as WebGPUDrawContext;
++
++    it("omits a mesh in all its passes until its pipelines are created, then draws it in all of them in the same frame", async () => {
++        const { cache, draw, frame } = CreateEngine(true);
++        const box = newMesh("box");
++        const shadowPass = nullEngine.createRenderPassId("shadow map");
++        const post = otherContext();
++        const passes = [
++            () => draw(box.owner, box.context(shadowPass), "box/shadow"),
++            () => {
++                draw(box.owner, box.context(Constants.RENDERPASS_MAIN), "box/main");
++                draw(null, post, "post");
++            },
++        ];
++
++        expect(frame(...passes)).toEqual([[], ["post"]]);
++        await cache.completeAsync("box/shadow");
++        // the main pass still waits, and the shadow pass waits with it
++        expect(frame(...passes)).toEqual([[], ["post"]]);
++        await cache.completeAsync("box/main");
++        // the frame after the last wait holds the mesh back too: a pass drawn before the wait would have shown it alone
++        expect(frame(...passes)).toEqual([[], ["post"]]);
++        expect(frame(...passes)).toEqual([["box/shadow"], ["box/main", "post"]]);
++        // no pipeline of the mesh was created in a frame; the post-process's was
++        expect(cache.synchronous).toEqual(["post"]);
++    });
++
++    it("holds back the cached bundle of a pass while another pass of its mesh waits (non-compatibility mode)", async () => {
++        const { engine, cache, draw, frame } = CreateEngine(false);
++        const box = newMesh("box");
++        const shadow = box.context(nullEngine.createRenderPassId("shadow map"));
++        const main = box.context(Constants.RENDERPASS_MAIN);
++        let shadowEffect = "box/shadow";
++        const passes = [() => draw(box.owner, shadow, shadowEffect), () => draw(box.owner, main, "box/main")];
++        cache.prepare("box/shadow", "box/main");
++        expect(frame(...passes)).toEqual([["box/shadow"], ["box/main"]]);
++        expect(frame(...passes)).toEqual([["box/shadow"], ["box/main"]]);
++        expect(engine.countersLastFrame.numBundleReuseNonCompatMode).toBe(2);
++
++        // the shadow pass needs a new pipeline: a new effect resets its draw context, as enableEffect does
++        shadowEffect = "box/shadow2";
++        shadow.reset();
++        // the main pass has its bundle, but does not draw it without the shadow pass
++        expect(frame(...passes)).toEqual([[], []]);
++        expect(engine.countersLastFrame.numBundleReuseNonCompatMode).toBe(0);
++        await cache.completeAsync("box/shadow2");
++        expect(frame(...passes)).toEqual([[], []]);
++        expect(frame(...passes)).toEqual([["box/shadow2"], ["box/main"]]);
++        // the main pass drew its cached bundle
++        expect(engine.countersLastFrame.numBundleReuseNonCompatMode).toBe(1);
++    });
++
++    it("holds back the draw of each mesh that draws with its material's draw context, by its own owner", async () => {
++        const { cache, draw, frame } = CreateEngine(true);
++        // ShaderMaterial(..., false): its two meshes draw with its draw context; their shadow passes with their sub meshes'
++        const material = new ShaderMaterial("shader", scene, { vertexSource: "", fragmentSource: "" }, {}, false)._getDrawWrapper().drawContext as WebGPUDrawContext;
++        const first = newMesh("first");
++        const second = newMesh("second");
++        const shadowPass = nullEngine.createRenderPassId("shadow map");
++        const passes = [
++            () => {
++                draw(first.owner, first.context(shadowPass), "first/shadow");
++                draw(second.owner, second.context(shadowPass), "second/shadow");
++            },
++            () => {
++                draw(first.owner, material, "material/main");
++                draw(second.owner, material, "material/main");
++            },
++        ];
++        cache.prepare("second/shadow", "material/main");
++
++        // the first mesh waits in its shadow pass, so its main draw waits with it; the second mesh is drawn
++        expect(frame(...passes)).toEqual([["second/shadow"], ["material/main"]]);
++        await cache.completeAsync("first/shadow");
++        expect(frame(...passes)).toEqual([["second/shadow"], ["material/main"]]);
++        expect(frame(...passes)).toEqual([
++            ["first/shadow", "second/shadow"],
++            ["material/main", "material/main"],
++        ]);
++    });
++
++    it("creates in the frame the pipelines of the draws that never wait: without an owner, or in a pass rendered once", () => {
++        const { engine, cache, draw, frame } = CreateEngine(true);
++        const box = newMesh("box");
++        const post = otherContext();
++        const oncePass = nullEngine.createRenderPassId("render target rendered once");
++
++        // the mesh waits in a pass of the frame; a post-process draws; a render target rendered once draws the mesh
++        const passes = [
++            () => {
++                draw(box.owner, box.context(Constants.RENDERPASS_MAIN), "box/main");
++                draw(null, post, "post");
++            },
++            () => {
++                engine._drawsMayWait = false;
++                draw(box.owner, box.context(oncePass), "box/once");
++                engine._drawsMayWait = true;
++            },
++        ];
++        expect(frame(...passes)).toEqual([["post"], ["box/once"]]);
++        expect(cache.synchronous).toEqual(["post", "box/once"]);
++    });
++
++    // a shadow map refreshed every 4 frames, drawn before the main pass: its object renderer decides whether it renders in a frame
++    // (ObjectRenderer.shouldRender, on the engine of the test), and between two renders it keeps what it drew last. A frame returns what
++    // the shadow map holds, what the main pass drew, and whether the shadow map rendered
++    const shadowMapEveryFourFrames = ({ engine, draw, frame }: ReturnType<typeof CreateEngine>, box: ReturnType<typeof newMesh>) => {
++        const renderer = new ObjectRenderer("shadow map", scene);
++        renderer.refreshRate = 4;
++        const internals = renderer as unknown as { _engine: unknown };
++        const shouldRender = () => {
++            const sceneEngine = internals._engine;
++            internals._engine = engine;
++            try {
++                return renderer.shouldRender();
++            } finally {
++                internals._engine = sceneEngine;
++            }
++        };
++        const shadow = box.context(renderer.renderPassId);
++        const main = box.context(Constants.RENDERPASS_MAIN);
++        let held: string[] = [];
++        return () => {
++            const renders = shouldRender();
++            const passes = frame(...(renders ? [() => draw(box.owner, shadow, "box/shadow")] : []), () => draw(box.owner, main, "box/main"));
++            if (renders) {
++                held = passes[0];
++            }
++            return [held, passes[passes.length - 1], renders];
++        };
++    };
++
++    it("renders a shadow map refreshed every 4 frames in every frame while its mesh waits there, so the main pass never shows the mesh without it", async () => {
++        const harness = CreateEngine(true);
++        const render = shadowMapEveryFourFrames(harness, newMesh("box"));
++        harness.cache.prepare("box/main");
++
++        expect(render()).toEqual([[], [], true]);
++        expect(render()).toEqual([[], [], true]);
++        await harness.cache.completeAsync("box/shadow");
++        expect(render()).toEqual([[], [], true]);
++        // the mesh is drawn in both passes in the same frame, then the shadow map goes back to its rate
++        expect(render()).toEqual([["box/shadow"], ["box/main"], true]);
++        expect(render()).toEqual([["box/shadow"], ["box/main"], true]);
++        for (let i = 0; i < 3; i++) {
++            expect(render()).toEqual([["box/shadow"], ["box/main"], false]);
++        }
++        expect(render()).toEqual([["box/shadow"], ["box/main"], true]);
++    });
++
++    it("renders a shadow map refreshed every 4 frames in every frame while its mesh waits in the main pass, so it does not keep the shadow of a held back mesh", async () => {
++        const harness = CreateEngine(true);
++        const render = shadowMapEveryFourFrames(harness, newMesh("box"));
++        harness.cache.prepare("box/shadow");
++
++        // the frame of the first wait: the shadow map rendered before it, so it shows the mesh alone (the documented limitation)
++        expect(render()).toEqual([["box/shadow"], [], true]);
++        // from the next frame on, the shadow map renders in every frame and holds the mesh back with the main pass
++        expect(render()).toEqual([[], [], true]);
++        await harness.cache.completeAsync("box/main");
++        expect(render()).toEqual([[], [], true]);
++        expect(render()).toEqual([["box/shadow"], ["box/main"], true]);
++        expect(render()).toEqual([["box/shadow"], ["box/main"], true]);
++        for (let i = 0; i < 3; i++) {
++            expect(render()).toEqual([["box/shadow"], ["box/main"], false]);
++        }
++        expect(render()).toEqual([["box/shadow"], ["box/main"], true]);
++    });
++
++    // the scene's frame graph runs the given passes (only what the scene asks of a graph: the scene's frame sets the graph's scope as for
++    // any graph), and the box's draws, from the scene's own code, reach the engine of the test with the owner Mesh._processRendering
++    // gives them and whether their pass lets them wait, one pipeline configuration per target ("box/<name>"). The two engines act as one:
++    // the scene reads the frame and the last wait of the test's engine. A frame returns what each target holds: what it drew the last
++    // time it rendered
++    const graphFrames = (
++        harness: ReturnType<typeof CreateEngine>,
++        box: ReturnType<typeof newMesh>,
++        targets: Array<[name: string, target: ObjectRenderer | RenderTargetTexture]>,
++        execute: (context: FrameGraphRenderContext) => void
++    ) => {
++        const engine = harness.engine;
++        const names = new Map(targets.map(([name, target]) => [target.renderPassId, name]));
++        vi.spyOn(nullEngine, "drawElementsType").mockImplementation(() => {
++            const pass = nullEngine.currentRenderPassId;
++            engine._drawsMayWait = nullEngine._drawsMayWait;
++            harness.draw(nullEngine._pipelineWaitOwner, box.context(pass), `box/${names.get(pass)}`);
++            nullEngine._lastPipelineWaitFrameId = engine._lastPipelineWaitFrameId;
++        });
++        const context = new FrameGraphRenderContext(nullEngine, new FrameGraphTextureManager(nullEngine, false, scene), scene);
++        scene.frameGraph = { execute: () => execute(context), getTasksByClassName: () => [], findMainCamera: () => null } as unknown as FrameGraph;
++        const held: string[][] = targets.map(() => []);
++        const rendered = new Set<number>();
++        for (let index = 0; index < targets.length; index++) {
++            targets[index][1].onBeforeRenderObservable.add(() => rendered.add(index));
++        }
++        return () => {
++            rendered.clear();
++            const [draws] = harness.frame(() => {
++                (nullEngine as unknown as { _frameId: number })._frameId = engine.frameId;
++                scene.render();
++            });
++            for (const index of rendered) {
++                held[index] = draws.filter((draw) => draw === `box/${targets[index][0]}`);
++            }
++            return held.slice();
++        };
++    };
++
++    // what these tests wait for hangs on dynamic imports of shaders: bounded by time, not by a number of turns, which a busy machine spends first
++    const waitAsync = async (done: () => boolean, turn?: () => void) => {
++        const start = performance.now();
++        while (!done() && performance.now() - start < 10000) {
++            turn?.();
++            await new Promise((resolve) => setTimeout(resolve, 0));
++        }
++    };
++
++    // the passes are ready to draw (their effects are compiled), as a scene waits for its passes
++    const readyAsync = async (isReady: () => boolean) => {
++        await waitAsync(isReady);
++        expect(isReady()).toBe(true);
++    };
++
++    it("draws every mesh in the only render of a frame graph object renderer rendered once, and keeps it once the creations complete", async () => {
++        const harness = CreateEngine(true);
++        const box = newMesh("box");
++        const camera = new FreeCamera("camera", new Vector3(0, 0, -5), scene);
++        const renderer = (name: string, refreshRate: number) => {
++            const objectRenderer = new ObjectRenderer(name, scene);
++            objectRenderer.refreshRate = refreshRate;
++            objectRenderer.renderList = [box.mesh];
++            objectRenderer.activeCamera = camera;
++            return objectRenderer;
++        };
++        // the graph renders an object renderer rendered once, one refreshed every 4 frames, then the main pass
++        const once = renderer("once", ObjectRenderer.REFRESHRATE_RENDER_ONCE);
++        const everyFour = renderer("every4", 4);
++        const main = renderer("main", ObjectRenderer.REFRESHRATE_RENDER_ONEVERYFRAME);
++        const frame = graphFrames(
++            harness,
++            box,
++            [
++                ["once", once],
++                ["every4", everyFour],
++                ["main", main],
++            ],
++            (context) => {
++                for (const objectRenderer of [once, everyFour, main]) {
++                    context.render(objectRenderer, 32, 32);
++                }
++            }
++        );
++        await readyAsync(() => once.isReadyForRendering(32, 32) && everyFour.isReadyForRendering(32, 32) && main.isReadyForRendering(32, 32));
++
++        // the renderer rendered once draws the box, creating its pipeline in the frame; the box waits in the other passes
++        expect(frame()).toEqual([["box/once"], [], []]);
++        await harness.cache.completeAllAsync();
++        // the renderer refreshed every 4 frames renders in every frame, and shows the box in the same frame as the main pass
++        expect(frame()).toEqual([["box/once"], [], []]);
++        expect(frame()).toEqual([["box/once"], ["box/every4"], ["box/main"]]);
++        for (let i = 0; i < 6; i++) {
++            expect(frame()).toEqual([["box/once"], ["box/every4"], ["box/main"]]);
++        }
++        expect(harness.cache.synchronous).toEqual(["box/once"]);
++    });
++
++    it("draws every mesh in a voxelization of IBL shadows advanced by the frame graph, which nothing renders again, and keeps the grid", async () => {
++        const harness = CreateEngine(true);
++        const box = newMesh("box");
++        const main = new ObjectRenderer("main", scene);
++        main.renderList = [box.mesh];
++        main.activeCamera = new FreeCamera("camera", new Vector3(0, 0, -5), scene);
++        // the voxel renderer, with its GPU resources replaced: the render targets of one slab (one axis), a grid, no mips
++        const slab = new RenderTargetTexture("voxel slab", 8, scene);
++        const voxels = Object.create(_IblShadowsVoxelRenderer.prototype) as _IblShadowsVoxelRenderer;
++        Object.assign(voxels, {
++            _scene: scene,
++            _engine: nullEngine,
++            _maxDrawBuffers: 4,
++            _voxelResolution: 4,
++            _triPlanarVoxelization: false,
++            _voxelGridZaxis: new RenderTargetTexture("voxel grid", 8, scene),
++            _voxelMrtsXaxis: [],
++            _voxelMrtsYaxis: [],
++            _voxelMrtsZaxis: [slab],
++            _renderTargets: [],
++            _mipArray: [],
++            _gsVoxelMaterialCache: new Map(),
++            _invWorldScaleMatrix: Matrix.Identity(),
++            _voxelizationInProgress: false,
++            _sortSettleWaitFrames: 0,
++            _copyMipEffectWrapper: { effect: { isReady: () => true } },
++            onVoxelizationCompleteObservable: new Observable(),
++        });
++        (voxels as unknown as { _createVoxelMaterials: () => void })._createVoxelMaterials();
++        // the graph's voxelization task asks for one voxelization (its refresh is manual), then advances it in each frame
++        voxels.updateVoxelGrid([box.mesh], false);
++        const frame = graphFrames(
++            harness,
++            box,
++            [
++                ["voxel", slab],
++                ["main", main],
++            ],
++            (context) => {
++                if (voxels.isVoxelizationInProgress()) {
++                    voxels.processVoxelization();
++                }
++                context.render(main, 32, 32);
++            }
++        );
++        await readyAsync(() => slab.isReadyForRendering() && main.isReadyForRendering(32, 32));
++
++        // the grid is voxelized with the box, creating its pipeline in the frame, while the box waits in the main pass
++        expect(frame()).toEqual([["box/voxel"], []]);
++        expect(voxels.isVoxelizationInProgress()).toBe(false);
++        await harness.cache.completeAllAsync();
++        expect(frame()).toEqual([["box/voxel"], []]);
++        expect(frame()).toEqual([["box/voxel"], ["box/main"]]);
++        expect(harness.cache.synchronous).toEqual(["box/voxel"]);
++    });
++
++    // the scene's frame, without a frame graph: the box's draws reach the engine of the test as in graphFrames, one pipeline
++    // configuration per pass ("box/main" in the camera's pass, "box/<other>" in any other). onDraw learns whether each draw reached the
++    // GPU. A frame returns the draws the GPU ran, in order
++    const sceneFrames = (harness: ReturnType<typeof CreateEngine>, box: ReturnType<typeof newMesh>, other: string, onDraw?: (key: string, drawn: boolean) => void) => {
++        const engine = harness.engine;
++        const camera = scene.activeCamera!;
++        vi.spyOn(nullEngine, "drawElementsType").mockImplementation(() => {
++            const pass = nullEngine.currentRenderPassId;
++            const key = `box/${pass === camera.renderPassId ? "main" : other}`;
++            engine._drawsMayWait = nullEngine._drawsMayWait;
++            const gpuDraws = engine._getCurrentRenderPass().draws.length;
++            harness.draw(nullEngine._pipelineWaitOwner, box.context(pass), key);
++            nullEngine._lastPipelineWaitFrameId = engine._lastPipelineWaitFrameId;
++            onDraw?.(key, engine._getCurrentRenderPass().draws.length > gpuDraws);
++        });
++        return () => {
++            const [draws] = harness.frame(() => {
++                (nullEngine as unknown as { _frameId: number })._frameId = engine.frameId;
++                scene.render();
++            });
++            return draws;
++        };
++    };
++
++    // a GPU picker of the box, seen through the camera, which the box fills. The picking target is the GPU's: it is cleared when it renders
++    // (at most once in a frame), and the draws of its pass that reach the GPU write the mesh id the picker gives them (the meshID uniform)
++    // in every pixel. The frames run until the request completes
++    const pickBox = (harness: ReturnType<typeof CreateEngine>, box: ReturnType<typeof newMesh>) => {
++        const picker = new GPUPicker();
++        picker.setPickingList([box.mesh]);
++        let meshId = 0;
++        let pixel = 0;
++        const effectSetFloat = Effect.prototype.setFloat;
++        const setFloat = vi.spyOn(Effect.prototype, "setFloat").mockImplementation(function (this: Effect, name: string, value: number) {
++            if (name === "meshID") {
++                meshId = value;
++            }
++            return effectSetFloat.call(this, name, value);
++        });
++        onTestFinished(() => setFloat.mockRestore());
++        const frame = sceneFrames(harness, box, "picking", (key, drawn) => {
++            if (key === "box/picking" && drawn) {
++                pixel = meshId;
++            }
++        });
++        // the scissor of a pick is GPU state
++        vi.spyOn(nullEngine, "enableScissor").mockImplementation(() => {});
++        vi.spyOn(nullEngine, "disableScissor").mockImplementation(() => {});
++        vi.spyOn(nullEngine, "_readTexturePixels").mockImplementation(async (_texture, width, height, _face, _level, buffer) => {
++            const pixels = buffer as Uint8Array;
++            for (let i = 0; i < width * height; i++) {
++                pixels.set([(pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255, 255], 4 * i);
++            }
++            return pixels;
++        });
++        return {
++            frame: () => {
++                pixel = 0;
++                return frame();
++            },
++            requestAsync: async <T>(request: (picker: GPUPicker) => Promise<T>): Promise<T> => {
++                let result: { value: T } | undefined;
++                void request(picker).then((value) => (result = { value }));
++                await waitAsync(
++                    () => result !== undefined,
++                    () => {
++                        pixel = 0;
++                        frame();
++                    }
++                );
++                expect(result).toBeDefined();
++                return result!.value;
++            },
++        };
++    };
++
++    it("draws the mesh of a GPU picking in the render of the first pick, with its picking pipeline new, through the scene's render targets", async () => {
++        const harness = CreateEngine(true);
++        const box = newMesh("box");
++        new FreeCamera("camera", new Vector3(0, 0, -0.8), scene);
++        const picking = pickBox(harness, box);
++
++        // the picking pipeline and the main one are new: the picker reads a render with the box, whose pipeline it created in the frame
++        const picked = await picking.requestAsync(async (picker) => await picker.pickAsync(256, 128));
++        expect(picked?.mesh).toBe(box.mesh);
++        expect(harness.cache.synchronous).toEqual(["box/picking"]);
++    });
++
++    it("draws the meshes of a GPU multi-picking while they wait in the camera's pass, with their picking pipeline new, then created", async () => {
++        const harness = CreateEngine(true);
++        const box = newMesh("box");
++        new FreeCamera("camera", new Vector3(0, 0, -0.8), scene);
++        const picking = pickBox(harness, box);
++        const points = [
++            { x: 200, y: 100 },
++            { x: 300, y: 150 },
++        ];
++
++        // the box already waits in the camera's pass, from the frames before the first request
++        await readyAsync(() => scene.isReady());
++        expect(picking.frame()).toEqual([]);
++        const first = await picking.requestAsync(async (picker) => await picker.multiPickAsync(points));
++        expect(first?.meshes).toEqual([box.mesh, box.mesh]);
++        // the next request finds the picking pipeline created and the box still waiting in the camera's pass: it is not held back
++        const second = await picking.requestAsync(async (picker) => await picker.multiPickAsync(points));
++        expect(second?.meshes).toEqual([box.mesh, box.mesh]);
++        expect(harness.cache.synchronous).toEqual(["box/picking"]);
++    });
++
++    it("draws every mesh in a render target rendered by a direct call from the camera's pass (a decal of MeshUVSpaceRenderer), which nothing renders again", async () => {
++        const harness = CreateEngine(true);
++        const box = newMesh("box");
++        new FreeCamera("camera", new Vector3(0, 0, -5), scene);
++        const decals = new MeshUVSpaceRenderer(box.mesh, scene, { width: 32, height: 32 });
++        const decal = new RenderTargetTexture("decal", 8, scene);
++        await readyAsync(() => decals.isReady() && scene.isReady());
++        const frame = sceneFrames(harness, box, "decal");
++
++        // the decal is stamped from an observer of the camera's pass (the target's refresh rate is 1, but only this call renders it)
++        scene.onBeforeCameraRenderObservable.addOnce(() => decals.renderTexture(decal, Vector3.Zero(), new Vector3(0, 0, 1), new Vector3(1, 1, 1)));
++        expect(frame()).toEqual(["box/decal"]);
++        await harness.cache.completeAllAsync();
++        expect(frame()).toEqual([]);
++        expect(frame()).toEqual(["box/main"]);
++        expect(harness.cache.synchronous).toEqual(["box/decal"]);
++    });
++
++    it("draws the bounding box of an occlusion query while its mesh waits, in a FAST snapshot's recording and in its replays", async () => {
++        // the bounding box of an occlusion query draws with a draw wrapper of its mesh's sub mesh, for the query's own pass
++        // (BoundingBoxRenderer.renderOcclusionBoundingBox): the renderer creates it, and then draws once its shader is ready
++        const box = newMesh("box");
++        const renderer = scene.getBoundingBoxRenderer();
++        const drawn = vi.spyOn(nullEngine, "drawElementsType");
++        await waitAsync(
++            () => drawn.mock.calls.length > 0,
++            () => renderer.renderOcclusionBoundingBox(box.mesh)
++        );
++        expect(drawn).toHaveBeenCalled();
++        const queryContext = box.context((renderer as any)._renderPassIdForOcclusionQuery);
++
++        const { engine, cache, draw, frame } = CreateEngine(true);
++        engine._snapshotRendering.mode = Constants.SNAPSHOTRENDERING_FAST;
++        engine._snapshotRendering.enabled = true;
++        // the frame the snapshot records: the query's bounding box, then its mesh, whose pipeline is created asynchronously
++        const recorded = () => {
++            draw(null, queryContext, "query/box");
++            draw(box.owner, box.context(Constants.RENDERPASS_MAIN), "box/main");
++        };
++
++        // the query sees its bounding box though the mesh is omitted, in the recording and in the FAST replays (the scene draws nothing)
++        expect(frame(recorded)).toEqual([["query/box"]]);
++        expect(frame(() => {})).toEqual([["query/box"]]);
++        await cache.completeAsync("box/main");
++        // the mesh's pipeline is created: the snapshot is recorded again, with the mesh
++        expect(frame(recorded)).toEqual([["query/box", "box/main"]]);
++        expect(frame(() => {})).toEqual([["query/box", "box/main"]]);
++        expect(cache.synchronous).toEqual(["query/box"]);
++    });
++
++    it("never keeps a recording that shows a mesh in some passes only, and records again once the pipelines it missed are created", async () => {
++        const { engine, cache, draw, frame } = CreateEngine(true);
++        engine._snapshotRendering.enabled = true;
++        const box = newMesh("box");
++        const depth = box.context(nullEngine.createRenderPassId("depth"));
++        const main = box.context(Constants.RENDERPASS_MAIN);
++        const passes = [() => draw(box.owner, depth, "box/depth"), () => draw(box.owner, main, "box/main")];
++        cache.prepare("box/depth");
++
++        // the depth pass draws the mesh before the main pass waits for its pipeline: that recording is not kept
++        expect(frame(...passes)).toEqual([["box/depth"], []]);
++        expect(engine._snapshotRendering.record).toBe(true);
++        // recorded again, without the mesh in any pass: replayed while the pipeline is created
++        expect(frame(...passes)).toEqual([[], []]);
++        expect(engine._snapshotRendering.play).toBe(true);
++        expect(frame(...passes)).toEqual([[], []]);
++        await cache.completeAsync("box/main");
++        expect(frame(...passes)).toEqual([["box/depth"], ["box/main"]]);
++        expect(engine._snapshotRendering.play).toBe(true);
++        expect(frame(...passes)).toEqual([["box/depth"], ["box/main"]]);
++    });
++
++    it("records again a recording that held back a mesh whose pipelines were all created", async () => {
++        const { engine, cache, draw, frame } = CreateEngine(true);
++        const box = newMesh("box");
++        const passes = [() => draw(box.owner, box.context(Constants.RENDERPASS_MAIN), "box/main")];
++
++        expect(frame(...passes)).toEqual([[]]);
++        await cache.completeAsync("box/main");
++        // the snapshot starts recording while the mesh is held back: no creation is left to ask for another recording
++        engine._snapshotRendering.enabled = true;
++        expect(frame(...passes)).toEqual([[]]);
++        expect(engine._snapshotRendering.record).toBe(true);
++        expect(frame(...passes)).toEqual([["box/main"]]);
++        expect(engine._snapshotRendering.play).toBe(true);
++        expect(frame(...passes)).toEqual([["box/main"]]);
++    });
++
++    it("ignores a creation that completes after the pending creations were forgotten (a lost device)", async () => {
++        const { engine, cache, draw, frame } = CreateEngine(true);
++        engine._snapshotRendering.enabled = true;
++        const box = newMesh("box");
++        const passes = [() => draw(box.owner, box.context(Constants.RENDERPASS_MAIN), "box/main")];
++
++        expect(frame(...passes)).toEqual([[]]);
++        expect(engine._snapshotRendering.play).toBe(true);
++        engine._forgetPendingPipelines();
++        await cache.completeAsync("box/main");
++        // no new recording is asked for: the snapshot is replayed as recorded
++        expect(frame(...passes)).toEqual([[]]);
++        expect(engine._snapshotRendering.play).toBe(true);
++    });
++});
+diff --git a/packages/dev/core/test/unit/Engines/WebGPU/webgpuEngine.recordedDraws.test.ts b/packages/dev/core/test/unit/Engines/WebGPU/webgpuEngine.recordedDraws.test.ts
+index 98415ca..40dc189 100644
+--- a/packages/dev/core/test/unit/Engines/WebGPU/webgpuEngine.recordedDraws.test.ts
++++ b/packages/dev/core/test/unit/Engines/WebGPU/webgpuEngine.recordedDraws.test.ts
+@@ -127,12 +127,12 @@ describe("WebGPUEngine recorded draws", () => {
+             _reportDrawCall: () => {},
+             _recordedDrawContext: null,
+         };
+-        engine._canEncodeRecordedDraw = (wrapper: DrawWrapper) => WebGPUEngine.prototype._canEncodeRecordedDraw.call(engine, wrapper);
++        engine._canEncodeRecordedDraw = (wrapper: DrawWrapper, owner: any) => WebGPUEngine.prototype._canEncodeRecordedDraw.call(engine, wrapper, owner);
+         engine._cacheRenderPipeline.setAlphaBlendEnabled = vi.fn();
+         engine.applyStates = () => WebGPUEngine.prototype.applyStates.call(engine);
+         engine._keepInheritedState = (wrapper: DrawWrapper) => WebGPUEngine.prototype._keepInheritedState.call(engine, wrapper);
+         const keep = () => (WebGPUEngine.prototype as any)._keepRecordedDraw.call(engine, {}, [{}, {}], 0, 36, 1, 0);
+-        const replay = () => WebGPUEngine.prototype._replayRecordedDraw.call(engine, drawWrapper);
++        const replay = (owner: any = null) => WebGPUEngine.prototype._replayRecordedDraw.call(engine, drawWrapper, owner);
+         const reset = (forceFullRecording?: boolean) => WebGPUEngine.prototype.snapshotRenderingReset.call(engine, forceFullRecording);
+         keep();
+         return { engine, effect, drawWrapper, drawContext, keep, replay, reset, markOwnerSlotUsed };
+@@ -144,6 +144,28 @@ describe("WebGPUEngine recorded draws", () => {
+         expect(markOwnerSlotUsed).toHaveBeenCalledWith(drawContext);
+     });
+ 
++    it("leaves out the recorded draw of a mesh that waits for a render pipeline in another pass, as its full draw is (asynchronous pipeline creation)", () => {
++        const { engine, replay } = setup();
++        Object.assign(engine, { asynchronousPipelineCreation: true, _drawsMayWait: true, frameId: 10, _lastPipelineWaitFrameId: 10 });
++        // the mesh waits for the pipeline of its main pass in this frame: its shadow map must not show it alone
++        const owner = { _pipelinePendingFrameId: 10, _pipelineDrawnFrameId: -1 };
++        expect(replay(owner)).toBe(false);
++        expect(engine._bundleList.numDrawCalls).toBe(0);
++        // it waited in the frame before: still held back, until a frame in which none of its draws waited
++        owner._pipelinePendingFrameId = 9;
++        expect(replay(owner)).toBe(false);
++        // a draw that has no owner never waits
++        expect(replay()).toBe(true);
++    });
++
++    it("marks the mesh drawn in the frame when it encodes its recorded draw, so that a later pass waiting for its pipeline records the next frame", () => {
++        const { engine, replay } = setup();
++        Object.assign(engine, { asynchronousPipelineCreation: true, _drawsMayWait: true, frameId: 10, _lastPipelineWaitFrameId: 3 });
++        const owner = { _pipelinePendingFrameId: 3, _pipelineDrawnFrameId: -1 };
++        expect(replay(owner)).toBe(true);
++        expect(owner._pipelineDrawnFrameId).toBe(10);
++    });
++
+     it("composes the stencil before it encodes a draw again, as a full draw does: the render pass reads the reference of the material's stencil, else the global one", () => {
+         const { engine, replay } = setup();
+         // the composer's effective state is what the render pass reads (_applyRenderPassChanges sets the stencil reference from it)
+diff --git a/packages/dev/core/test/unit/Engines/WebGPU/webgpuSnapshotRendering.test.ts b/packages/dev/core/test/unit/Engines/WebGPU/webgpuSnapshotRendering.test.ts
+index 00cd57c..3887eb2 100644
+--- a/packages/dev/core/test/unit/Engines/WebGPU/webgpuSnapshotRendering.test.ts
++++ b/packages/dev/core/test/unit/Engines/WebGPU/webgpuSnapshotRendering.test.ts
+@@ -86,4 +86,20 @@ describe("WebGPUSnapshotRendering", () => {
+ 
+         expect(playbackPass.executeBundles).toHaveBeenCalledExactlyOnceWith([drawBundle]);
+     });
++
++    it("records the next frame again when a recording misses draws", () => {
++        snapshot.enabled = true;
++        snapshot.invalidateRecording();
++        snapshot.endFrame();
++        expect(snapshot.record).toBe(true);
++
++        snapshot.endFrame();
++        expect(snapshot.play).toBe(true);
++        expect(snapshot.mode).toBe(Constants.SNAPSHOTRENDERING_FAST);
++
++        // not recording: nothing to invalidate
++        snapshot.invalidateRecording();
++        snapshot.endFrame();
++        expect(snapshot.play).toBe(true);
++    });
+ });
+diff --git a/packages/dev/core/test/unit/Engines/webgpuEngine.dispose.test.ts b/packages/dev/core/test/unit/Engines/webgpuEngine.dispose.test.ts
+index affe609..1514312 100644
+--- a/packages/dev/core/test/unit/Engines/webgpuEngine.dispose.test.ts
++++ b/packages/dev/core/test/unit/Engines/webgpuEngine.dispose.test.ts
+@@ -73,6 +73,16 @@ describe("WebGPUEngine.dispose", () => {
+         expect(resetBindGroups).toHaveBeenCalledOnce();
+     });
+ 
++    it("forgets the pipeline creations the engine waits for, which another WebGPU engine does not wait for", () => {
++        const pipelines = { _forgetAwaitedPipelines: vi.fn() };
++        const engine = Object.assign(CreateWebGPULikeEngine(), { _cacheRenderPipeline: pipelines });
++        CreateWebGPULikeEngine();
++
++        DisposeAsWebGPUEngine(engine);
++
++        expect(pipelines._forgetAwaitedPipelines).toHaveBeenCalledOnce();
++    });
++
+     it.each([
+         ["initialization never ran", false, false],
+         ["only the device was acquired", true, false],
+diff --git a/packages/dev/core/test/unit/Meshes/babylon.mesh.pipelineWaitOwner.test.ts b/packages/dev/core/test/unit/Meshes/babylon.mesh.pipelineWaitOwner.test.ts
+new file mode 100644
+index 0000000..3cd1d67
+--- /dev/null
++++ b/packages/dev/core/test/unit/Meshes/babylon.mesh.pipelineWaitOwner.test.ts
+@@ -0,0 +1,212 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { FreeCamera } from "core/Cameras/freeCamera";
++import { NullEngine } from "core/Engines/nullEngine";
++import { DirectionalLight } from "core/Lights/directionalLight";
++import { ShadowGenerator } from "core/Lights/Shadows/shadowGenerator";
++import "core/Lights/Shadows/shadowGeneratorSceneComponent";
++import { EffectRenderer, EffectWrapper } from "core/Materials/effectRenderer";
++import { ShaderMaterial } from "core/Materials/shaderMaterial";
++import { ShadowDepthWrapper } from "core/Materials/shadowDepthWrapper";
++import { StandardMaterial } from "core/Materials/standardMaterial";
++import { Vector3 } from "core/Maths/math.vector";
++import { type AbstractMesh } from "core/Meshes/abstractMesh";
++import { GaussianPointSplattingController } from "core/Meshes/GaussianSplatting/gaussianPointSplattingController";
++import { GaussianSplattingMesh } from "core/Meshes/GaussianSplatting/gaussianSplattingMesh";
++import { MeshBuilder } from "core/Meshes/meshBuilder";
++import "core/Rendering/boundingBoxRenderer";
++import { Scene } from "core/scene";
++import "core/Shaders/pass.fragment";
++import "core/Shaders/postprocess.vertex";
++
++// what these tests wait for hangs on dynamic imports of shaders: bounded by time, not by a number of turns, which a busy machine spends first
++async function WaitAsync(done: () => boolean, turn?: () => void): Promise<void> {
++    const start = performance.now();
++    while (!done() && performance.now() - start < 10000) {
++        turn?.();
++        await new Promise((resolve) => setTimeout(resolve, 0));
++    }
++}
++
++/**
++ * Asynchronous pipeline creation (WebGPU): Mesh._processRendering gives the draws it submits their owner (AbstractEngine._pipelineWaitOwner):
++ * the mesh, in all its passes and whatever draw context its material gives them, so that the passes of a mesh wait together for their
++ * pipelines. Any other draw, like the bounding box of an occlusion query, has none and never waits.
++ */
++describe("The owner of the draws of a mesh", () => {
++    let engine: NullEngine;
++    let scene: Scene;
++
++    beforeEach(() => {
++        engine = new NullEngine();
++        scene = new Scene(engine);
++        new FreeCamera("camera", new Vector3(0, 5, -10), scene).setTarget(Vector3.Zero());
++    });
++
++    afterEach(() => {
++        scene.dispose();
++        engine.dispose();
++    });
++
++    // each draw of the engine: the owner it was submitted with, and its render pass
++    const watchDraws = () => {
++        const draws: Array<{ owner: unknown; pass: number }> = [];
++        const drawElementsType = engine.drawElementsType;
++        vi.spyOn(engine, "drawElementsType").mockImplementation((...args) => {
++            draws.push({ owner: engine._pipelineWaitOwner, pass: engine.currentRenderPassId });
++            drawElementsType.call(engine, ...args);
++        });
++        return draws;
++    };
++
++    it("gives each mesh its own owner in its shadow map and main passes, with its own draw contexts or its material's", async () => {
++        const light = new DirectionalLight("light", new Vector3(0, -1, 0.3), scene);
++        light.position = new Vector3(0, 10, -3);
++        const shadowGenerator = new ShadowGenerator(64, light);
++        // a ShaderMaterial that keeps its effect itself (storeEffectOnSubMeshes false): its two meshes draw with its draw context
++        const shader = new ShaderMaterial(
++            "shader",
++            scene,
++            {
++                vertexSource:
++                    "precision highp float; attribute vec3 position; uniform mat4 worldViewProjection; void main(void) { gl_Position = worldViewProjection * vec4(position, 1.0); }",
++                fragmentSource: "precision highp float; void main(void) { gl_FragColor = vec4(1.0); }",
++            },
++            { attributes: ["position"], uniforms: ["worldViewProjection"] },
++            false
++        );
++        const first = MeshBuilder.CreateBox("first", {}, scene);
++        const second = MeshBuilder.CreateBox("second", {}, scene);
++        first.material = shader;
++        second.material = shader;
++        // a StandardMaterial, and one whose shadow map draws go through a ShadowDepthWrapper
++        const standard = MeshBuilder.CreateBox("standard", {}, scene);
++        standard.material = new StandardMaterial("standard", scene);
++        const wrapped = MeshBuilder.CreateBox("wrapped", {}, scene);
++        const wrappedMaterial = new StandardMaterial("wrapped", scene);
++        wrappedMaterial.shadowDepthWrapper = new ShadowDepthWrapper(wrappedMaterial, scene);
++        wrapped.material = wrappedMaterial;
++        const meshes: AbstractMesh[] = [first, second, standard, wrapped];
++        meshes.forEach((mesh, i) => {
++            mesh.position.x = 2 * i - 3;
++            shadowGenerator.addShadowCaster(mesh);
++        });
++        await scene.whenReadyAsync();
++
++        const draws = watchDraws();
++        scene.render();
++
++        const passes = [scene.activeCamera!.renderPassId, shadowGenerator.getShadowMap()!.renderPassId].sort((a, b) => a - b);
++        for (const mesh of meshes) {
++            const owned = draws.filter((draw) => draw.owner === mesh._internalAbstractMeshDataInfo);
++            expect(owned.map((draw) => draw.pass).sort((a, b) => a - b)).toEqual(passes);
++        }
++        expect(draws.length).toBe(meshes.length * passes.length);
++        expect(engine._pipelineWaitOwner).toBeNull();
++    });
++
++    it("gives no owner to the bounding box of an occlusion query, though it draws with a draw wrapper of its mesh's sub mesh", async () => {
++        const box = MeshBuilder.CreateBox("box", {}, scene);
++        const renderer = scene.getBoundingBoxRenderer();
++        const draws = watchDraws();
++        // the renderer draws once its shader is ready
++        await WaitAsync(
++            () => draws.length > 0,
++            () => renderer.renderOcclusionBoundingBox(box)
++        );
++        expect(draws.length).toBeGreaterThan(0);
++        expect(draws.map((draw) => draw.owner)).toEqual(draws.map(() => null));
++    });
++
++    it("gives no owner to what an observer of a mesh's draw draws (an EffectRenderer pass), and gives it back to the mesh's draw", async () => {
++        const box = MeshBuilder.CreateBox("box", {}, scene);
++        const effectRenderer = new EffectRenderer(engine);
++        const pass = new EffectWrapper({ engine, name: "pass", fragmentShader: "pass", useShaderStore: true });
++        await scene.whenReadyAsync();
++        await WaitAsync(() => pass.isReady());
++        expect(pass.isReady()).toBe(true);
++        box.onBeforeDrawObservable.add(() => effectRenderer.render(pass));
++        const draws = watchDraws();
++
++        scene.render();
++
++        // the observer's pass, then the box
++        expect(draws.map((draw) => draw.owner)).toEqual([null, box._internalAbstractMeshDataInfo]);
++        expect(engine._pipelineWaitOwner).toBeNull();
++        pass.dispose();
++        effectRenderer.dispose();
++    });
++
++    it("gives the compositors of a point-splatting mesh, its color and its depth, the owner of the mesh", async () => {
++        const splat = new GaussianSplattingMesh("splat", null, scene);
++        const controller = new GaussianPointSplattingController(splat);
++        controller["_enableColorBlit"]();
++        controller["_enableDepthBlit"]();
++        // the compositors are drawn as the controller draws them (Mesh.render, in replacement mode), with a material this engine compiles
++        const compositors = [controller["_blitMesh"]!, controller["_depthBlitMesh"]!];
++        const shader = new ShaderMaterial(
++            "compositor",
++            scene,
++            {
++                vertexSource: "precision highp float; attribute vec3 position; void main(void) { gl_Position = vec4(position, 1.0); }",
++                fragmentSource: "precision highp float; void main(void) { gl_FragColor = vec4(1.0); }",
++            },
++            { attributes: ["position"], uniforms: [] }
++        );
++        for (const compositor of compositors) {
++            compositor.material = shader;
++        }
++        await WaitAsync(() => compositors.every((compositor) => shader.isReady(compositor)));
++        const draws = watchDraws();
++
++        for (const compositor of compositors) {
++            compositor.render(compositor.subMeshes[0], false, compositor);
++        }
++
++        expect(draws.map((draw) => draw.owner)).toEqual([splat._internalAbstractMeshDataInfo, splat._internalAbstractMeshDataInfo]);
++        controller.dispose();
++    });
++
++    it("gives the owner back after the draws of a mesh, also when one of them throws", async () => {
++        MeshBuilder.CreateBox("box", {}, scene);
++        await scene.whenReadyAsync();
++        vi.spyOn(engine, "drawElementsType").mockImplementationOnce(() => {
++            throw new Error("draw");
++        });
++        expect(() => scene.render()).toThrow("draw");
++        expect(engine._pipelineWaitOwner).toBeNull();
++    });
++
++    it("gives a draw encoded again from its recorded commands the owner of its full draw, in its main pass and in its shadow map", async () => {
++        const light = new DirectionalLight("light", new Vector3(0, -1, 0.3), scene);
++        light.position = new Vector3(0, 10, -3);
++        const shadowGenerator = new ShadowGenerator(64, light);
++        const box = MeshBuilder.CreateBox("box", {}, scene);
++        box.material = new StandardMaterial("box", scene);
++        shadowGenerator.addShadowCaster(box);
++        await scene.whenReadyAsync();
++        scene.render();
++        try {
++            // a snapshot records again and nothing of the box changed: both passes encode its draw from the commands it was recorded with
++            vi.spyOn(engine, "_recordsDraws", "get").mockReturnValue(true);
++            vi.spyOn(box as any, "_canRecordDraw").mockReturnValue(true);
++            vi.spyOn(box as any, "_getUnchangedRecordedDraw").mockImplementation((subMesh: any) => subMesh._drawWrapper);
++            vi.spyOn(box, "_isRecordedDrawUnchanged").mockReturnValue(true);
++            const calls: Array<{ pass: number; owner: unknown }> = [];
++            const watch = (_wrapper: unknown, owner: unknown) => {
++                calls.push({ pass: engine.currentRenderPassId, owner });
++                return true;
++            };
++            vi.spyOn(engine, "_canEncodeRecordedDraw").mockImplementation(watch);
++            vi.spyOn(engine, "_replayRecordedDraw").mockImplementation(watch);
++
++            scene.render();
++
++            const passes = new Set(calls.map((call) => call.pass));
++            expect(passes.has(scene.activeCamera!.renderPassId)).toBe(true);
++            expect(passes.has(shadowGenerator.getShadowMap()!.renderPassId)).toBe(true);
++            expect(calls.map((call) => call.owner)).toEqual(calls.map(() => box._internalAbstractMeshDataInfo));
++        } finally {
++            vi.restoreAllMocks();
++        }
++    });
++});
+diff --git a/packages/dev/core/test/unit/Scene/babylon.scene.drawsMayWait.test.ts b/packages/dev/core/test/unit/Scene/babylon.scene.drawsMayWait.test.ts
+new file mode 100644
+index 0000000..23b0c3a
+--- /dev/null
++++ b/packages/dev/core/test/unit/Scene/babylon.scene.drawsMayWait.test.ts
+@@ -0,0 +1,164 @@
++import { FreeCamera } from "core/Cameras/freeCamera";
++import { NullEngine } from "core/Engines/nullEngine";
++import { type FrameGraph } from "core/FrameGraph/frameGraph";
++import { RenderTargetTexture } from "core/Materials/Textures/renderTargetTexture";
++import { Vector3 } from "core/Maths/math.vector";
++import { CreateScreenshotUsingRenderTarget } from "core/Misc/screenshotTools";
++import { Scene } from "core/scene";
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++
++/**
++ * Asynchronous pipeline creation (WebGPU): a mesh draw may wait for its pipeline only in a pass the scene renders again in the next
++ * frames. The scene sets AbstractEngine._drawsMayWait for its cameras, the render targets of its frame and the frame graph; a render
++ * target rendered once, and any render outside the scene's frame, draw every mesh in that rendering.
++ */
++describe("Passes whose mesh draws may wait for their pipelines", () => {
++    let engine: NullEngine;
++    let scene: Scene;
++
++    beforeEach(() => {
++        engine = new NullEngine();
++        scene = new Scene(engine);
++        new FreeCamera("camera", new Vector3(0, 0, -5), scene);
++    });
++
++    afterEach(() => {
++        scene.dispose();
++        engine.dispose();
++    });
++
++    // a render target that records, at each of its renderings, whether its draws may wait
++    const target = (refreshRate: number) => {
++        const rtt = new RenderTargetTexture("rtt", 32, scene);
++        rtt.refreshRate = refreshRate;
++        const seen: boolean[] = [];
++        rtt.onBeforeRenderObservable.add(() => seen.push(engine._drawsMayWait));
++        return { rtt, seen };
++    };
++
++    it("lets the draws of the scene's cameras wait, during the frame only", () => {
++        const seen: boolean[] = [];
++        scene.onBeforeCameraRenderObservable.add(() => seen.push(engine._drawsMayWait));
++        expect(engine._drawsMayWait).toBe(false);
++        scene.render();
++        expect(seen).toEqual([true]);
++        expect(engine._drawsMayWait).toBe(false);
++    });
++
++    it("lets the draws of a render target of the frame wait, and never those of one rendered once", () => {
++        const everyFrame = target(1);
++        const once = target(RenderTargetTexture.REFRESHRATE_RENDER_ONCE);
++        scene.customRenderTargets.push(everyFrame.rtt, once.rtt);
++        scene.render();
++        scene.render();
++        expect(everyFrame.seen).toEqual([true, true]);
++        expect(once.seen).toEqual([false]);
++        expect(engine._drawsMayWait).toBe(false);
++    });
++
++    it("never lets the draws of a render target rendered outside the scene's frame wait, nor of one rendered once inside a camera's pass", () => {
++        const manual = target(1);
++        manual.rtt.render();
++        expect(manual.seen).toEqual([false]);
++
++        const once = target(RenderTargetTexture.REFRESHRATE_RENDER_ONCE);
++        const cameraAfter: boolean[] = [];
++        scene.onBeforeCameraRenderObservable.addOnce(() => {
++            once.rtt.render();
++            cameraAfter.push(engine._drawsMayWait);
++        });
++        scene.render();
++        expect(once.seen).toEqual([false]);
++        // the camera's own draws may wait again after it
++        expect(cameraAfter).toEqual([true]);
++    });
++
++    it("never lets the draws of a screenshot through a render target wait, though it renders the scene's frame", async () => {
++        const camera = scene.activeCamera!;
++        const everyFrame = target(1);
++        scene.customRenderTargets.push(everyFrame.rtt);
++        // the camera's pass of the screenshot: the camera draws into the screenshot's render target
++        const shot: boolean[] = [];
++        scene.onBeforeCameraRenderObservable.add(() => {
++            if (camera.outputRenderTarget) {
++                shot.push(engine._drawsMayWait);
++            }
++        });
++        CreateScreenshotUsingRenderTarget(engine, camera, 32, () => {});
++        const start = performance.now();
++        while (shot.length === 0 && performance.now() - start < 10000) {
++            await new Promise((ok) => setTimeout(ok, 10));
++        }
++        expect(shot).toEqual([false]);
++        // the scene's render target rendered in that frame did not let its draws wait either
++        expect(everyFrame.seen).toEqual([false]);
++        expect(engine._renderingOnce).toBe(0);
++        expect(engine._drawsMayWait).toBe(false);
++        // the next frame of the scene lets them wait again
++        scene.render();
++        expect(everyFrame.seen).toEqual([false, true]);
++    });
++
++    it("restores every scope when a rendering throws, and the next frame lets its draws wait again", () => {
++        const cameraSeen: boolean[] = [];
++        scene.onBeforeCameraRenderObservable.add(() => cameraSeen.push(engine._drawsMayWait));
++
++        // a render target rendered once
++        const once = target(RenderTargetTexture.REFRESHRATE_RENDER_ONCE);
++        once.rtt.onBeforeRenderObservable.add(() => {
++            throw new Error("render once");
++        });
++        expect(() => once.rtt.render()).toThrow("render once");
++        expect(engine._renderingOnce).toBe(0);
++        expect(engine._drawsMayWait).toBe(false);
++
++        // a render target of the frame
++        const everyFrame = target(1);
++        let failTarget = true;
++        everyFrame.rtt.onBeforeRenderObservable.add(() => {
++            if (failTarget) {
++                throw new Error("render target");
++            }
++        });
++        scene.customRenderTargets.push(everyFrame.rtt);
++        expect(() => scene.render()).toThrow("render target");
++        expect(engine._drawsMayWait).toBe(false);
++        failTarget = false;
++
++        // a camera's pass
++        scene.onBeforeCameraRenderObservable.addOnce(() => {
++            throw new Error("camera");
++        });
++        expect(() => scene.render()).toThrow("camera");
++        expect(engine._drawsMayWait).toBe(false);
++
++        cameraSeen.length = 0;
++        everyFrame.seen.length = 0;
++        scene.render();
++        expect(everyFrame.seen).toEqual([true]);
++        expect(cameraSeen).toEqual([true]);
++        expect(engine._drawsMayWait).toBe(false);
++    });
++
++    it("restores the frame graph's scope when it throws", () => {
++        const seen: boolean[] = [];
++        let fail = true;
++        // only what the scene asks of its frame graph
++        scene.frameGraph = {
++            execute: () => {
++                seen.push(engine._drawsMayWait);
++                if (fail) {
++                    throw new Error("frame graph");
++                }
++            },
++            getTasksByClassName: () => [],
++            findMainCamera: () => null,
++        } as unknown as FrameGraph;
++        expect(() => scene.render()).toThrow("frame graph");
++        expect(engine._drawsMayWait).toBe(false);
++        fail = false;
++        scene.render();
++        expect(seen).toEqual([true, true]);
++        expect(engine._drawsMayWait).toBe(false);
++    });
++});

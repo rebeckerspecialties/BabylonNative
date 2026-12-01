@@ -341,3 +341,17 @@ block rows. This avoids one mapped staging buffer and submit per aligned mip;
 the aligned uncompressed path is unchanged. Run `testBabylonSharedUniforms.mjs`
 for the source tests and `Apps/scripts/diagnostics/portalCompressedMipPixels.js`
 as a separate, untimed portal prelude for hardware pixel verification.
+
+Experiment only: `0023-async-mesh-pipeline-creation.patch` backports the core
+implementation and unit tests of [Babylon.js #19090](https://github.com/BabylonJS/Babylon.js/pull/19090)
+(`cdd7156208`) to 9.36. Retain the separate material-UBO tracking on draw replay.
+The shipping portal does not enable this policy. Use `portalMeshPipelineStartup.js`
+as a diagnostic prelude, with `__portalTestAsyncMeshes` true or false before
+placement. Compare complete stereo work, not just the first non-empty frame.
+
+Same Quest 1 APK, off/on/off/on: first 346-draw frame from the placed-world
+hook at 3602/3754/3607/3728 ms; worst interval 2000/1050/2006/1080 ms.
+Off reached the full draw count on frame 3, on at frame 11. The worker moved
+17 pipeline creations per launch off the callback thread, but the first
+frames omitted geometry. Prewarming before it becomes visible is a separate
+experiment; no steady-state or visual-parity gain follows from these timings.
