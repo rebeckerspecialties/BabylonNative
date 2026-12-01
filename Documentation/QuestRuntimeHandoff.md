@@ -340,10 +340,17 @@ The six particle compute dispatches interrupted eye color rendering. Setting
 but removed six render passes. Median GPU times for render/animate/render
 were 75.3/67.2/70.3 ms; all three intervals had median 8 fps. Even disabling
 particle simulation and drawing entirely took 60.3 ms, above the 27.8 ms budget.
-Keep both particles and glow. A separate diagnostic
-used queue writes for 280 aligned ASTC mip uploads (17,683,968 bytes), removing
-280 startup submissions without improving steady FPS. That upload experiment
-is not in the APK.
+Keep both particles and glow.
+
+Release `ef57e2f8516a` includes Babylon.js #19277's compressed mip queue writes.
+Across two control/write pairs on Quest, the gap between the previous render
+ending and the first town render beginning fell from 872/868 ms to 588/597 ms:
+280 fewer staging submissions for 17,683,968 ASTC bytes. The first town render
+itself still took roughly one second. Ordinary launch: first stereo 2.66 s,
+calibrated placement 3.16 s, town attachment 4.62 s, 11.47 fps and 1935 stale
+in 30 reports (minimum 1). Both jambs in 234/234 fixed-pose frames. Separate
+pixel run: identical mip texels before/after, 15583/15564 AO receivers,
+zero outside either strip. Recording did not test head motion.
 
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground

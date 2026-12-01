@@ -333,3 +333,11 @@ Particle compute alternates buffer bindings. Retain two matching groups per
 compute context, pipeline and group index; never retain an external-texture
 group across invalidation. At the settled Quest portal pose, new bind groups
 fell from 12 per frame to zero at the same 346 draws/frame. Cadence did not improve.
+
+`0022-write-compressed-mips-through-queue.patch` backports
+[Babylon.js #19277](https://github.com/BabylonJS/Babylon.js/pull/19277).
+Use the existing queue-write path for compressed typed arrays, including aligned
+block rows. This avoids one mapped staging buffer and submit per aligned mip;
+the aligned uncompressed path is unchanged. Run `testBabylonSharedUniforms.mjs`
+for the source tests and `Apps/scripts/diagnostics/portalCompressedMipPixels.js`
+as a separate, untimed portal prelude for hardware pixel verification.
