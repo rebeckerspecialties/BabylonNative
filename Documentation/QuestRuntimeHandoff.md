@@ -204,6 +204,16 @@ path passed all 257 fixed-pose capture frames in the utility-layer retest
 (no missing, partial or duplicate jambs), but moving-view flashes and sharpness
 remain unqualified. Do not promote the shared integration pin.
 
+The exporter welds byte-identical position/normal/UV tuples within each mesh,
+after quantization. Run `node --test Apps/scripts/testNativeXrPortalCompactGeometry.mjs`
+to check all 1,069,884 indexed corners against the pre-weld digest. The GLB went
+from 601,329 to 452,515 vertex records; the ordinary Quest launcher used
+129.93 vs 133.33 MiB tracked at the same 346 draws/frame. One cold run reached
+stereo submission at 2.54 s, reference-floor placement at 3.05 s and world
+attachment at 4.78 s. Cadence remained poor: 7.77 fps over 30 reports at 72 Hz,
+2160 stale. Both eyes passed 214 fixed-pose captured frames; repeats are
+possible at this cadence. This is an asset-size and memory win, not a pacing fix.
+
 For a Quest APK, pass the full output of `sh Apps/scripts/runPortalAr.sh print:quest1`
 as the Gradle `playgroundDefaultArgs` property. Plain `assembleRelease` packages
 the GLB too but launches the flat smoke scene; verify from the launcher without extras.
