@@ -155,6 +155,9 @@ namespace
                 o.Headless = true;
             }},
 
+        FlagSpec{"--xr-only", "", FlagKind::Boolean, "",
+            "Android: present only to the XR compositor, without a spectator window.", "",
+            [](PlaygroundOptions& o, std::string_view, std::string&) { o.XrOnly = true; }},
         FlagSpec{"--headless", "", FlagKind::Boolean, "",
             "Don't show a window (keeps a render surface).",
             "                              Disables the JavaScript debugger listener.\n",

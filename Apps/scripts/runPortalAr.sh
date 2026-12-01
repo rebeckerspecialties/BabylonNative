@@ -30,6 +30,7 @@ case $mode in
     *) echo "unknown AO mode: $mode" >&2; exit 2 ;;
 esac
 set -- "$@" "$base/native_xr_babylon_portal_demo.js"
+case $device in print:quest1|adb:*) set -- --xr-only "$@" ;; esac
 case $device in
     print:quest1) printf '%s\n' "$*" ;;
     adb:*) exec adb -s "${device#adb:}" shell am start -S -W -n com.android.babylonnative.playground/.PlaygroundActivity --es args "'$*'" ;;

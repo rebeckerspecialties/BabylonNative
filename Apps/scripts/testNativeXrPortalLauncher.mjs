@@ -29,5 +29,7 @@ test("the launch preset is explicit, and only first-generation Quest defaults to
     assert.equal(run("monterey", "adb:test", "invalid").status, 2);
     const baked = run("unused", "print:quest1");
     assert.equal(baked.status, 0);
+    assert.match(baked.stdout, /^--xr-only /);
+    assert.doesNotMatch(run("", "ios-udid").stdout, /--xr-only/);
     assert.ok(run("monterey", "adb:test").stdout.includes("'" + baked.stdout.trim() + "'"));
 });
