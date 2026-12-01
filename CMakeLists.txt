@@ -93,28 +93,10 @@ FetchContent_Declare(canvas_femtovg
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
     EXCLUDE_FROM_ALL)
 # Shader and Vulkan driver corrections at the same wgpu revision as Cargo.toml.
-set(BABYLON_NATIVE_WGPU_SHADER_REV 40f4a34ebaf56f9a046231f54125ad046239d3f3)
+set(BABYLON_NATIVE_WGPU_SHADER_REV 0b2a2d147eacab5159e5886a344739557468de18)
 FetchContent_Declare(wgpu_shader_codegen
-    GIT_REPOSITORY https://github.com/gfx-rs/wgpu.git
+    GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu.git
     GIT_TAG ${BABYLON_NATIVE_WGPU_SHADER_REV}
-    PATCH_COMMAND ${CMAKE_COMMAND}
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/0001-metal-snorm16-vertex-unpacking.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
-        COMMAND ${CMAKE_COMMAND}
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/0002-explicit-shader-workspace.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
-        COMMAND ${CMAKE_COMMAND}
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/0003-adreno-5xx-empty-descriptor-layout.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
-        COMMAND ${CMAKE_COMMAND}
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/0004-explicit-hal-workspace.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
-        COMMAND ${CMAKE_COMMAND}
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/0005-preserve-vulkan-instance-flags.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
-        COMMAND ${CMAKE_COMMAND}
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/0006-vulkan-fragment-density-eye-attachments.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(metal-cpp
     GIT_REPOSITORY https://github.com/bkaradzic/metal-cpp.git
@@ -429,29 +411,16 @@ if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     endforeach()
     unset(_shader_wgpu_dependencies)
     FetchContent_MakeAvailable_With_Message(wgpu_shader_codegen)
-    include("${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/qualify-backports.cmake")
+    execute_process(COMMAND git status --porcelain --untracked-files=no
+        WORKING_DIRECTORY "${wgpu_shader_codegen_SOURCE_DIR}"
+        OUTPUT_VARIABLE _wgpu_local_changes OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND git rev-parse HEAD
         WORKING_DIRECTORY "${wgpu_shader_codegen_SOURCE_DIR}"
         OUTPUT_VARIABLE _shader_source_revision OUTPUT_STRIP_TRAILING_WHITESPACE
         RESULT_VARIABLE _shader_source_status)
-    if(NOT _shader_source_status EQUAL 0 OR NOT _shader_source_revision STREQUAL BABYLON_NATIVE_WGPU_SHADER_REV)
-        message(FATAL_ERROR "The shader compiler source override must use wgpu ${BABYLON_NATIVE_WGPU_SHADER_REV}.")
+    if(_wgpu_local_changes OR NOT _shader_source_status EQUAL 0 OR NOT _shader_source_revision STREQUAL BABYLON_NATIVE_WGPU_SHADER_REV)
+        message(FATAL_ERROR "The Quest integration requires clean wgpu source at ${BABYLON_NATIVE_WGPU_SHADER_REV}.")
     endif()
-    # Source overrides bypass FetchContent's patch command. Require the fix
-    # there too instead of silently building a different shader compiler.
-    foreach(_shader_patch IN ITEMS 0001-metal-snorm16-vertex-unpacking.patch 0002-explicit-shader-workspace.patch
-            0003-adreno-5xx-empty-descriptor-layout.patch 0004-explicit-hal-workspace.patch
-            0005-preserve-vulkan-instance-flags.patch 0006-vulkan-fragment-density-eye-attachments.patch)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/${_shader_patch}")
-        execute_process(
-            COMMAND git apply --reverse --check "${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/${_shader_patch}"
-            WORKING_DIRECTORY "${wgpu_shader_codegen_SOURCE_DIR}"
-            RESULT_VARIABLE _shader_patch_status
-            ERROR_VARIABLE _shader_patch_error)
-        if(NOT _shader_patch_status EQUAL 0)
-            message(FATAL_ERROR "The wgpu patch ${_shader_patch} is missing or has drifted: ${_shader_patch_error}")
-        endif()
-    endforeach()
     set(webgpu_headers_SOURCE_DIR "${wgpu_native_SOURCE_DIR}/ffi/webgpu-headers" CACHE PATH "webgpu-headers bundled with wgpu-native" FORCE)
 
     if(BABYLON_NATIVE_WGPU_NATIVE_RLIB)

@@ -16,10 +16,10 @@ pollster = "=0.4.0"
 raw-window-handle = "=0.6.2"
 rgb = "=0.8.53"
 serde_json = "=1.0.145"
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3", default-features = false }
+wgpu = { git = "https://github.com/rebeckerspecialties/wgpu.git", rev = "0b2a2d147eacab5159e5886a344739557468de18", default-features = false }
 
 [patch.crates-io]
 # The CMake build supplies the pinned and patched femtovg path to every workspace member.
 # femtovg asks crates.io for wgpu 30; resolve it to the same wgpu checkout the
 # workspace and wgpu-native use so there is exactly one wgpu in the graph.
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3" }
+wgpu = { git = "https://github.com/rebeckerspecialties/wgpu.git", rev = "0b2a2d147eacab5159e5886a344739557468de18" }

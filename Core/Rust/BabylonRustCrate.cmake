@@ -333,10 +333,10 @@ if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE AND BABYLON_NATIVE_WGPU_NATIVE_RLIB)
         message(FATAL_ERROR "Native WebGPU requires the pinned, patched Naga source.")
     endif()
     list(APPEND BABYLON_RUST_WORKSPACE_CARGO_ARGS
-        "--config" "patch.\"https://github.com/gfx-rs/wgpu.git\".naga.path=\"${wgpu_shader_codegen_SOURCE_DIR}/naga\""
-        "--config" "patch.\"https://github.com/gfx-rs/wgpu.git\".naga-types.path=\"${wgpu_shader_codegen_SOURCE_DIR}/naga-types\""
-        "--config" "patch.\"https://github.com/gfx-rs/wgpu.git\".wgpu-core.path=\"${wgpu_shader_codegen_SOURCE_DIR}/wgpu-core\""
-        "--config" "patch.\"https://github.com/gfx-rs/wgpu.git\".wgpu-hal.path=\"${wgpu_shader_codegen_SOURCE_DIR}/wgpu-hal\"")
+        "--config" "patch.\"https://github.com/rebeckerspecialties/wgpu.git\".naga.path=\"${wgpu_shader_codegen_SOURCE_DIR}/naga\""
+        "--config" "patch.\"https://github.com/rebeckerspecialties/wgpu.git\".naga-types.path=\"${wgpu_shader_codegen_SOURCE_DIR}/naga-types\""
+        "--config" "patch.\"https://github.com/rebeckerspecialties/wgpu.git\".wgpu-core.path=\"${wgpu_shader_codegen_SOURCE_DIR}/wgpu-core\""
+        "--config" "patch.\"https://github.com/rebeckerspecialties/wgpu.git\".wgpu-hal.path=\"${wgpu_shader_codegen_SOURCE_DIR}/wgpu-hal\"")
 endif()
 
 # Environment of every cargo invocation: per profile for multi-config generators, per

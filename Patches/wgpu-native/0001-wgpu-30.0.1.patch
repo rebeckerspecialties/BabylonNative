@@ -4,33 +4,38 @@ diff --git a/Cargo.toml b/Cargo.toml
 @@ -34,26 +34,26 @@ resolver = "2"
  [workspace.dependencies.wgpu]
  package = "wgpu"
- git = "https://github.com/gfx-rs/wgpu.git"
+-git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/gfx-rs/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
-+rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3"
++rev = "0b2a2d147eacab5159e5886a344739557468de18"
  
  [workspace.dependencies.wgc]
  package = "wgpu-core"
- git = "https://github.com/gfx-rs/wgpu.git"
+-git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/gfx-rs/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
-+rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3"
++rev = "0b2a2d147eacab5159e5886a344739557468de18"
  
  [workspace.dependencies.wgt]
  package = "wgpu-types"
- git = "https://github.com/gfx-rs/wgpu.git"
+-git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/gfx-rs/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
-+rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3"
++rev = "0b2a2d147eacab5159e5886a344739557468de18"
  
  [workspace.dependencies.hal]
  package = "wgpu-hal"
- git = "https://github.com/gfx-rs/wgpu.git"
+-git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/gfx-rs/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
-+rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3"
++rev = "0b2a2d147eacab5159e5886a344739557468de18"
  
  [workspace.dependencies.naga]
  package = "naga"
- git = "https://github.com/gfx-rs/wgpu.git"
+-git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/gfx-rs/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
-+rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3"
++rev = "0b2a2d147eacab5159e5886a344739557468de18"
  
  [lib]
 diff --git a/src/lib.rs b/src/lib.rs
