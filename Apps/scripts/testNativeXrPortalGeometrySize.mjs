@@ -10,6 +10,45 @@ const context = vm.createContext({ BABYLON });
 vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_babylon_portal_demo.js", import.meta.url), "utf8"), context);
 const eye = (w, h) => ({ outputRenderTarget: { getRenderWidth: () => w, getRenderHeight: () => h } });
 
+test("the invisible aperture occludes AO without becoming an AO surface in either eye", () => {
+    const mask = { disableColorWrite: true, forceDepthWrite: true };
+    const sub = material => ({ getMaterial: () => material });
+    const list = (...items) => {
+        const array = new BABYLON.SmartArray(items.length);
+        array.concat(items);
+        return array;
+    };
+    const plate = sub(mask), floor = sub(mask), glass = sub({ ...mask }), opaque = list(), cutouts = list();
+    let callback;
+    const target = { customRenderFunction(...args) { callback(...args); } };
+    context.routePortalMaskToGeometryDepth(target, mask);
+    for (const [input, existing, expected, depth] of [
+        [[glass, plate, floor], [glass], [glass], [glass, plate, floor]],
+        [[floor], [floor], [], [floor]],
+        [[glass], [], [glass], []],
+        [[], [], [], []],
+    ]) {
+        const transparent = list(...input), depthOnly = list(...existing);
+        callback = (o, a, t, d) => {
+            assert.equal(o, opaque);
+            assert.equal(a, cutouts);
+            assert.deepEqual(t.data.slice(0, t.length), expected);
+            assert.deepEqual(d.data.slice(0, d.length), depth);
+            if (!input.some(s => s.getMaterial() === mask)) {
+                assert.equal(t, transparent);
+                assert.equal(d, depthOnly);
+            }
+        };
+        target.customRenderFunction(opaque, cutouts, transparent, depthOnly);
+        assert.deepEqual(transparent.data.slice(0, transparent.length), input);
+        assert.deepEqual(depthOnly.data.slice(0, depthOnly.length), existing);
+    }
+    mask.disableColorWrite = false;
+    const visible = list(plate);
+    callback = (_o, _a, t) => assert.equal(t, visible);
+    target.customRenderFunction(opaque, cutouts, visible, list());
+});
+
 function fixture(caps = {}) {
     const calls = [], sizes = [];
     const scene = {

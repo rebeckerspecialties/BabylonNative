@@ -236,6 +236,23 @@ about 8 fps in all three. The ordinary interleaved APK (`70079c9b11c9`)
 averaged 7.8 fps, 2160 stale/30 reports; both jambs persisted in 204 fixed-pose
 capture frames. No head-motion, iOS or shared-pin qualification follows from this.
 
+**Keep the doorway out of AO.** In the separate G-buffer, a transparent draw
+publishes normals and linear depth without writing hardware depth. This was
+wrong for the invisible doorway mask. Route only that material to the target's
+depth-only list. Ordinary glass, the scene color pass and iOS shared pre-pass
+are unchanged. In the centered desk fixture load
+`Apps/scripts/diagnostics/portalAoAperturePixels.js` after the GT-VBAO preludes
+and before the scene. Require `portal-ao-aperture:pass` for both eyes. Of
+146,692 reduced texels/eye, the outer strips had 46,722/44,211 false AO
+receivers before, zero/zero after. Rendering the whole town or leaving the
+whole buffer empty must not pass. Keep readback out of timing runs.
+
+Control/fix/control/fix/control median GPU times: 70.3/59.6/70.6/59.1/70.2 ms.
+Ordinary combined Quest APK `d3b924215861`: first stereo 2.51 s, calibrated
+floor placement 3.01 s, world attachment 4.79 s; 8.73 fps and 2160 stale over
+30 reports. All 216 fixed-pose frames retained both jambs; zero new bind groups
+over 284 settled frames. This is not yet the 36 fps or moving-view acceptance.
+
 In a separate pass-isolation run, scissoring the four intermediate AO passes
 in both eyes to the center quarter changed median GPU time from 71.5 to
 57.2 ms (70.4 ms restored). This omits pixels and changes downstream work;

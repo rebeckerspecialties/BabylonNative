@@ -163,6 +163,32 @@ function createPortalWorldScheduler(scene, load, onError) {
     };
 }
 
+function routePortalMaskToGeometryDepth(target, mask) {
+    var render = target.customRenderFunction;
+    var surfaces = new BABYLON.SmartArray(8);
+    var depth = new BABYLON.SmartArray(8);
+    // A transparent draw in the geometry pass normally publishes a normal and
+    // linear depth without writing hardware depth. The doorway mask needs the
+    // opposite: hide the town outside the doorway, but never shade the mask.
+    target.customRenderFunction = function (opaque, cutouts, transparent, depthOnly) {
+        if (mask.disableColorWrite && mask.forceDepthWrite) {
+            for (var i = 0; i < transparent.length; i++) {
+                if (transparent.data[i].getMaterial() !== mask) continue;
+                depth.reset();
+                depth.concat(depthOnly);
+                surfaces.reset();
+                for (var j = 0; j < transparent.length; j++) {
+                    var sub = transparent.data[j];
+                    if (j < i || sub.getMaterial() !== mask) surfaces.push(sub);
+                    else if (depth.indexOf(sub) < 0) depth.push(sub);
+                }
+                return render.call(this, opaque, cutouts, surfaces, depth);
+            }
+        }
+        return render.call(this, opaque, cutouts, transparent, depthOnly);
+    };
+}
+
 function createPortalAoGeometryRenderer(scene, camera) {
     if (scene.geometryBufferRenderer) return scene.geometryBufferRenderer;
     if (typeof scene.enableGeometryBufferRenderer !== "function") return null;
@@ -1232,7 +1258,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
     }
 
-    function enablePortalSSAO2(scene, camera) {
+    function enablePortalSSAO2(scene, camera, mask) {
         if (globalThis.__nativeArPortalUseSSAO2 === false || !BABYLON.SSAO2RenderingPipeline) {
             reportStatus("native-xr-portal:ssao2=disabled");
             return null;
@@ -1255,6 +1281,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 renderer.generateNormalsInWorldSpace = true;
             }
             var pipeline = new BABYLON.SSAO2RenderingPipeline("native-xr-portal-ssao2", scene, ratio, [camera], usePrePass ? false : renderer);
+            if (!usePrePass && mask) routePortalMaskToGeometryDepth(renderer.getGBuffer(), mask);
             pipeline.samples = Math.max(4, Math.min(16, Number(globalThis.__nativeArPortalSSAOSamples || 8)));
             pipeline.textureSamples = 1;
             pipeline.radius = Math.max(0.05, Number(globalThis.__nativeArPortalSSAORadius || 0.85));
@@ -1740,7 +1767,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         function showPlacedWorld() {
             if (!world || !portalAppearded) return;
             rootScene.setEnabled(true);
-            enablePortalSSAO2(scene, xrCamera);
+            enablePortalSSAO2(scene, xrCamera, occluderMaterial);
             createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position);
             updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);
             freezeStaticPortalMeshes();
