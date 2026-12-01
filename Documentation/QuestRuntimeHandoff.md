@@ -260,6 +260,16 @@ placement 3.10 s (no detected plane), world attachment 4.84 s. Compared with
 fixed-pose frames, and the AO check counted 15590/15558 receivers with zero
 in either outer strip. The 36 fps and moving-view gates remain open.
 
+Projection-only, two-pass portal: submit after the first eye's postprocessing,
+without waiting or releasing either XR image. Ten-second windows in one Quest
+process produced 98/118/119/118/102 frames (off/first eye/first eye plus both
+geometry passes/first eye/off). Keep just the first-eye submit. Release
+`9c979826519f`: first stereo 2.54 s, calibrated-floor placement 3.04 s,
+town attached 4.81 s. Over 30 compositor reports: 11.43 fps, minimum 1,
+1946 stale; 346 draws/frame and 117.94 MiB tracked. Both jambs remained
+present in 275/275 fixed-pose frames. Do not equate world attachment with
+interactive frame delivery or this recording with moving-head artifact clearance.
+
 In a separate pass-isolation run, scissoring the four intermediate AO passes
 in both eyes to the center quarter changed median GPU time from 71.5 to
 57.2 ms (70.4 ms restored). This omits pixels and changes downstream work;

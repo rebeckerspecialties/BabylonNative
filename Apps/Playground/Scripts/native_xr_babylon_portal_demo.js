@@ -150,6 +150,22 @@ function createPortalEncodedBitmapDecoder(nativeDecode, legacyDecode) {
     };
 }
 
+function overlapPortalStereoEyes(scene, xrCamera) {
+    var engine = scene.getEngine();
+    if (!engine.isWebGPU || !xrCamera.skipUnusedParentFramebufferClear) return;
+    var submittedFrame = -1;
+    scene.onAfterCameraRenderObservable.add(function (camera) {
+        var eyes = xrCamera.rigCameras;
+        if (engine.snapshotRendering || eyes.length !== 2 || camera !== eyes[0] || camera === eyes[1] ||
+            !camera.outputRenderTarget || !eyes[1].outputRenderTarget) return;
+        var frame = scene.getFrameId();
+        if (frame === submittedFrame) return;
+        submittedFrame = frame;
+        // Start executing the completed eye while encoding its peer. OpenXR still releases both together.
+        engine.flushFramebuffer();
+    });
+}
+
 function createPortalWorldScheduler(scene, load, onError) {
     var scheduled = false;
     return function () {
@@ -1766,12 +1782,15 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         prepareStaticMeshForFastPath(occluderback);
 
         var world = null;
+        var placedWorldVisible = false;
         var nativePortalIblShadows = null;
         var schedulePortalWorld = createPortalWorldScheduler(scene, loadPortalWorld, function (error) {
             reportStatus("native-xr-portal:world-load-error:" + String(error && error.stack || error));
         });
         function showPlacedWorld() {
-            if (!world || !portalAppearded) return;
+            if (!world || !portalAppearded || placedWorldVisible) return;
+            placedWorldVisible = true;
+            overlapPortalStereoEyes(scene, xrCamera);
             rootScene.setEnabled(true);
             enablePortalSSAO2(scene, xrCamera, occluderMaterial);
             createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position);
