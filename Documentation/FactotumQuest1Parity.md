@@ -576,6 +576,12 @@ sample if an application already owns the pass timestamps. It asynchronously
 maps query words only, never pixels. There is at most one pending mapping.
 Set the property back to `0` and restart for normal use.
 
+For a directly presented two-slice projection texture, the timer matches
+both rendered slices to that release instead. `resolveMs=0` then means there
+was no resolve pass; a missing sample is not a zero. Check the opt-in
+`XR GPU target` line for actual application and swapchain sizes before
+comparing timings between builds.
+
 The two reported times are **sums over both eyes**, excluding inter-pass queue
 gaps and the system compositor; they are not presentation latency. Join them
 to the scene date and to app-PID VrApi observations with:
