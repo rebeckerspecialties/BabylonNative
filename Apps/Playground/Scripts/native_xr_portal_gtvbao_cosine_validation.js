@@ -546,6 +546,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
     }, prePassBlock);
 
     globalThis.__nativeArPortalBenchmarkLabel = "gtvbao-cosine-v5";
+    globalThis.__nativeArPortalTwoByTwoAoGeometry = true;
     // The occluders within the radius count as unlit. Past contact range that
     // shades a wall from the pavement it stands on, so the radius stays short.
     if (globalThis.__nativeArPortalSSAORadius === undefined) {

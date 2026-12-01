@@ -86,6 +86,30 @@ test("a shared stereo target uses the larger extent per axis and resizes only wh
     assert.deepEqual(sizes, [[1536, 1344]]);
 });
 
+test("stereo GT-VBAO retains a two-by-two geometry footprint without resizing color or borrowed targets", () => {
+    const { scene, calls, sizes } = fixture();
+    const camera = { rigCameras: [eye(1215, 1344), eye(1216, 1343)] };
+    const renderer = context.createPortalAoGeometryRenderer(scene, camera, 0.3);
+    const [size] = calls[0];
+    assert.deepEqual([size.width, size.height], [728, 806]);
+    assert.equal(camera.rigCameras[1].outputRenderTarget.getRenderWidth(), 1216);
+    assert.equal(context.createPortalAoGeometryRenderer(scene, camera, 1), renderer);
+    for (const dims of [[1216, 1344], [1000, 1000], [1000, 1000], [1, 1]]) {
+        camera.rigCameras = [eye(...dims), eye(...dims)];
+        scene.onBeforeRenderObservable.notifyObservers(scene);
+    }
+    assert.deepEqual(sizes, [[600, 600], [1, 1]]);
+});
+
+test("one view and denser AO grids retain the original geometry detail", () => {
+    for (const [views, ratio] of [[1, 0.3], [2, 0.5], [2, 1], [2, undefined]]) {
+        const { scene, calls } = fixture();
+        context.createPortalAoGeometryRenderer(scene, { rigCameras: Array(views).fill(eye(101, 99)) }, ratio);
+        const [size] = calls[0];
+        assert.deepEqual([size.width, size.height], [101, 99]);
+    }
+});
+
 test("linear depth loses unused channels but never its default floating-point precision", () => {
     const C = BABYLON.Constants;
     const depth = BABYLON.GeometryBufferRenderer.DEPTH_TEXTURE_TYPE;

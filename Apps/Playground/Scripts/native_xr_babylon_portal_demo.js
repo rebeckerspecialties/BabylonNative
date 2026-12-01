@@ -189,7 +189,7 @@ function routePortalMaskToGeometryDepth(target, mask) {
     };
 }
 
-function createPortalAoGeometryRenderer(scene, camera) {
+function createPortalAoGeometryRenderer(scene, camera, aoRatio) {
     if (scene.geometryBufferRenderer) return scene.geometryBufferRenderer;
     if (typeof scene.enableGeometryBufferRenderer !== "function") return null;
 
@@ -206,6 +206,12 @@ function createPortalAoGeometryRenderer(scene, camera) {
             if (!(w > 0 && h > 0)) return false;
             width = Math.max(width, w);
             height = Math.max(height, h);
+        }
+        if (eyes.length === 2 && aoRatio > 0 && aoRatio < 0.5) {
+            // The GT-VBAO reduction samples the four quadrants of an AO texel.
+            // Keep them distinct without rendering a full eye of auxiliary geometry.
+            width = Math.min(width, 2 * Math.max(1, Math.floor(width * aoRatio)));
+            height = Math.min(height, 2 * Math.max(1, Math.floor(height * aoRatio)));
         }
         if (size.width === width && size.height === height) return false;
         size.width = width;
@@ -1272,7 +1278,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             var usePrePass = globalThis.__nativeArPortalSSAOUsePrePass === true;
             var renderer = usePrePass
                 ? (scene.prePassRenderer || (typeof scene.enablePrePassRenderer === "function" ? scene.enablePrePassRenderer() : null))
-                : createPortalAoGeometryRenderer(scene, camera);
+                : createPortalAoGeometryRenderer(scene, camera, globalThis.__nativeArPortalTwoByTwoAoGeometry ? ratio.ssaoRatio : undefined);
             if (!renderer) {
                 reportStatus("native-xr-portal:ssao2=disabled:" + (usePrePass ? "no-pre-pass" : "no-geometry-buffer"));
                 return null;

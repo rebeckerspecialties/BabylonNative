@@ -248,10 +248,17 @@ receivers before, zero/zero after. Rendering the whole town or leaving the
 whole buffer empty must not pass. Keep readback out of timing runs.
 
 Control/fix/control/fix/control median GPU times: 70.3/59.6/70.6/59.1/70.2 ms.
-Ordinary combined Quest APK `d3b924215861`: first stereo 2.51 s, calibrated
-floor placement 3.01 s, world attachment 4.79 s; 8.73 fps and 2160 stale over
-30 reports. All 216 fixed-pose frames retained both jambs; zero new bind groups
-over 284 settled frames. This is not yet the 36 fps or moving-view acceptance.
+The separate stereo GT-VBAO buffer uses two geometry texels per AO texel on
+each axis. On Quest this is 728x806 for 364x403 AO; scene color and projection
+are still 1216x1344 per eye. A reversible geometry-size sweep measured GPU
+medians of 58.3/47.4/44.7/57.9 ms (full/60%/30%/full). Do not use the 30%
+control: the four geometry samples then cover only one texel.
+Ordinary Release `8dd523c34288`: stereo submission 2.60 s, calibrated-floor
+placement 3.10 s (no detected plane), world attachment 4.84 s. Compared with
+`d3b924215861`, 8.73 to 10.0 fps and 129.93 to 117.94 MiB tracked;
+2160 stale over 30 reports in both. Both jambs were present in 297/297
+fixed-pose frames, and the AO check counted 15590/15558 receivers with zero
+in either outer strip. The 36 fps and moving-view gates remain open.
 
 In a separate pass-isolation run, scissoring the four intermediate AO passes
 in both eyes to the center quarter changed median GPU time from 71.5 to
