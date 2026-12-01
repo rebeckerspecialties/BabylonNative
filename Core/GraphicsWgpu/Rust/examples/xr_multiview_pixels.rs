@@ -1,4 +1,7 @@
 //! A two-pass pixel oracle for the wgpu backend. Does not start OpenXR or a compositor.
+//! With `--msaa4 --upload-between-draws`, verify that a queue write to an
+//! unrelated texture during pass encoding preserves near/far occlusion.
+//! Queue writes execute before the command buffer, not between its GPU draws.
 use std::num::NonZeroU32;
 
 const W: u32 = 64;
@@ -21,13 +24,20 @@ fn render(
     let sampled = std::env::args().any(|arg| arg == "--sampled-depth");
     let draw_clear = std::env::args().any(|arg| arg == "--draw-clear");
     let reverse = std::env::args().any(|arg| arg == "--reverse-depth");
+    let samples = if std::env::args().any(|arg| arg == "--msaa4") {
+        4
+    } else {
+        1
+    };
+    let upload_between_draws =
+        !independent && std::env::args().any(|arg| arg == "--upload-between-draws");
     let size = wgpu::Extent3d {
         width: W,
         height: H,
         depth_or_array_layers: 2,
     };
     let color_format = wgpu::TextureFormat::Rgba8Unorm;
-    let texture = |format, usage| {
+    let texture = |format, usage, sample_count| {
         device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -35,7 +45,7 @@ fn render(
                 ..size
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count,
             dimension: wgpu::TextureDimension::D2,
             format,
             usage,
@@ -47,9 +57,31 @@ fn render(
             texture(
                 color_format,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                1,
             )
         })
         .collect();
+    let multisampled_color: Vec<_> = (0..if samples > 1 { color.len() } else { 0 })
+        .map(|_| {
+            texture(
+                color_format,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                samples,
+            )
+        })
+        .collect();
+    let uploaded = upload_between_draws.then(|| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("texture uploaded between near and far draws"),
+            size: wgpu::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: color_format,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    });
     let depth_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
         | if sampled {
             wgpu::TextureUsages::TEXTURE_BINDING
@@ -61,6 +93,7 @@ fn render(
             texture(
                 depth_format.unwrap_or(wgpu::TextureFormat::Depth24Plus),
                 depth_usage,
+                samples,
             )
         })
         .collect();
@@ -102,21 +135,37 @@ fn render(
                 bias: Default::default(),
             }),
             primitive: Default::default(),
-            multisample: Default::default(),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
             multiview_mask: mask,
             cache: None,
         })
     };
-    let compare = if reverse { wgpu::CompareFunction::Greater } else { wgpu::CompareFunction::Less };
+    let compare = if reverse {
+        wgpu::CompareFunction::Greater
+    } else {
+        wgpu::CompareFunction::Less
+    };
     let pipeline = make_pipeline(&module, compare, wgpu::ColorWrites::ALL);
     // A farther, green triangle drawn last must be rejected. This would fail if the
     // workaround simply disabled depth or if per-eye depth writes were not preserved.
     let occluded = depth_format.map(|_| {
-        let shader = SHADER.replace("EYE", vertex_eye)
-            .replace("0.),0.5,1.)", if reverse { "0.),0.2,1.)" } else { "0.),0.8,1.)" })
+        let shader = SHADER
+            .replace("EYE", vertex_eye)
+            .replace(
+                "0.),0.5,1.)",
+                if reverse {
+                    "0.),0.2,1.)"
+                } else {
+                    "0.),0.8,1.)"
+                },
+            )
             .replace("1.,0.5,0.,1.", "0.,1.,0.,1.");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("occluded geometry"), source: wgpu::ShaderSource::Wgsl(shader.into()),
+            label: Some("occluded geometry"),
+            source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         make_pipeline(&module, compare, wgpu::ColorWrites::ALL)
     });
@@ -128,7 +177,7 @@ fn render(
     });
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: u64::from(W * H * 8),
+        size: u64::from(W * H * 8 + 4),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -146,12 +195,15 @@ fn render(
         };
         let slot = if independent { eye as usize } else { 0 };
         let color_view = color[slot].create_view(&desc);
+        let msaa_view = multisampled_color
+            .get(slot)
+            .map(|texture| texture.create_view(&desc));
         let depth_view = depth[slot].create_view(&desc);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &color_view,
+                view: msaa_view.as_ref().unwrap_or(&color_view),
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: msaa_view.as_ref().map(|_| &color_view),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
@@ -176,6 +228,14 @@ fn render(
         }
         pass.set_pipeline(&pipeline);
         pass.draw(0..3, eye..eye + 1);
+        if let Some(uploaded) = &uploaded {
+            queue.write_texture(
+                uploaded.as_image_copy(),
+                &[17, 29, 41, 255],
+                Default::default(),
+                wgpu::Extent3d::default(),
+            );
+        }
         if let Some(occluded) = &occluded {
             pass.set_pipeline(occluded);
             pass.draw(0..3, eye..eye + 1);
@@ -201,14 +261,31 @@ fn render(
             },
         );
     }
+    if let Some(uploaded) = &uploaded {
+        enc.copy_texture_to_buffer(
+            uploaded.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: u64::from(W * H * 8),
+                    ..Default::default()
+                },
+            },
+            wgpu::Extent3d::default(),
+        );
+    }
     queue.submit([enc.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     read.slice(..)
         .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
-    let bytes = read.slice(..).get_mapped_range().unwrap().to_vec();
+    let mut bytes = read.slice(..).get_mapped_range().unwrap().to_vec();
     read.unmap();
+    if uploaded.is_some() {
+        assert_eq!(&bytes[(W * H * 8) as usize..], &[17, 29, 41, 255]);
+    }
+    bytes.truncate((W * H * 8) as usize);
     for (eye, pixels) in bytes.chunks_exact((W * H * 4) as usize).enumerate() {
         let xs: Vec<_> = pixels
             .chunks_exact(4)
@@ -237,11 +314,22 @@ fn main() {
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-    let features = adapter.features() & wgpu::Features::MULTIVIEW;
+    let msaa = std::env::args().any(|arg| arg == "--msaa4");
+    let required = wgpu::Features::MULTIVIEW
+        | if msaa {
+            wgpu::Features::MULTISAMPLE_ARRAY
+        } else {
+            wgpu::Features::empty()
+        };
+    let features = adapter.features() & required;
     println!(
         "adapter={:?} features={features:?} maxViews={}",
         adapter.get_info(),
         adapter.limits().max_multiview_view_count
+    );
+    assert_eq!(
+        features, required,
+        "adapter cannot run the requested multiview texture configuration"
     );
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: features,
