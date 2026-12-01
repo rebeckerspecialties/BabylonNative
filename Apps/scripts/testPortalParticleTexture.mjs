@@ -3,11 +3,50 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
+import vm from "node:vm";
 
 const require = createRequire(new URL("../package.json", import.meta.url));
 const BABYLON = require("babylonjs");
 const assets = new URL("../Playground/Scripts/native_xr_portal_assets/", import.meta.url);
 const emitters = [488, 489].map(id => JSON.parse(readFileSync(new URL(`native_xr_portal_particle_${id}.json`, assets))));
+const ctx = vm.createContext({ __nativePlaygroundRequiredFeatures: ["timestamp-query", "texture-compression-astc"] });
+vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_babylon_portal_demo.js", import.meta.url), "utf8"), ctx);
+test("portal startup requests compression without duplicating or losing an existing feature", () => {
+    assert.deepEqual(Array.from(ctx.__nativePlaygroundRequiredFeatures), ["timestamp-query", "texture-compression-astc"]);
+    const fresh = vm.createContext({});
+    vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_babylon_portal_demo.js", import.meta.url), "utf8"), fresh);
+    assert.deepEqual(Array.from(fresh.__nativePlaygroundRequiredFeatures), ["texture-compression-astc"]);
+});
+
+test("only the authored WebGPU flare selects ASTC, leaving CPU fallback and sampler settings intact", () => {
+    const spec = emitters[0];
+    for (const [webgpu, astc] of [[false, false], [false, true], [true, false], [true, true]]) {
+        const engine = { isWebGPU: webgpu, getCaps: () => ({ astc }) };
+        const chosen = ctx.portalGpuParticleDefinition(spec, engine);
+        if (webgpu && astc) {
+            assert.equal(chosen.texture.name, "native_xr_portal_particle_flare.ktx");
+            assert.deepEqual({ ...chosen.texture, name: spec.texture.name }, spec.texture);
+            assert.equal(spec.texture.name, "native_xr_portal_particle_flare.png");
+            const other = { texture: { name: "another.png" } };
+            assert.equal(ctx.portalGpuParticleDefinition(other, engine), other);
+        } else {
+            assert.equal(chosen, spec);
+        }
+    }
+});
+
+test("the linear ASTC flare has every mip through 1x1 with no trailing or missing blocks", () => {
+    const bytes = readFileSync(new URL("native_xr_portal_particle_flare.ktx", assets));
+    assert.equal(bytes.readUInt32LE(28), 0x93b0);
+    assert.deepEqual([36, 40, 52, 56].map(i => bytes.readUInt32LE(i)), [512, 492, 1, 10]);
+    let offset = 64 + bytes.readUInt32LE(60);
+    for (let mip = 0; mip < 10; ++mip) {
+        const n = Math.ceil(Math.max(1, 512 >> mip) / 4) * Math.ceil(Math.max(1, 492 >> mip) / 4) * 16;
+        assert.equal(bytes.readUInt32LE(offset), n);
+        offset += 4 + n;
+    }
+    assert.equal(offset, bytes.length);
+});
 
 test("portal particle pools cover the full authored emission envelope", () => {
     for (const spec of emitters) {

@@ -352,6 +352,19 @@ were 75.3/67.2/70.3 ms; all three intervals had median 8 fps. Even disabling
 particle simulation and drawing entirely took 60.3 ms, above the 27.8 ms budget.
 Keep both particles and glow.
 
+The three doorway emitters share a 512x491 grayscale flare. WebGPU requests ASTC
+and selects the linear 4x4 KTX only if granted; the CPU path and unsupported
+adapters keep the PNG. Regenerate with `node Apps/scripts/encodePortalParticleFlare.mjs`
+(ImageMagick 7 and basisu 2.50). Each preflipped mip matches GPU linear blits
+from the original odd-sized image; ordinary offline box filtering made the last
+mip 41/255 too dark. On Quest, insert `Apps/scripts/diagnostics/portalParticleFlarePixels.js`
+before the scene script: require `portal-flare-pixels:{"pass":true` for the
+texture actually bound by all three emitters. Keep this readback out of timing.
+With the ASTC feature granted, medians for stereo scene color were 19.32/21.61/
+21.23/19.10 ms (KTX/PNG/PNG/KTX, 12 samples and 14,400 drawn particles per
+condition, same 4x sampler). With 173 meshes and 143 materials in both runs,
+tracked GPU allocation fell from 176.49 to 175.54 MiB.
+
 Release `ef57e2f8516a` includes Babylon.js #19277's compressed mip queue writes.
 Across two control/write pairs on Quest, the gap between the previous render
 ending and the first town render beginning fell from 872/868 ms to 588/597 ms:

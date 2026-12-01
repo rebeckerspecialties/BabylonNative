@@ -1,9 +1,18 @@
 globalThis.__babylonUseWebGPU = true;
+// WebGPUEngine filters its requested features against the selected adapter before requesting the device.
+globalThis.__nativePlaygroundRequiredFeatures = Array.from(new Set([...(globalThis.__nativePlaygroundRequiredFeatures || []), "texture-compression-astc"]));
 
 function setNativeArPortalDefault(name, value) {
     if (typeof globalThis[name] === "undefined") {
         globalThis[name] = value;
     }
+}
+
+function portalGpuParticleDefinition(definition, engine) {
+    if (!engine.isWebGPU || !engine.getCaps().astc || definition.texture?.name !== "native_xr_portal_particle_flare.png") {
+        return definition;
+    }
+    return { ...definition, texture: { ...definition.texture, name: "native_xr_portal_particle_flare.ktx" } };
 }
 
 setNativeArPortalDefault("__nativeArPortalDebugDisableOccluders", false);
@@ -469,7 +478,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         if (globalThis.__nativeArPortalUseGpuParticles !== false && BABYLON.GPUParticleSystem && BABYLON.GPUParticleSystem.IsSupported) {
             try {
                 serializationObject.emitRateControl = true;
-                system = BABYLON.GPUParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
+                system = BABYLON.GPUParticleSystem.Parse(portalGpuParticleDefinition(serializationObject, scene.getEngine()), scene, rootUrl, true, capacity);
                 // Dispatch compute before drawing so particle updates do not split the eye color pass.
                 system.updateInAnimate = true;
                 reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + String(capacity));
