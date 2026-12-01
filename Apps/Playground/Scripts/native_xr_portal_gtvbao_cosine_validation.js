@@ -644,7 +644,12 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             // Leave filtering alone when another pass consumes the combine output.
             var chain = camera._postProcesses.filter(Boolean);
             if (chain[chain.length - 1] === combinePass && !original.adaptScaleToCurrentViewport) {
-                original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
+                if (globalThis.__nativeArPortalSupersampleTownColor === true) {
+                    original._options = 1.25;
+                    original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_BILINEAR_SAMPLINGMODE;
+                } else {
+                    original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
+                }
             }
             // This pass already owns the current eye's scene color. Reduce its separate
             // G-buffer directly into the AO input instead of copying color first.

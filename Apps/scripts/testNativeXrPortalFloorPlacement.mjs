@@ -10,6 +10,19 @@ const source = readFileSync(new URL("../Playground/Scripts/native_xr_babylon_por
 const context = vm.createContext({ BABYLON });
 vm.runInContext(source, context);
 const findFloor = context.findNativeArPortalFloorForPosition;
+test("AR prefers an advertised 60 Hz without requiring rate selection for placement", async () => {
+    const requests = [], errors = [];
+    const update = rate => { requests.push(rate); };
+    for (const rates of [null, new Float32Array(), new Float32Array([72]), new Float32Array([60, 72])]) {
+        await context.preferPortalArFrameRate({ frameRate: 72, supportedFrameRates: rates, updateTargetFrameRate: update }, e => errors.push(e));
+    }
+    await context.preferPortalArFrameRate({ frameRate: 60, supportedFrameRates: [60], updateTargetFrameRate: update }, e => errors.push(e));
+    await context.preferPortalArFrameRate({ frameRate: 72, supportedFrameRates: [60] }, e => errors.push(e));
+    assert.deepEqual(requests, [60]);
+    assert.deepEqual(errors, []);
+    await context.preferPortalArFrameRate({ supportedFrameRates: [60], async updateTargetFrameRate() { throw Error("session ended"); } }, e => errors.push(e));
+    assert.match(errors[0], /session ended/);
+});
 const point = (x, y, z) => new BABYLON.Vector3(x, y, z);
 const pose = (matrix) => ({ transform: { matrix: matrix.asArray() } });
 const downwardAim = pose(BABYLON.Matrix.RotationX(-Math.PI / 4).multiply(BABYLON.Matrix.Translation(0, 1, 0)));

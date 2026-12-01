@@ -638,6 +638,28 @@ after the same prelude. The Quest produced 1,962 normalized sines above one in
 The host arithmetic regression did yield NaN before clamping. Keep the fix for
 portable WGSL; do not attribute the reported headset flashes to this probe.
 
+**December 1 Quest AR preset.** Request 60 Hz when the AR session advertises it;
+confirm the actual VrApi denominator (not just a resolved request). Passthrough
+is compositor-owned; this does not select the physical camera sensor rate.
+VR is unchanged. Only the Quest 1 separate-eye preset raises contact strength
+from 0.42 to 1.2 and filters 1520x1680 town color into each 1216x1344 eye.
+AO geometry, kernel, output size, authored meshes and particles are unchanged.
+Same-frame opaque road samples directly below the car darkened by 14/13% before
+and 41/36% after (left/right); the road control and sky did not darken.
+The fixed-pose curb crop had 33/35, 13/20, then 19/30 unstable pixels per
+frame (medians, native/supersampled/native). Hiding the parking paint did not
+eliminate the shimmer. Keep the paint. Full-layer supersampling cost 120 MiB
+and delivered 8 fps; halving particles plus discarding three unused depth
+attachments raised that control to 9. Color alone cost about 3.4 MiB.
+Use `Apps/scripts/diagnostics/portalProjectionPixels.js` after the preset:
+the filtered reference is an independent pure-color raster, not a nearest
+sample or a tolerance. All 1,634,304 pixels per eye, 12 poses each, matched
+in alpha with no unexpected black/white output. Forcing nearest failed.
+Ordinary Release: first stereo 2.72 s, tracked-floor placement 4.04 s,
+world attachment 5.39 s, 11.77 fps (minimum 7), 1581 stale/30 reports at
+60 Hz. Both jambs in 200/200 fixed-pose display frames. This still needs
+moving-head inspection and a faster first town frame.
+
 **Two-pass stereo AO:** the previous geometry-buffer baseline rendered 28
 passes/frame but sampled left-eye geometry for right-eye AO. The geometry
 component from Babylon.js #19262 restores the missing pass (29 passes).

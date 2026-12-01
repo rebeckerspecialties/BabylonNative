@@ -98,6 +98,16 @@ function updatePortalFloorAim(state, source, point, now) {
     return now - state.since >= 350;
 }
 
+async function preferPortalArFrameRate(session, reportStatus) {
+    if (session.frameRate === 60 || !session.supportedFrameRates || !session.supportedFrameRates.includes(60) ||
+        typeof session.updateTargetFrameRate !== "function") return;
+    try {
+        await session.updateTargetFrameRate(60);
+    } catch (error) {
+        reportStatus("native-xr-portal:frame-rate-request-failed:" + error);
+    }
+}
+
 function portalUsesReferenceFloor(features) {
     return !!features && features.includes("local-floor") &&
         !(features.includes("plane-detection") && features.includes("hit-test"));
@@ -2405,6 +2415,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             rectangle.isVisible = false;
             requestNativePlaneDetection("session-init");
             var session = sessionManager.session;
+            preferPortalArFrameRate(session, reportStatus);
             var features = session.enabledFeatures;
             if (portalUsesReferenceFloor(features)) {
                 session.requestReferenceSpace("local-floor").then(function (floor) {

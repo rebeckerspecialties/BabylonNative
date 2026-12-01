@@ -7,17 +7,19 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
 fi
 device=$1
 mode=${2:-}
+quest1=false
+case $device in
+    print:quest1) quest1=true ;;
+    adb:*)
+        model=$(adb -s "${device#adb:}" shell getprop ro.product.device)
+        if [ "$(printf '%s' "$model" | tr -d '\r')" = monterey ]; then quest1=true; fi ;;
+esac
 if [ -z "$mode" ]; then
     mode=gt-vbao
-    case $device in
-        print:quest1) mode=gt-vbao-geometry ;;
-        adb:*)
-            model=$(adb -s "${device#adb:}" shell getprop ro.product.device)
-            if [ "$(printf '%s' "$model" | tr -d '\r')" = monterey ]; then
-                mode=gt-vbao-geometry
-                echo "Quest 1: using gt-vbao-geometry to preserve stereo scene color." >&2
-            fi ;;
-    esac
+    if [ "$quest1" = true ]; then
+        mode=gt-vbao-geometry
+        case $device in adb:*) echo "Quest 1: using gt-vbao-geometry to preserve stereo scene color." >&2 ;; esac
+    fi
 fi
 base=app:///Scripts
 set -- "$base/native_xr_portal_manual_validation.js"
@@ -29,6 +31,9 @@ case $mode in
     ssao2-geometry) ;;
     *) echo "unknown AO mode: $mode" >&2; exit 2 ;;
 esac
+if [ "$quest1:$mode" = true:gt-vbao-geometry ]; then
+    set -- "$@" "$base/native_xr_portal_contact_strength.js"
+fi
 set -- "$@" "$base/native_xr_babylon_portal_demo.js"
 case $device in print:quest1|adb:*) set -- --xr-only "$@" ;; esac
 case $device in

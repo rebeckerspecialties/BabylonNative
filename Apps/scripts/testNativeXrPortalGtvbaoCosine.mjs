@@ -421,9 +421,10 @@ for (const retainColorCopy of [true, false]) {
     });
 }
 
-for (const mode of ["stereo", "downstream-pass", "scaled-viewport", "mono", "multisample", "half-float", "shared-mrt", "other-first-pass"]) {
+for (const mode of ["stereo", "supersampled", "downstream-pass", "scaled-viewport", "mono", "multisample", "half-float", "shared-mrt", "other-first-pass"]) {
     test("retain only the matching separate stereo eye color: " + mode, () => {
         const c = install();
+        c.__nativeArPortalSupersampleTownColor = mode !== "stereo";
         c.BABYLON.Matrix = B.Matrix;
         c.BABYLON.PostProcess = class {};
         const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
@@ -450,7 +451,9 @@ for (const mode of ["stereo", "downstream-pass", "scaled-viewport", "mono", "mul
             onBeforeRenderObservable: { addOnce: cb => cb() }, onDisposeObservable: new B.Observable() };
         c.__nativeArPortalStartProfile(scene, () => {});
         assert.equal(color.renderTargetSamplingMode, mode === "stereo" ? B.Constants.TEXTURE_NEAREST_SAMPLINGMODE : B.Constants.TEXTURE_BILINEAR_SAMPLINGMODE);
-        if (!["stereo", "downstream-pass", "scaled-viewport"].includes(mode)) {
+        assert.equal(color._options, mode === "supersampled" ? 1.25 : 1);
+        assert.equal(ao._options, 0.5);
+        if (!["stereo", "supersampled", "downstream-pass", "scaled-viewport"].includes(mode)) {
             assert.equal(fragment, undefined);
             assert.equal(combine.onApply, undefined);
             assert.equal(chain.indexOf(ao), chain.indexOf(color) + 2);

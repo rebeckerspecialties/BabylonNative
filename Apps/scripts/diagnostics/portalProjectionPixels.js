@@ -7,18 +7,21 @@
 @group(0) @binding(1) var projection: texture_2d<f32>;
 struct Counts { coverage: vec4u, color: vec4u, source: vec4u }
 @group(0) @binding(2) var<storage,read_write> tiles: array<Counts>;
+const rasterReference = ${globalThis.__nativeArPortalSupersampleTownColor === true};
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3u) {
-    let size = vec2i(textureDimensions(sceneColor));
+    let size = vec2i(textureDimensions(projection));
     let start = vec2i(id.xy) * ${tile};
     if (any(start >= size)) { return; }
     let end = min(size, start + ${tile});
     var c: Counts;
     for (var y = start.y; y < end.y; y++) {
         for (var x = start.x; x < end.x; x++) {
-            let s = vec4i(round(clamp(textureLoad(sceneColor, vec2i(x, y), 0), vec4f(0), vec4f(1)) * 255.0));
+            let reference = textureLoad(sceneColor, vec2i(x, select(y, size.y - 1 - y, rasterReference)), 0);
+            let s = vec4i(round(clamp(reference, vec4f(0), vec4f(1)) * 255.0));
             let d = vec4i(round(clamp(textureLoad(projection, vec2i(x, size.y - 1 - y), 0), vec4f(0), vec4f(1)) * 255.0));
             c.source.w++;
             c.color.w += u32(d.a != s.a);
+            c.source.z = max(c.source.z, u32(abs(d.a - s.a)));
             if (s.a == 0) {
                 c.coverage.y++;
                 c.coverage.w += u32(d.a > 8);
@@ -39,10 +42,13 @@ struct Counts { coverage: vec4u, color: vec4u, source: vec4u }
     function classify(counts) {
         const totals = new Array(words).fill(0);
         for (let i = 0; i < counts.length; i += words) {
-            for (let j = 0; j < words; j++) totals[j] += counts[i + j];
+            for (let j = 0; j < words; j++) {
+                if (j === 10) totals[j] = Math.max(totals[j], counts[i + j]);
+                else totals[j] += counts[i + j];
+            }
         }
-        const [opaque, empty, holes, filled, shaded, white, black, alphaChanged, sourceWhite, sourceBlack,, pixels] = totals;
-        return { pixels, opaque, empty, shaded, holes, filled, white, black, alphaChanged, sourceWhite, sourceBlack };
+        const [opaque, empty, holes, filled, shaded, white, black, alphaChanged, sourceWhite, sourceBlack, maxAlphaDelta, pixels] = totals;
+        return { pixels, opaque, empty, shaded, holes, filled, white, black, alphaChanged, maxAlphaDelta, sourceWhite, sourceBlack };
     }
 
     const start = globalThis.__nativeArPortalStartProfile;
@@ -52,14 +58,15 @@ struct Counts { coverage: vec4u, color: vec4u, source: vec4u }
         const portal = scene.getTransformNodeByName("rootPortal"), eyes = scene.activeCamera.rigCameras;
         const ao = scene.postProcessRenderPipelineManager.supportedPipelines.find(p => p.name === "native-xr-portal-ssao2");
         const slots = [], hooks = [], timers = [];
-        let origin, pipeline, frame = 0, finished = false;
+        const filtered = globalThis.__nativeArPortalSupersampleTownColor === true;
+        let origin, pipeline, sampler, downsample, frame = 0, finished = false;
         function finish(error) {
             if (finished) return;
             finished = true;
             for (const timer of timers) clearTimeout(timer);
             for (const [observable, observer] of hooks) observable.remove(observer);
             if (origin) portal.position.copyFrom(origin);
-            for (const slot of slots) { slot.gpu?.destroy(); slot.read?.destroy(); }
+            for (const slot of slots) { slot.gpu?.destroy(); slot.read?.destroy(); slot.reference?.destroy(); }
             status("portal-projection-pixels:" + JSON.stringify({ pass: !error, error: error && String(error), samples: slots.map(s => s.count) }));
         }
         function sample(camera) {
@@ -70,20 +77,33 @@ struct Counts { coverage: vec4u, color: vec4u, source: vec4u }
                 slot.pending = true;
                 const src = ao._originalColorPostProcess.inputTexture.texture._hardwareTexture.underlyingResource;
                 const dst = camera.outputRenderTarget.getInternalTexture()._hardwareTexture.underlyingResource;
-                if (src.width !== dst.width || src.height !== dst.height || dst.depthOrArrayLayers !== 2 ||
-                    !(dst.usage & GPUTextureUsage.TEXTURE_BINDING)) throw Error("Expected equal-size scene color and sampleable stereo projection");
-                const width = Math.ceil(src.width / tile), height = Math.ceil(src.height / tile);
+                const scale = filtered ? 1.25 : 1;
+                if (src.width !== Math.floor(dst.width * scale) || src.height !== Math.floor(dst.height * scale) || dst.depthOrArrayLayers !== 2 ||
+                    !(dst.usage & GPUTextureUsage.TEXTURE_BINDING)) throw Error("Unexpected scene color size or non-sampleable stereo projection");
+                const width = Math.ceil(dst.width / tile), height = Math.ceil(dst.height / tile);
                 const bytes = width * height * words * 4;
                 slot.gpu ??= device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
                 slot.read ??= device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
                 if (slot.read.size !== bytes) throw Error("Projection resized during comparison");
+                engine._endCurrentRenderPass();
+                const encoder = engine._renderEncoder;
+                if (filtered) {
+                    slot.reference ??= device.createTexture({ size: [dst.width, dst.height], format: "rgba8unorm",
+                        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+                    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: slot.reference.createView(), loadOp: "clear",
+                        clearValue: [0, 0, 0, 0], storeOp: "store" }] });
+                    pass.setPipeline(downsample);
+                    pass.setBindGroup(0, device.createBindGroup({ layout: downsample.getBindGroupLayout(0), entries: [
+                        {binding: 0, resource: src.createView()}, {binding: 1, resource: sampler}
+                    ] }));
+                    pass.draw(6); pass.end();
+                }
                 const bindings = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
-                    { binding: 0, resource: src.createView() },
+                    { binding: 0, resource: (slot.reference ?? src).createView() },
                     { binding: 1, resource: dst.createView({ dimension: "2d", baseArrayLayer: eye, arrayLayerCount: 1 }) },
                     { binding: 2, resource: { buffer: slot.gpu } }
                 ] });
-                engine._endCurrentRenderPass();
-                const encoder = engine._renderEncoder, pass = encoder.beginComputePass();
+                const pass = encoder.beginComputePass();
                 pass.setPipeline(pipeline); pass.setBindGroup(0, bindings);
                 pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8)); pass.end();
                 encoder.copyBufferToBuffer(slot.gpu, 0, slot.read, 0, bytes);
@@ -98,7 +118,7 @@ struct Counts { coverage: vec4u, color: vec4u, source: vec4u }
                         const result = classify(new Uint32Array(slot.read.getMappedRange()));
                         slot.read.unmap(); slot.pending = false;
                         status("projection-eye:" + JSON.stringify({ eye, frame: captured, ...result }));
-                        if (result.pixels !== src.width * src.height || result.opaque < 250 || result.empty < 250 || !result.shaded || result.holes || result.filled ||
+                        if (result.pixels !== dst.width * dst.height || result.opaque < 250 || result.empty < 250 || !result.shaded || result.holes || result.filled ||
                             result.white || result.black || result.alphaChanged) slot.failed = true;
                         slot.count++;
                         if (slots.every(s => s.count === 12)) {
@@ -114,6 +134,22 @@ struct Counts { coverage: vec4u, color: vec4u, source: vec4u }
             try {
                 if (eyes.length !== 2 || !portal || !ao) throw Error("Expected a placed two-eye GT-VBAO portal");
                 pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main" } });
+                if (filtered) {
+                    // Pure color, no AO, using the same two triangles as PostProcessManager.
+                    // Raster interpolation and UNORM conversion belong in the reference too.
+                    const module = device.createShaderModule({ code: `
+struct Vertex { @builtin(position) p: vec4f, @location(0) uv: vec2f }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Vertex {
+    let vertices = array<vec2f,6>(vec2f(1,1),vec2f(-1,1),vec2f(-1,-1),vec2f(1,1),vec2f(-1,-1),vec2f(1,-1));
+    let p = vertices[i]; return Vertex(vec4f(p,0,1), p*0.5+0.5);
+}
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var linearClamp: sampler;
+@fragment fn fs(v: Vertex) -> @location(0) vec4f { return textureSample(source, linearClamp, v.uv); }` });
+                    downsample = await device.createRenderPipelineAsync({ layout: "auto", vertex: { module, entryPoint: "vs" },
+                        fragment: { module, entryPoint: "fs", targets: [{format: "rgba8unorm"}] } });
+                    sampler = device.createSampler({ minFilter: "linear", magFilter: "linear" });
+                }
                 if (finished) return;
                 for (const _ of eyes) slots.push({ pending: false, count: 0 });
                 origin = portal.position.clone();
