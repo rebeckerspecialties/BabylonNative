@@ -2,6 +2,8 @@
 //! With `--msaa4 --upload-between-draws`, verify that a queue write to an
 //! unrelated texture during pass encoding preserves near/far occlusion.
 //! Queue writes execute before the command buffer, not between its GPU draws.
+//! Add `--split-at-upload` to submit the near draw first and resume the eye
+//! with explicit color/depth loads after the transfer.
 use std::num::NonZeroU32;
 
 const W: u32 = 64;
@@ -29,8 +31,9 @@ fn render(
     } else {
         1
     };
+    let split = !independent && std::env::args().any(|arg| arg == "--split-at-upload");
     let upload_between_draws =
-        !independent && std::env::args().any(|arg| arg == "--upload-between-draws");
+        split || (!independent && std::env::args().any(|arg| arg == "--upload-between-draws"));
     let size = wgpu::Extent3d {
         width: W,
         height: H,
@@ -199,46 +202,68 @@ fn render(
             .get(slot)
             .map(|texture| texture.create_view(&desc));
         let depth_view = depth[slot].create_view(&desc);
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: msaa_view.as_ref().unwrap_or(&color_view),
-                depth_slice: None,
-                resolve_target: msaa_view.as_ref().map(|_| &color_view),
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: depth_format.map(|_| {
-                wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_value),
+        for segment in 0..=u32::from(split) {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: msaa_view.as_ref().unwrap_or(&color_view),
+                    depth_slice: None,
+                    resolve_target: msaa_view.as_ref().map(|_| &color_view),
+                    ops: wgpu::Operations {
+                        load: if segment == 0 {
+                            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
+                    },
+                })],
+                depth_stencil_attachment: depth_format.map(|_| {
+                    wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: if segment == 0 {
+                                wgpu::LoadOp::Clear(clear_value)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }
+                }),
+                multiview_mask: mask,
+                ..Default::default()
+            });
+            let upload = || {
+                if let Some(texture) = &uploaded {
+                    queue.write_texture(
+                        texture.as_image_copy(),
+                        &[17, 29, 41, 255],
+                        Default::default(),
+                        wgpu::Extent3d::default(),
+                    );
                 }
-            }),
-            multiview_mask: mask,
-            ..Default::default()
-        });
-        if let Some(clear) = &clear_pipeline {
-            pass.set_pipeline(clear);
-            pass.draw(0..3, 0..1);
-        }
-        pass.set_pipeline(&pipeline);
-        pass.draw(0..3, eye..eye + 1);
-        if let Some(uploaded) = &uploaded {
-            queue.write_texture(
-                uploaded.as_image_copy(),
-                &[17, 29, 41, 255],
-                Default::default(),
-                wgpu::Extent3d::default(),
-            );
-        }
-        if let Some(occluded) = &occluded {
-            pass.set_pipeline(occluded);
-            pass.draw(0..3, eye..eye + 1);
+            };
+            if segment == 0 {
+                if let Some(clear) = &clear_pipeline {
+                    pass.set_pipeline(clear);
+                    pass.draw(0..3, 0..1);
+                }
+                pass.set_pipeline(&pipeline);
+                pass.draw(0..3, eye..eye + 1);
+                if split {
+                    drop(pass);
+                    queue.submit([enc.finish()]);
+                    upload();
+                    enc = device.create_command_encoder(&Default::default());
+                    continue;
+                }
+                upload();
+            }
+            if let Some(occluded) = &occluded {
+                pass.set_pipeline(occluded);
+                pass.draw(0..3, eye..eye + 1);
+            }
         }
     }
     for eye in 0..2 {

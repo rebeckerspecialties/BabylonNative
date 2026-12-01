@@ -660,6 +660,24 @@ world attachment 5.39 s, 11.77 fps (minimum 7), 1581 stale/30 reports at
 60 Hz. Both jambs in 200/200 fixed-pose display frames. This still needs
 moving-head inspection and a faster first town frame.
 
+A second cold start reached stereo in 2.81 s and again delivered 11.77 fps
+(minimum 7, 1588 stale/30 reports). At the fixed pose, alternating
+store/discard/discard/store for 80 timestamped frames (skip eight warmup)
+gave 26.86 vs 25.06 ms median summed GPU time across the stereo geometry,
+glow and original scene-color passes. First-to-last GPU span was 48.43 vs
+47.22 ms. Only discard depth/stencil if the *next consumer* does not need
+it; these pass names are diagnostic controls, not a production lifetime
+policy. Aperture culling on the half-particle/discard stack removed 34 of
+386 draws per stereo frame but stayed near 12 fps at this pose. Requalify
+with both eyes moving before enabling that cull.
+
+On Quest Vulkan, run `xr_multiview_pixels --msaa4 --split-at-upload` with
+and without `--reverse-depth`.
+It submits the near draw, uploads an unrelated texture, then loads the
+attachments in a new pass for the far draw. Check the upload and both eye
+images against independent passes; run the queued, unsplit upload control
+as well. This tests Vulkan, not the WebGL OCULUS_multiview extension.
+
 **Two-pass stereo AO:** the previous geometry-buffer baseline rendered 28
 passes/frame but sampled left-eye geometry for right-eye AO. The geometry
 component from Babylon.js #19262 restores the missing pass (29 passes).
