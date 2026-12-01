@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { compactPortalVertices } from "./compactPortalVertices.js";
+import { interleavePortalVertices } from "./interleavePortalVertices.js";
 
 const stream = (data, width = 1) => ({ data, width });
 
@@ -35,6 +36,19 @@ test("rejects invalid layouts and indices", () => {
     for (const i of [-1, 1, 0.5]) assert.throws(() => compactPortalVertices([row], [i]), /outside/);
 });
 
+test("interleaving preserves raw words, subarray offsets, and optional attributes", () => {
+    const uv = new Float32Array([10, -0, 1, 2, -0]).subarray(1);
+    const pos = Int16Array.of(1, 2, 3, 0, 4, 5, 6, 0);
+    const layout = interleavePortalVertices([stream(pos, 4), stream(uv, 2)], 2);
+    assert.deepEqual(layout.offsets, [0, 8]);
+    assert.equal(layout.stride, 16);
+    assert.equal(layout.data.readUInt32LE(8), 0x80000000);
+    assert.equal(layout.data.readInt16LE(16), 4);
+    assert.equal(layout.data.readUInt32LE(28), 0x80000000);
+    assert.equal(interleavePortalVertices([stream(pos, 4)], 2).stride, 8);
+    assert.throws(() => interleavePortalVertices([stream(uv)], 1), /stream/);
+});
+
 test("packaged Hill Valley retains every expanded triangle corner from the original GLB", () => {
     const glb = readFileSync(new URL("../Playground/Scripts/native_xr_portal_assets/native_xr_portal_hillvalley.astc.glb", import.meta.url));
     const length = glb.readUInt32LE(12);
@@ -55,18 +69,19 @@ test("packaged Hill Valley retains every expanded triangle corner from the origi
             const index = scene.accessors[primitive.indices];
             assert.ok([5123, 5125].includes(index.componentType));
             const indices = bytes(index);
+            assert.equal(new Set(Object.values(primitive.attributes).map(id => scene.accessors[id].bufferView)).size, 1);
             const width = index.componentType === 5123 ? 2 : 4;
             corners += index.count;
             for (const name of ["POSITION", "NORMAL", "TEXCOORD_0"]) {
                 const attr = scene.accessors[primitive.attributes[name]];
                 const src = bytes(attr);
                 const stride = scene.bufferViews[attr.bufferView].byteStride || 8;
-                assert.equal(stride, 8);
-                const expanded = Buffer.alloc(index.count * stride);
+                assert.equal(stride, 24);
+                const expanded = Buffer.alloc(index.count * 8);
                 for (let i = 0; i < index.count; ++i) {
                     const vertex = indices.readUIntLE(i * width, width);
                     assert.ok(vertex < attr.count);
-                    src.copy(expanded, i * stride, vertex * stride, (vertex + 1) * stride);
+                    src.copy(expanded, i * 8, vertex * stride, vertex * stride + 8);
                 }
                 hash.update(expanded);
             }

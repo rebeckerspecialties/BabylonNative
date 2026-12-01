@@ -225,12 +225,31 @@ Run `node Apps/scripts/checkQuestPortalComputeReuse.mjs launch.log receipt.json`
 on the ordinary desk launcher capture: before, 3,216 new groups in 268 settled
 frames; after, zero in 255 frames. This counter check is separate from cadence.
 
+Interleave the packed position, normal and UV into one 24-byte glTF vertex
+record. The original indexed-corner digest still passes. Matched local APKs
+differed only in the GLB: 477 to 249 buffer views, 1,228 to 1,000 observed
+buffer creations through startup, and 13,928 to 11,200 recorder words/frame
+at the same 346 draws. On Quest, interleaved/planar/interleaved median GPU
+times were 71.36/72.70/71.12 ms; corresponding callback-thread L1D miss rates
+were 3.78/3.85/3.81% (six-second thread-scoped PMU pairs). Steady cadence was
+about 8 fps in all three. The ordinary interleaved APK (`70079c9b11c9`)
+averaged 7.8 fps, 2160 stale/30 reports; both jambs persisted in 204 fixed-pose
+capture frames. No head-motion, iOS or shared-pin qualification follows from this.
+
 In a separate pass-isolation run, scissoring the four intermediate AO passes
 in both eyes to the center quarter changed median GPU time from 71.5 to
 57.2 ms (70.4 ms restored). This omits pixels and changes downstream work;
 it is diagnostic only. Keeping full raster coverage but discarding unused
 hardware depth after the original color and geometry passes measured 68.2 vs
 70.1 ms in one run. Verify depth consumers across views before adopting it.
+
+Fixed-pose stereo aperture control: rejecting disjoint blocks of 64 triangles
+outside both padded projections retained 353,622 of 1,069,884 source indices
+(70.7/63.6/70.2 ms full/filtered/restored). This control rewrote index buffers.
+Restricting only the start/count of existing draws for a conservative viewing
+cell retained 949,086 indices and saved less than 1 ms across two repetitions.
+Neither control ships. A partial Babylon submesh needs explicit bounds when
+it stops borrowing the bounds of its whole mesh.
 
 For a Quest APK, pass the full output of `sh Apps/scripts/runPortalAr.sh print:quest1`
 as the Gradle `playgroundDefaultArgs` property. Plain `assembleRelease` packages
