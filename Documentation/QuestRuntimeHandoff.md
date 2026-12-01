@@ -352,6 +352,21 @@ in 30 reports (minimum 1). Both jambs in 234/234 fixed-pose frames. Separate
 pixel run: identical mip texels before/after, 15583/15564 AO receivers,
 zero outside either strip. Recording did not test head motion.
 
+First-town V8 sample on that Release: arm the sampler before releasing the
+GLB request; do not use the delayed run for launch FPS. Of 6.01 s (excluding
+sampler startup), 1.65 s was in synchronous render pipeline creation, 0.19 s
+in stage compilation, 0.26 s integrating diffuse irradiance, 0.15 s in GC.
+Only one of 59 modules had identical WGSL and label (0.55 ms on the control).
+Target first-use pipeline work rather than a shader-source deduplication map.
+
+Do not bake the currently reported irradiance coefficients. On Quest and
+Chromium, converted WebGPU cube readback returned padded compressed blocks,
+not decoded texels ([Babylon.js #19278](https://github.com/BabylonJS/Babylon.js/issues/19278)).
+On Quest, hardware-sampling all six ASTC faces and passing them to the same
+integrator changed the red xx coefficient from 0.01574 to 0.25684. Diffuse
+lighting and specular texture sampling are separate; this does not identify
+the source of moving-view flashes.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
