@@ -302,7 +302,16 @@ per eye at 1x and zero at 4x. One 4x clip had a larger tracking shift and
 still had outliers. Separate stereo color-pass GPU medians, with two seconds
 excluded after each switch and no screen recording, were 17.10/28.48/17.24/
 30.29/19.11 ms. Keep 1x as the default: 4x color alone exceeded the 36 fps
-budget. Test physical head movement separately from this edge-aliasing control.
+budget. Hiding the five `vitre_trans_*`, `courthouse_vitre_*` and
+`memorial_vitre` meshes plus `Fils001` left the diagonal visible and 24/26
+fluctuating pixels (left/right median, 147 frames); restored: 23/19.
+Don't remove those assets. Physical-motion flashes remain a separate test.
+
+[Bounded Vulkan framebuffer reuse](https://github.com/rebeckerspecialties/wgpu/pull/16)
+reduced sampled driver create/destroy work, not frame time. On the same Quest
+desk pose, original/candidate/original gave 6.81/2.98/5.28% of process cycles
+in those two call chains (10-second simpleperf samples); separate unprofiled
+launches gave 11.73/11.70/11.57 fps. The shared runtime pin is unchanged.
 
 **GT-VBAO filter qualification.** With the Quest facing the doorway, load
 `Apps/scripts/diagnostics/portalAoBlurPixels.js` immediately before the scene,
