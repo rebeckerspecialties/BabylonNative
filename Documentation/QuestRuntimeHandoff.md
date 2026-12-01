@@ -272,6 +272,12 @@ the selected plane normal. Require all five pixel fixtures, including negative
 Z, majority and cutout controls. This isolates a shader bug; evaluating the
 reported moving-view flashes still requires the real scene.
 
+For grazing angles, run `Apps/scripts/diagnostics/webgpuPortalAoGrazingAngles.js`
+after the same prelude. The Quest produced 1,962 normalized sines above one in
+65,536 grazing inputs, but **zero nonfinite angles even before** the domain fix.
+The host arithmetic regression did yield NaN before clamping. Keep the fix for
+portable WGSL; do not attribute the reported headset flashes to this probe.
+
 **Two-pass stereo AO:** the previous geometry-buffer baseline rendered 28
 passes/frame but sampled left-eye geometry for right-eye AO. The geometry
 component from Babylon.js #19262 restores the missing pass (29 passes).

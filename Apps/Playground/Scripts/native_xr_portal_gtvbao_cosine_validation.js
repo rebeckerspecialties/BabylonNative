@@ -344,7 +344,8 @@ const PORTAL_SLICE_COUNT: u32 = ${sampleLayout.slices}u;
 const PORTAL_STEPS_PER_SIDE: u32 = ${sampleLayout.steps}u;
 ${reconstruction}
 fn portalAcos(x: f32) -> f32 {
-    let a = abs(x);
+    // Inverse-square-root normalization can overshoot a grazing endpoint by one ULP.
+    let a = min(abs(x), 1.0);
     let r = (1.5707963 - 0.156583 * a) * sqrt(1.0 - a);
     return select(3.14159265 - r, r, x >= 0.0);
 }

@@ -39,7 +39,7 @@ function install() {
 function sliceCdf(shader) {
     const body = (name) => functionBody(shader, name);
     const toJs = (text) => text.replace(/\blet\b/g, "const").replace(/(\d+\.\d+(?:e-?\d+)?)/g, "$1");
-    const helpers = "const abs = Math.abs, sqrt = Math.sqrt, max = Math.max; const inverseSqrt = (x) => 1 / Math.sqrt(x);" +
+    const helpers = "const abs = Math.abs, sqrt = Math.sqrt, min = Math.min, max = Math.max; const inverseSqrt = (x) => 1 / Math.sqrt(x);" +
         "const clamp = (x, a, b) => Math.min(Math.max(x, a), b); const select = (f, t, c) => (c ? t : f);" +
         "const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];";
     const acos = new Function("x", helpers + toJs(body("portalAcos")));
@@ -48,6 +48,17 @@ function sliceCdf(shader) {
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     return { acos, cdf: (delta, view, tangent, ...slice) => cdf(acos, dot(delta, view), dot(delta, tangent), ...slice) };
 }
+
+test("rounded grazing-angle sine stays at the hemisphere endpoint", () => {
+    const shader = install().BABYLON.ShaderStore.ShadersStoreWGSL.ssao2PixelShader;
+    const { acos } = sliceCdf(shader);
+    const f = Math.fround, tangent = 6893 / 65536, view = f(0.00002);
+    const sine = f(tangent * f(1 / Math.sqrt(f(f(tangent * tangent) + f(view * view)))));
+    assert.equal(sine, 1 + 2 ** -23);
+    assert.equal(acos(sine), acos(1));
+    assert.equal(acos(-sine), acos(-1));
+    assert.ok(acos(1 - 2 ** -24) > 0);
+});
 
 test("installs the geometry, AO, filter and upsample shaders together", () => {
     const c = install();
