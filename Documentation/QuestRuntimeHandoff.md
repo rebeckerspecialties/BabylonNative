@@ -221,6 +221,9 @@ bind groups instead of 12/frame, at unchanged 346 draws/frame and 129.93 MiB.
 The ordinary launcher averaged 7.63 fps over 30 VrApi reports at 72 Hz, with
 2160 stale. Both jambs persisted in both eyes across 208 captured fixed-pose
 frames. This does not qualify moving-view sharpness, flashes or interactive startup.
+Run `node Apps/scripts/checkQuestPortalComputeReuse.mjs launch.log receipt.json`
+on the ordinary desk launcher capture: before, 3,216 new groups in 268 settled
+frames; after, zero in 255 frames. This counter check is separate from cadence.
 
 In a separate pass-isolation run, scissoring the four intermediate AO passes
 in both eyes to the center quarter changed median GPU time from 71.5 to
