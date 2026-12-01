@@ -5,6 +5,20 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
 
 ## Known-good inputs
 
+- **Hill Valley ordering controls (Quest 1):** the built-in front-to-back comparator
+  saw one cached distance across all 59 left-eye and 63 right-eye opaque draws.
+  [Babylon.js #19291](https://github.com/BabylonJS/Babylon.js/pull/19291) fixes
+  explicit distance sorting; using real per-eye distances did not establish a GPU
+  advantage over the default material sort. Keep this separate from triangle order.
+  At the same desk pose, an offline meshoptimizer 0.25.0 reorder of 82 opaque
+  primitives preserved triangle winding, multiplicity, vertex attributes and all
+  blended index streams. The median GPU sum of both eyes' geometry and scene-color
+  passes was 25.11 / 24.04 / 23.77 / 24.55 ms (original / reordered / reordered /
+  original; 48 stereo frames each). App rates overlapped at 10.0-10.6 fps.
+  Verify the loaded Lampasolo index hash before timing (31-based unsigned rolling
+  hash: original 4028434253, reordered 2151461597). Keep the stock asset until
+  moving-eye images, including coplanar surfaces, have been compared.
+
 - **Native render bundles:** run `NativeWebGPUAsyncBridge.FinishedRenderBundleIsImmutableAndReusable`
   and `NativeWebGPUAsyncBridge.RenderBundlesValidateAttachmentLayout` before comparing performance.
   For Hill Valley, compare the actual per-eye depth/normal attachments with
