@@ -422,6 +422,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             try {
                 serializationObject.emitRateControl = true;
                 system = BABYLON.GPUParticleSystem.Parse(serializationObject, scene, "", true, capacity);
+                // Dispatch compute before drawing so particle updates do not split the eye color pass.
+                system.updateInAnimate = true;
                 reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + String(capacity));
             } catch (error) {
                 reportStatus("native-xr-portal:particle-gpu-fallback:" + String(error && error.message ? error.message : error));

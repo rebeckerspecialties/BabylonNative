@@ -192,17 +192,18 @@ and measure first stereo submission, `:placed:` and `:virtual-world:`
 separately. The floor-space halo replaces full-eye bloom only while the
 calibrated-floor reticle is visible: holding the marker at a fixed pose gave
 24-26 fps with bloom, then 64-72 fps with the halo restored. In the ordinary
-launcher retest: 2.54 s first stereo, 3.94 s calibrated-floor placement,
-5.78 s world attachment; 7.50 fps at 72 Hz across 30 reports, 2160 stale.
+launcher retest with animation-phase GPU particles: 2.56 s first stereo,
+3.98 s calibrated-floor placement, 5.82 s world attachment; 8.13 fps at
+72 Hz across 30 reports, 2160 stale (previously 7.50 fps, also 2160 stale).
 Fast held-marker cadence is not fast cold-start interactivity. The sub-five-
 second interactive and sustained >36 fps gates fail. The geometry-buffer
-path passed all 266 fixed-pose frames in this build, but moving-view flashes and sharpness
+path passed all 263 fixed-pose frames in this build, but moving-view flashes and sharpness
 remain unqualified. Do not promote the shared integration pin.
 
 Reusing the original per-eye color input for GT-VBAO removed two copies:
 38 to 36 passes/frame and 201.98 to 195.75 MiB tracked. Skipping the parent
 canvas clear and empty restore in projection-only mode removed another two
-passes (34 total). Babylon.js #19274 prevents loading hand assets when the
+passes (34 total before the particle change). Babylon.js #19274 prevents loading hand assets when the
 session did not grant hand-tracking (192.93 MiB tracked). None of these changes
 measurably improved steady cadence. The five-second
 capture showed the doorway against passthrough, not the loaded world. A
@@ -224,9 +225,12 @@ it detects missing or doubled jambs, not flickering materials.
 At full eye size (1216x1344) the separate geometry depth attachment only needs
 R16F on this device, saving 9.35 MiB over RGBA16F. For isolation, run
 the same placement with WebGPU timestamp queries, three emitters and GT-VBAO.
-In reference/particles-off/reference/glow-off/reference intervals the median
-GPU frame was 79/60/74/72/76 ms. Keep both effects in the visual baseline;
-even the particles-off control misses the 27.8 ms budget. A separate diagnostic
+The six particle compute dispatches interrupted eye color rendering. Setting
+`GPUParticleSystem.updateInAnimate` kept all six updates and both eye draws,
+but removed six render passes. Median GPU times for render/animate/render
+were 75.3/67.2/70.3 ms; all three intervals had median 8 fps. Even disabling
+particle simulation and drawing entirely took 60.3 ms, above the 27.8 ms budget.
+Keep both particles and glow. A separate diagnostic
 used queue writes for 280 aligned ASTC mip uploads (17,683,968 bytes), removing
 280 startup submissions without improving steady FPS. That upload experiment
 is not in the APK.
