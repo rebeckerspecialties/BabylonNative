@@ -59,7 +59,7 @@ test("installs the geometry, AO, filter and upsample shaders together", () => {
     // Sixteen ordered phases need a filter that weights every residue modulo four equally.
     assert.match(store.ssao2PixelShader, /for \(var i = -2; i <= 2; i\+\+\)/);
     assert.match(store.ssao2PixelShader, /select\(2\.0, 1\.0, abs\(i\) == 2\)/);
-    assert.match(store.ssaoCombinePixelShader, /var ssaoColor: vec4f = vec4f\(portalUpsampleAo\(uv\)\);/);
+    assert.match(store.ssaoCombinePixelShader, /textureSample\(originalColor,originalColorSampler,uv\);\s*var ssaoColor = vec4f\(1\.0\);[\s\S]*?if \(any\(sceneColor != vec4f\(0\.0\)\)\) \{\s*ssaoColor = vec4f\(portalUpsampleAo\(uv\)\);/);
     assert.match(store.ssaoCombinePixelShader, /return mix\(portalSurfaceAo\(uv\), 0\.8500, coverage\);/);
     // Texels whose depth belongs to a cutout neither receive nor occlude, and no filter or upsample tap reads them.
     assert.equal(store.ssao2PixelShader.match(/dot\((sampleGeometry|tapGeometry)\.xyz, \1\.xyz\) < 0\.5/g).length, 2);

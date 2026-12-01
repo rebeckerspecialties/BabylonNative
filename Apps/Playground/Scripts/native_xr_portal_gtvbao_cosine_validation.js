@@ -150,6 +150,10 @@ fn portalCutoutCoverage(uv: vec2f) -> f32 {
     // instead blends only the AO texels whose surface contains it. That costs
     // ten texture loads per screen pixel; "bilinear" keeps the published read.
     var surfaceAwareUpsample = globalThis.__nativeArPortalAoUpsample !== "bilinear";
+    var combineReads = new RegExp(aoRead.source + "\\s*(var sceneColor:\\s*vec4f\\s*=\\s*textureSample\\(originalColor,\\s*originalColorSampler,\\s*uv\\);)");
+    if (surfaceAwareUpsample && !combineReads.test(combine)) {
+        throw new Error("Portal AO requires adjacent AO and scene-color reads.");
+    }
     if (!surfaceAwareUpsample) {
         store.ssaoCombinePixelShader = combine.replace(fragmentEntry, cutoutTest + "@fragment")
             .replace(aoRead, "$&\nssaoColor = vec4f(mix(ssaoColor.r, " + cutoutLiteral + ", portalCutoutCoverage(uv)));");
@@ -201,7 +205,12 @@ fn portalUpsampleAo(uv: vec2f) -> f32 {
     if (coverage > 0.999) { return ${cutoutLiteral}; }
     return mix(portalSurfaceAo(uv), ${cutoutLiteral}, coverage);
 }
-@fragment`).replace(aoRead, "var ssaoColor: vec4f = vec4f(portalUpsampleAo(uv));");
+@fragment`).replace(combineReads, `$1
+var ssaoColor = vec4f(1.0);
+// Transparent pixels outside the portal remain zero for any finite AO factor.
+if (any(sceneColor != vec4f(0.0))) {
+    ssaoColor = vec4f(portalUpsampleAo(uv));
+}`);
 
     // One AO texel covers several pre-pass texels. Point sampling one of them
     // aliases fine detail into the AO grid, so each AO texel stores the surface
