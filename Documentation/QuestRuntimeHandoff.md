@@ -192,16 +192,19 @@ and measure first stereo submission, `:placed:` and `:virtual-world:`
 separately. The floor-space halo replaces full-eye bloom only while the
 calibrated-floor reticle is visible: holding the marker at a fixed pose gave
 24-26 fps with bloom, then 64-72 fps with the halo restored. In the ordinary
-launcher retest: 2.58 s first stereo, 4.57 s calibrated-floor placement,
-6.38 s world attachment; 7.53 fps at 72 Hz across 30 reports, 2160 stale.
+launcher retest: 2.68 s first stereo, 4.28 s calibrated-floor placement,
+6.10 s world attachment; 7.50 fps at 72 Hz across 30 reports, 2160 stale.
 Fast held-marker cadence is not fast cold-start interactivity. The sub-five-
 second interactive and sustained >36 fps gates fail. The geometry-buffer
-path passed all 159 fixed-pose frames in this build, but moving-view flashes and sharpness
+path passed all 250 fixed-pose frames in this build, but moving-view flashes and sharpness
 remain unqualified. Do not promote the shared integration pin.
 
 Reusing the original per-eye color input for GT-VBAO removed two copies:
-38 to 36 passes/frame and 201.98 to 195.75 MiB tracked, without a measured
-cadence gain. A diagnostic scissoring the graph to 24.8% of each eye gave
+38 to 36 passes/frame and 201.98 to 195.75 MiB tracked. Skipping the parent
+canvas clear and empty restore in projection-only mode removed another two
+passes (34 total); neither change measurably improved steady cadence. The five-second
+capture showed the doorway against passthrough, not the loaded world. A
+diagnostic scissoring the graph to 24.8% of each eye gave
 median GPU times of 77.8/48.8/75.6 ms (full/bounded/restored) and VrApi
 cadence of 7/9/7 fps. It is not a shipping clip: controllers, particles,
 filter margins and doorway crossing need independent coverage.

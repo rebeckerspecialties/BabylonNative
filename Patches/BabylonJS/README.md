@@ -267,6 +267,10 @@ clear. Set `xr.camera.skipUnusedParentFramebufferClear = true` only when there i
 no canvas mirror or readback consumer. The render loop checks the active cameras,
 rig targets, currently bound framebuffer and prepass state at the point of the
 clear; adding a spectator restores normal clearing. Eye clears are unchanged.
+`0017-no-mirror-parent-restore.patch` checks the same conditions again at the
+end of the frame, so WebGPU restores without beginning an empty canvas pass.
+Run `node --test Apps/scripts/testNativeXrPortalParentPass.mjs` against the
+patched bundle for both outputs and spectator transitions.
 
 The pinned-release integration fixture can be run with
 `node Apps/scripts/questMenuLadder/spectator.cjs /path/to/babylonjs-9.37.1.tgz`.
