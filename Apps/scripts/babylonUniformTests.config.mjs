@@ -28,6 +28,7 @@ export default {
             "packages/dev/core/test/unit/Engines/WebGPU/webgpuShaderProcessorWGSL*.test.ts",
             "packages/dev/core/test/unit/Engines/WebGPU/webgpuEngine.recordedDraws.test.ts",
             "packages/dev/core/test/unit/Engines/WebGPU/webgpuCompressedUploads.test.ts",
+            "packages/dev/core/test/unit/Engines/WebGPU/webgpuTimestampQuery.test.ts",
             "packages/dev/core/test/unit/Meshes/babylon.mesh.recordedDraws.test.ts",
         ],
         pool: "forks",

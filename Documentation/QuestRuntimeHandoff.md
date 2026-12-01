@@ -384,6 +384,17 @@ placement in 3.13/3.71 s, and town attachment in 4.57/5.29 s. Two 30-report
 runs: 11.80/11.40 fps, minima 7/1, 1948/1954 stale. Both jambs persisted in
 283/283 fixed-pose capture frames. No sustained frame-rate gain established.
 
+**Stereo GPU timing:** Babylon.js #19279 starts the GPU frame timer at beginFrame.
+Previously, an intermediate submit after the first eye could start the timer;
+do not use older engine frame counters as full-frame timings without checking
+their scope. Old/new/old/new/old in one process: 23.41/55.84/25.83/54.56/24.28
+ms median elapsed GPU span (includes any inter-submit idle). Release
+`d2049e392afb` with the observe-only `portalFrameTimestampScope.js`: 98 starts
+at begin, zero at 98 intermediate flushes, 55.87 ms median. Uninstrumented:
+first stereo 2.62 s, calibrated floor 3.11 s, town attached 4.63 s, still only
+the doorway visible in the five-second capture. 11.47 fps, minimum 1, 1954
+stale/30 reports; both jambs in both eyes for all 278 fixed-pose capture frames.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals

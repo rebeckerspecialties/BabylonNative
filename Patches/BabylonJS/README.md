@@ -341,3 +341,10 @@ block rows. This avoids one mapped staging buffer and submit per aligned mip;
 the aligned uncompressed path is unchanged. Run `testBabylonSharedUniforms.mjs`
 for the source tests and `Apps/scripts/diagnostics/portalCompressedMipPixels.js`
 as a separate, untimed portal prelude for hardware pixel verification.
+
+`0023-start-frame-timestamps-at-begin-frame.patch` backports
+[Babylon.js #19279](https://github.com/BabylonJS/Babylon.js/pull/19279).
+Timestamp the first upload encoder, not the encoder created by an intermediate
+submit. Skip a frame if a previous readback is still busy at its start. Run
+`testBabylonSharedUniforms.mjs` and, separately on Quest, the diagnostic
+`Apps/scripts/diagnostics/portalFrameTimestampScope.js`.
