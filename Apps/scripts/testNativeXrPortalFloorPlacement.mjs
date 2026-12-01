@@ -22,6 +22,15 @@ test("controller selection uses the reference floor, not a head or eye position"
     }
 });
 
+test("a level viewer can place ahead on the calibrated floor; a parallel controller ray cannot", () => {
+    const floor = pose(BABYLON.Matrix.Translation(2, -0.75, 3));
+    const viewer = pose(BABYLON.Matrix.Translation(0, 1.2, 0));
+    assert.ok(context.portalReferenceFloorPoint(viewer, floor, true, true).equalsWithEpsilon(point(2, -0.75, 1.2)));
+    assert.equal(context.portalReferenceFloorPoint(viewer, floor, true, false), null);
+    assert.equal(context.portalReferenceFloorPoint(viewer, { ...floor, emulatedPosition: true }, true, true), null);
+    assert.equal(context.portalReferenceFloorPoint({ ...viewer, emulatedPosition: true }, floor, true, true), null);
+});
+
 test("missing, emulated, parallel, upward and excessively distant rays do not place", () => {
     const floor = pose(BABYLON.Matrix.Identity());
     for (const aim of [null, { ...downwardAim, emulatedPosition: true }, floor,
@@ -44,6 +53,20 @@ test("floor placement survives a native adapter that reuses its pose for both lo
 const plane = (points = [[-1, -1], [1, -1], [1, 1], [-1, 1]], transform = BABYLON.Matrix.Identity()) => ({
     polygonDefinition: points.map(([x, z]) => point(x, 0, z)),
     transformationMatrix: transform,
+});
+
+test("automatic reference-floor placement requires an uninterrupted stable aim from the same source", () => {
+    const state = { source: null, origin: point(0, 0, 0), last: 0, since: 0 };
+    const aim = (time, source = "controller", x = 0) =>
+        context.updatePortalFloorAim(state, source, x === null ? null : point(x, 0, 1), time);
+    assert.equal(aim(0), false);
+    for (let t = 50; t <= 300; t += 50) assert.equal(aim(t), false);
+    assert.equal(aim(350), true);
+    assert.equal(aim(400, "viewer"), false);
+    assert.equal(aim(460, "viewer", null), false);
+    assert.equal(aim(500, "viewer"), false);
+    assert.equal(aim(1000, "viewer"), false);
+    for (let i = 1; i <= 12; ++i) assert.equal(aim(1000 + i * 50, "viewer", i * 0.01), false);
 });
 
 test("zero floors and incomplete polygons cannot place", () => {

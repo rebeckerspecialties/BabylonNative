@@ -48,11 +48,16 @@ setNativeArPortalDefault("__nativeArPortalExitDelayMs", 70000);
 // Plane hit tests may include an infinite extension. Auto-placement must remain
 // inside the observed floor polygon, with only a small edge-noise allowance.
 // Intersect WebXR's -Z target ray with local-floor, then map the result to scene space.
-function portalReferenceFloorPoint(aim, floor, rightHanded) {
+function portalReferenceFloorPoint(aim, floor, rightHanded, useViewerHeading) {
     if (!aim || !floor || aim.emulatedPosition || floor.emulatedPosition) return null;
     var ray = aim.transform.matrix;
     var distance = ray[13] / ray[9];
-    if (!(ray[9] > 0 && distance >= 0.35 && distance <= 6)) return null;
+    if (!(ray[9] > 0 && distance >= 0.35 && distance <= 6)) {
+        // A level viewer has no ray/floor intersection. Use its horizontal
+        // heading on the runtime's calibrated floor, never a guessed eye height.
+        if (!useViewerHeading || Math.abs(ray[9]) > 0.25 || !(ray[13] > 0)) return null;
+        distance = 1.8 / Math.hypot(ray[8], ray[10]);
+    }
     var x = ray[12] - ray[8] * distance, z = ray[14] - ray[10] * distance;
     var m = floor.transform.matrix;
     var result = new BABYLON.Vector3(x * m[0] + z * m[8] + m[12],
@@ -61,12 +66,28 @@ function portalReferenceFloorPoint(aim, floor, rightHanded) {
     return Number.isFinite(result.x) && Number.isFinite(result.y) && Number.isFinite(result.z) ? result : null;
 }
 
-function portalTrackedFloorPoint(frame, ray, floor, space, rightHanded, floorSnapshot) {
+function portalTrackedFloorPoint(frame, ray, floor, space, rightHanded, floorSnapshot, useViewerHeading) {
     var origin = frame.getPose(floor, space);
     if (!origin || origin.emulatedPosition) return null;
     // Some native XR frame adapters reuse one pose for every getPose call.
     floorSnapshot.transform.matrix.set(origin.transform.matrix);
-    return portalReferenceFloorPoint(frame.getPose(ray, floor), floorSnapshot, rightHanded);
+    return portalReferenceFloorPoint(frame.getPose(ray, floor), floorSnapshot, rightHanded, useViewerHeading);
+}
+
+// A held aim can jitter, but slow continuous motion must not count as settling.
+function updatePortalFloorAim(state, source, point, now) {
+    if (!point) {
+        state.source = null;
+        return false;
+    }
+    if (source !== state.source || now <= state.last || now - state.last > 100 ||
+        BABYLON.Vector3.DistanceSquared(point, state.origin) > 0.03 * 0.03) {
+        state.source = source;
+        state.origin.copyFrom(point);
+        state.since = now;
+    }
+    state.last = now;
+    return now - state.since >= 350;
 }
 
 function findNativeArPortalFloorForPosition(position, floorPlanes) {
@@ -1488,6 +1509,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             blurKernelSize: 64
         });
         gl.neutralColor = new BABYLON.Color4(0, 0, 0, 0);
+        gl.isEnabled = false;
         gl.intensity = 2.2;
         gl.customEmissiveColorSelector = function (_mesh, _subMesh, _material, result) {
             result.set(0.04, 0.65, 1.0, 1.0);
@@ -1601,67 +1623,89 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         prepareStaticMeshForFastPath(occluderLeft);
         prepareStaticMeshForFastPath(occluderback);
 
-        var virtualWorldResult = await BABYLON.SceneLoader.ImportMeshAsync("", ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
-        scene.clearColor = new BABYLON.Color4(0, 0, 0, 0);
-        configurePortalRealtimeLights(scene, virtualWorldResult.meshes);
-        applyRealtimeMaterialOverrides(scene);
-        logPortalMaterialParity(scene);
-        var nativePortalIblShadows = enablePortalIblShadows(scene, xrCamera, virtualWorldResult.meshes);
-        // The world is disabled until placement; AO has no visible geometry to shade yet.
-        reportStatus("native-xr-portal:ssao2=deferred-until-placement");
-
-        var nativeHillDebugMaterial = new BABYLON.StandardMaterial("nativeHillDebugMaterial", scene);
-        nativeHillDebugMaterial.disableLighting = true;
-        nativeHillDebugMaterial.diffuseColor = new BABYLON.Color3(0.1, 1, 0.25);
-        nativeHillDebugMaterial.emissiveColor = new BABYLON.Color3(0.1, 1, 0.25);
-
-        var importedNodes = [];
-        for (var importedMeshIndex = 0; importedMeshIndex < virtualWorldResult.meshes.length; importedMeshIndex++) {
-            importedNodes.push(virtualWorldResult.meshes[importedMeshIndex]);
-        }
-        if (virtualWorldResult.transformNodes) {
-            for (var importedTransformIndex = 0; importedTransformIndex < virtualWorldResult.transformNodes.length; importedTransformIndex++) {
-                importedNodes.push(virtualWorldResult.transformNodes[importedTransformIndex]);
+        var world = null;
+        var nativePortalIblShadows = null;
+        function showPlacedWorld() {
+            if (!world || !portalAppearded) return;
+            rootScene.setEnabled(true);
+            enablePortalSSAO2(scene, xrCamera);
+            createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position);
+            updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);
+            freezeStaticPortalMeshes();
+            if (typeof globalThis.__nativeArPortalStartProfile === "function") {
+                globalThis.__nativeArPortalStartProfile(scene, reportStatus);
             }
         }
 
-        function isImportedNode(node) {
-            for (var importedNodeIndex = 0; importedNodeIndex < importedNodes.length; importedNodeIndex++) {
-                if (importedNodes[importedNodeIndex] === node) {
-                    return true;
+        async function loadPortalWorld() {
+            var container = await BABYLON.SceneLoader.LoadAssetContainerAsync(ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
+            if (scene.isDisposed) {
+                container.dispose();
+                return;
+            }
+            container.addAllToScene();
+            configurePortalRealtimeLights(scene, container.meshes);
+            applyRealtimeMaterialOverrides(scene);
+            logPortalMaterialParity(scene);
+            nativePortalIblShadows = enablePortalIblShadows(scene, xrCamera, container.meshes);
+            // The world is disabled until placement; AO has no visible geometry to shade yet.
+            reportStatus("native-xr-portal:ssao2=deferred-until-placement");
+
+            var nativeHillDebugMaterial = new BABYLON.StandardMaterial("nativeHillDebugMaterial", scene);
+            nativeHillDebugMaterial.disableLighting = true;
+            nativeHillDebugMaterial.diffuseColor = new BABYLON.Color3(0.1, 1, 0.25);
+            nativeHillDebugMaterial.emissiveColor = new BABYLON.Color3(0.1, 1, 0.25);
+
+            var importedNodes = [];
+            for (var importedMeshIndex = 0; importedMeshIndex < container.meshes.length; importedMeshIndex++) {
+                importedNodes.push(container.meshes[importedMeshIndex]);
+            }
+            if (container.transformNodes) {
+                for (var importedTransformIndex = 0; importedTransformIndex < container.transformNodes.length; importedTransformIndex++) {
+                    importedNodes.push(container.transformNodes[importedTransformIndex]);
                 }
             }
-            return false;
-        }
 
-        for (var childIndex = 0; childIndex < virtualWorldResult.meshes.length; childIndex++) {
-            var child = virtualWorldResult.meshes[childIndex];
-            child.renderingGroupId = 1;
-            if (globalThis.__nativeArPortalDebugBrightHillValley === true && child.getTotalVertices && child.getTotalVertices() > 0) {
-                child.material = nativeHillDebugMaterial;
+            function isImportedNode(node) {
+                for (var importedNodeIndex = 0; importedNodeIndex < importedNodes.length; importedNodeIndex++) {
+                    if (importedNodes[importedNodeIndex] === node) {
+                        return true;
+                    }
+                }
+                return false;
             }
-            prepareStaticMeshForFastPath(child);
-            if (!isImportedNode(child.parent)) {
-                child.parent = rootScene;
-            }
-        }
-        for (var nodeIndex = 0; nodeIndex < importedNodes.length; nodeIndex++) {
-            var importedNode = importedNodes[nodeIndex];
-            if (importedNode && !isImportedNode(importedNode.parent)) {
-                importedNode.parent = rootScene;
-            }
-        }
 
-        var nativeTextureCount = scene.textures ? scene.textures.length : 0;
-        reportStatus("native-xr-portal:virtual-world:meshes=" + String(virtualWorldResult.meshes.length) +
-            ":sceneMaterials=" + String(scene.materials.length) +
-            ":textures=" + String(nativeTextureCount));
-        setTimeout(function () {
-            logTextureReadiness(scene, nativeTextureCount, "4s");
-        }, 4000);
-        setTimeout(function () {
-            logTextureReadiness(scene, nativeTextureCount, "12s");
-        }, 12000);
+            for (var childIndex = 0; childIndex < container.meshes.length; childIndex++) {
+                var child = container.meshes[childIndex];
+                child.renderingGroupId = 1;
+                if (globalThis.__nativeArPortalDebugBrightHillValley === true && child.getTotalVertices && child.getTotalVertices() > 0) {
+                    child.material = nativeHillDebugMaterial;
+                }
+                prepareStaticMeshForFastPath(child);
+                if (!isImportedNode(child.parent)) {
+                    child.parent = rootScene;
+                }
+            }
+            for (var nodeIndex = 0; nodeIndex < importedNodes.length; nodeIndex++) {
+                var importedNode = importedNodes[nodeIndex];
+                if (importedNode && !isImportedNode(importedNode.parent)) {
+                    importedNode.parent = rootScene;
+                }
+            }
+
+            var nativeTextureCount = scene.textures ? scene.textures.length : 0;
+            reportStatus("native-xr-portal:virtual-world:meshes=" + String(container.meshes.length) +
+                ":sceneMaterials=" + String(scene.materials.length) +
+                ":textures=" + String(nativeTextureCount));
+            setTimeout(function () {
+                logTextureReadiness(scene, nativeTextureCount, "4s");
+            }, 4000);
+            setTimeout(function () {
+                logTextureReadiness(scene, nativeTextureCount, "12s");
+            }, 12000);
+            world = container;
+            showPlacedWorld();
+        }
 
         occluder.renderingGroupId = 0;
         occluderR.renderingGroupId = 0;
@@ -1731,6 +1775,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         var nativeInvertOccluderSide = globalThis.__nativeArPortalInvertOccluderSide !== false;
 
         function applyMarkerVisibility(visible) {
+            gl.isEnabled = visible || portalAppearded;
             if (nativeMarkerVisible === visible) {
                 return;
             }
@@ -2059,13 +2104,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             if (hitTest && xr.baseExperience.state === BABYLON.WebXRState.IN_XR && !portalAppearded) {
                 portalAppearded = true;
 
-                rootScene.setEnabled(true);
                 rootOccluder.setEnabled(true);
-                enablePortalSSAO2(scene, xrCamera);
-                // Start after AO creates its geometry renderer so its CPU work is included.
-                if (typeof globalThis.__nativeArPortalStartProfile === "function") {
-                    globalThis.__nativeArPortalStartProfile(scene, reportStatus);
-                }
                 applyMarkerVisibility(false);
                 if (xrTest) {
                     xrTest.paused = true;
@@ -2125,10 +2164,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 rootPilar.translate(BABYLON.Axis.Y, 1);
                 rootPilar.translate(BABYLON.Axis.X, -0.5);
                 rootPilar.translate(BABYLON.Axis.Z, 0.05);
-                createSceneReflectionProbeForPortal(scene, virtualWorldResult.meshes, rootPortal.position);
                 resetPortalCrossingState(currentCameraPosition());
                 tryCreatePortalAnchor(hitTest);
-                updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);
 
                 registerGlowMesh(pilar1);
                 registerGlowMesh(pilar2);
@@ -2158,6 +2195,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
 
                 applyMarkerVisibility(false);
                 applyPortalOcclusionForInsideState(portalInside);
+                showPlacedWorld();
                 Promise.all(particleLoads).then(function () {
                     freezeStaticPortalMeshes();
                 });
@@ -2165,6 +2203,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         };
 
         var referenceFloor = null;
+        var floorAim = { source: null, origin: new BABYLON.Vector3(), last: 0, since: 0 };
         var floorSnapshot = { transform: { matrix: new Float32Array(16) } };
         var sessionManager = xr.baseExperience.sessionManager;
         function controllerFloorPoint(frame, source) {
@@ -2191,13 +2230,14 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                     if (sessionManager.session !== session) return;
                     referenceFloor = floor;
                     session.addEventListener("select", selectReferenceFloor);
-                    reportStatus("native-xr-portal:aim-at-floor-and-select");
+                    reportStatus("native-xr-portal:aim-at-reference-floor");
                 }).catch(function (error) { reportStatus("native-xr-portal:reference-floor-error:" + error); });
             }
         });
         xr.baseExperience.sessionManager.onXRSessionEnded.add(function () {
             rectangle.isVisible = true;
             referenceFloor = null;
+            floorAim.source = null;
         });
         xr.baseExperience.onStateChangedObservable.add(function (state) {
             reportStatus("native-xr-portal:xr-state=" + String(state));
@@ -2209,6 +2249,14 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 optionalFeatures: ["hit-test", "plane-detection", "anchors", "local-floor"]
             }).then(function () {
                 reportStatus("native-xr-portal:xr-entered");
+                // Let the compositor receive the placement scene before preparing its content.
+                scene.onAfterRenderObservable.addOnce(function () {
+                    setTimeout(function () {
+                        loadPortalWorld().catch(function (error) {
+                            reportStatus("native-xr-portal:world-load-error:" + String(error && error.stack || error));
+                        });
+                    }, 0);
+                });
                 requestNativePlaneDetection("xr-entered");
             }).catch(function (error) {
                 reportStatus("native-xr-portal:xr-error:" + String(error && error.message ? error.message : error));
@@ -2216,7 +2264,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                     console.error(error);
                 }
             });
-        }, 250);
+        }, 0);
 
         setTimeout(function () {
             if (globalThis.__nativeArPortalAllowFallbackPlacement === true && !portalAppearded && xr.baseExperience.state === BABYLON.WebXRState.IN_XR && nativeFallbackHitTestFromCamera()) {
@@ -2229,13 +2277,27 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         scene.onBeforeRenderObservable.add(function () {
             var showMarker = !portalAppearded && markerSettleHasCandidate;
             if (!portalAppearded && referenceFloor && sessionManager.currentFrame) {
+                var aimSpace = null;
+                var aimPoint = null;
                 for (var source of sessionManager.session.inputSources) {
-                    var point = controllerFloorPoint(sessionManager.currentFrame, source);
-                    if (point) {
-                        marker.position.copyFrom(point);
-                        showMarker = true;
+                    aimPoint = controllerFloorPoint(sessionManager.currentFrame, source);
+                    if (aimPoint) {
+                        aimSpace = source.targetRaySpace;
                         break;
                     }
+                }
+                if (!aimPoint && sessionManager.viewerReferenceSpace && sessionManager.referenceSpace) {
+                    aimSpace = sessionManager.viewerReferenceSpace;
+                    aimPoint = portalTrackedFloorPoint(sessionManager.currentFrame, aimSpace, referenceFloor,
+                        sessionManager.referenceSpace, scene.useRightHandedSystem, floorSnapshot, true);
+                }
+                showMarker = !!aimPoint;
+                if (aimPoint) marker.position.copyFrom(aimPoint);
+                if (updatePortalFloorAim(floorAim, aimSpace, aimPoint, performance.now())) {
+                    hitTest = { position: aimPoint };
+                    reportStatus("native-xr-portal:auto-place:tracked-reference-floor");
+                    scene.onPointerDown();
+                    showMarker = false;
                 }
             }
             applyMarkerVisibility(showMarker);
