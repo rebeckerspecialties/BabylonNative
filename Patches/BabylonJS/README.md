@@ -287,3 +287,10 @@ array slice are independent. Keep the no-mirror spectator policy from 0010.
 For a centered, fixed-pose Quest recording use
 `node Apps/scripts/checkQuestPortalEyes.mjs CAPTURE.mp4 --centered` on the
 release-test branch: checking bright pixel area alone missed a doubled jamb.
+
+`0013-size-camera-postprocess-from-output.patch` backports
+[Babylon.js #19269](https://github.com/BabylonJS/Babylon.js/pull/19269).
+The first post-process uses the camera output dimensions when available.
+On Quest the previous canvas fallback allocated a 2880x1600 scene-color
+target for a 1216x1344 eye. The packaged-bundle test above covers target
+resize and the switch back to the canvas.
