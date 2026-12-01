@@ -5,35 +5,35 @@ diff --git a/Cargo.toml b/Cargo.toml
  [workspace.dependencies.wgpu]
  package = "wgpu"
 -git = "https://github.com/gfx-rs/wgpu.git"
-+git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/rebeckerspecialties/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
 +rev = "99da9bee34389cf376bdef55c3f904a25532e056"
  
  [workspace.dependencies.wgc]
  package = "wgpu-core"
 -git = "https://github.com/gfx-rs/wgpu.git"
-+git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/rebeckerspecialties/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
 +rev = "99da9bee34389cf376bdef55c3f904a25532e056"
  
  [workspace.dependencies.wgt]
  package = "wgpu-types"
 -git = "https://github.com/gfx-rs/wgpu.git"
-+git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/rebeckerspecialties/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
 +rev = "99da9bee34389cf376bdef55c3f904a25532e056"
  
  [workspace.dependencies.hal]
  package = "wgpu-hal"
 -git = "https://github.com/gfx-rs/wgpu.git"
-+git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/rebeckerspecialties/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
 +rev = "99da9bee34389cf376bdef55c3f904a25532e056"
  
  [workspace.dependencies.naga]
  package = "naga"
 -git = "https://github.com/gfx-rs/wgpu.git"
-+git = "https://github.com/gfx-rs/wgpu.git"
++git = "https://github.com/rebeckerspecialties/wgpu.git"
 -rev = "1a3a4cc27d8082dfd07beaf76dcf3dfb78dda321"
 +rev = "99da9bee34389cf376bdef55c3f904a25532e056"
  
