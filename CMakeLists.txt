@@ -93,7 +93,7 @@ FetchContent_Declare(canvas_femtovg
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
     EXCLUDE_FROM_ALL)
 # Shader and Vulkan driver corrections at the same wgpu revision as Cargo.toml.
-set(BABYLON_NATIVE_WGPU_SHADER_REV 0b2a2d147eacab5159e5886a344739557468de18)
+set(BABYLON_NATIVE_WGPU_SHADER_REV 99da9bee34389cf376bdef55c3f904a25532e056)
 FetchContent_Declare(wgpu_shader_codegen
     GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu.git
     GIT_TAG ${BABYLON_NATIVE_WGPU_SHADER_REV}
