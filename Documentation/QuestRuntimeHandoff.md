@@ -192,12 +192,22 @@ and measure first stereo submission, `:placed:` and `:virtual-world:`
 separately. The floor-space halo replaces full-eye bloom only while the
 calibrated-floor reticle is visible: holding the marker at a fixed pose gave
 24-26 fps with bloom, then 64-72 fps with the halo restored. In the ordinary
-launcher retest: 2.57 s first stereo, 4.57 s calibrated-floor placement,
-6.35 s world attachment; 7.30 fps at 72 Hz across 30 reports, 2160 stale.
+launcher retest: 2.58 s first stereo, 4.57 s calibrated-floor placement,
+6.38 s world attachment; 7.53 fps at 72 Hz across 30 reports, 2160 stale.
 Fast held-marker cadence is not fast cold-start interactivity. The sub-five-
 second interactive and sustained >36 fps gates fail. The geometry-buffer
-path passed 851 fixed-pose frames, but moving-view flashes and sharpness
+path passed all 159 fixed-pose frames in this build, but moving-view flashes and sharpness
 remain unqualified. Do not promote the shared integration pin.
+
+Reusing the original per-eye color input for GT-VBAO removed two copies:
+38 to 36 passes/frame and 201.98 to 195.75 MiB tracked, without a measured
+cadence gain. A diagnostic scissoring the graph to 24.8% of each eye gave
+median GPU times of 77.8/48.8/75.6 ms (full/bounded/restored) and VrApi
+cadence of 7/9/7 fps. It is not a shipping clip: controllers, particles,
+filter margins and doorway crossing need independent coverage.
+Babylon.js #19273 fixes scissor restoration independently. Run
+`Apps/scripts/diagnostics/webgpuScissorPixels.js` on Quest: clipping draws
+8/32 red pixels; disabling it must allow the next draw to cover all 32.
 
 Opt-in shared pre-pass: four attachments previously used the 2880x1600
 canvas. At a fixed pose, canvas/eye/canvas sizing gave 4/8/4-5 fps
@@ -259,8 +269,9 @@ of three. Both controller modules passed Naga 30.0.2 and offline SPIR-V 1.3
 validation for Vulkan 1.1. The fragment uses front-facing for two-sided
 normals; do not merge the two windings. On the original embedding, all 46
 instrumented pipelines returned after replaying the Touch input with the
-interleaved model. Startup also reports an unrelated internal-video pipeline
-validation error (TEXTURE_EXTERNAL). The regular geometry-buffer GT-VBAO run passed the doorway pixel
+interleaved model. That build also reported an unused external-video pipeline
+validation error at startup; the #19233 backport removed it from the December 1 runs.
+The regular geometry-buffer GT-VBAO run passed the doorway pixel
 check (7,289 left / 7,573 right); a shared-prepass capture had zero in both.
 These desk replays had no physical input source. Do not ship a global shader
 change or disable AO on this evidence. A stereo capture also showed a doubled doorway
