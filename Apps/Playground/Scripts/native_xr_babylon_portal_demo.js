@@ -137,6 +137,19 @@ function createPortalFloorHalo(marker, radius, tube, color) {
     return mesh;
 }
 
+function createPortalEncodedBitmapDecoder(nativeDecode, legacyDecode) {
+    return async function (source, mimeType) {
+        var isBlob = source && typeof source.arrayBuffer === "function";
+        if (!isBlob && !(source instanceof ArrayBuffer || ArrayBuffer.isView(source))) {
+            throw new TypeError("Expected encoded image bytes or a Blob.");
+        }
+        if (nativeDecode && (isBlob || typeof Blob === "function")) {
+            return nativeDecode(isBlob ? source : new Blob([source], { type: mimeType || "" }));
+        }
+        return legacyDecode(isBlob ? await source.arrayBuffer() : source, isBlob ? source.type : mimeType);
+    };
+}
+
 function createPortalWorldScheduler(scene, load, onError) {
     var scheduled = false;
     return function () {
@@ -733,9 +746,12 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             }
         }
 
+        var nativeBitmap = globalThis.createImageBitmap;
+        var decodeBitmap = createPortalEncodedBitmapDecoder(
+            typeof nativeBitmap === "function" ? nativeBitmap.bind(globalThis) : null, imageFromArrayBuffer);
         function decodeBuffer(buffer, mimeType, onLoad, onError) {
             enqueueNativeImageLoad(function (done) {
-                imageFromArrayBuffer(buffer, mimeType).then(function (image) {
+                decodeBitmap(buffer, mimeType).then(function (image) {
                     onLoad(image);
                     releaseNativeImageAfterUpload(image);
                     done();
@@ -746,18 +762,6 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             });
         }
 
-        function loadBlob(blob, onLoad, onError) {
-            if (blob && typeof blob.arrayBuffer === "function") {
-                blob.arrayBuffer().then(function (buffer) {
-                    decodeBuffer(buffer, blob.type, onLoad, onError);
-                }).catch(function (error) {
-                    reportImageError(onError, "blob", error);
-                });
-                return true;
-            }
-            return false;
-        }
-
         function loadImageWithNativeCanvas(source, onLoad, onError, offlineProvider, mimeType) {
             void offlineProvider;
 
@@ -766,12 +770,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 return source;
             }
 
-            if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
+            if (source instanceof ArrayBuffer || ArrayBuffer.isView(source) || (source && typeof source.arrayBuffer === "function")) {
                 decodeBuffer(source, mimeType, onLoad, onError);
-                return null;
-            }
-
-            if (loadBlob(source, onLoad, onError)) {
                 return null;
             }
 
@@ -793,20 +793,12 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             return null;
         }
 
-        globalThis.createImageBitmap = function (source) {
-            if (source && typeof source._getNativeImageData === "function") {
-                return Promise.resolve(markNativeImageAsBitmap(source));
-            }
-            if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
-                return imageFromArrayBuffer(source);
-            }
-            if (loadBlob(source, function () { }, function () { })) {
-                return source.arrayBuffer().then(function (buffer) {
-                    return imageFromArrayBuffer(buffer, source.type);
-                });
-            }
-            return Promise.reject(new Error("Unsupported createImageBitmap source for native portal."));
-        };
+        if (typeof nativeBitmap !== "function") {
+            globalThis.createImageBitmap = function (source) {
+                return source && typeof source._getNativeImageData === "function" ?
+                    Promise.resolve(markNativeImageAsBitmap(source)) : decodeBitmap(source);
+            };
+        }
 
         BABYLON.Tools.LoadImage = loadImageWithNativeCanvas;
         if (BABYLON.FileTools) {
