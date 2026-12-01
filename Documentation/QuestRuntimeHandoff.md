@@ -275,13 +275,15 @@ whole buffer empty must not pass. Keep readback out of timing runs.
 doorway centered, add `Apps/scripts/diagnostics/portalProjectionPixels.js`
 as a prelude immediately before the scene in the normal GT-VBAO launch.
 Require `portal-projection-pixels` with `pass:true` and `samples:[12,12]`.
-It sweeps the portal 16 cm each way and samples scene color and the matching
-projection slice within the same eye render, before image release. No swapchain
-usage change is needed. Both eyes preserved opaque and empty coverage on Quest;
-neither newly whitened nor blackened a sampled opaque texel beyond the probe's
-thresholds. The R8 prelude explicitly preserves scene alpha. Injecting white
-and translucent black into the final combine failed the check. This comparison
-doesn't cover artifacts already in scene color, unsampled texels, or timewarp.
+It sweeps the portal 16 cm each way and compares every scene-color texel with
+the matching projection texel before XR release. The old sparse check missed
+5,875 alpha differences across 39,223,296 texel comparisons on Quest 1.
+The R8 combine preserves alpha in its arithmetic, but its bilinear scene-color
+read mixed coverage at sharp edges. Point sampling only the 1:1 eye-color
+input gave zero alpha differences at the same 12 stereo checkpoints; AO still
+shaded the opaque interior. Neither run introduced extreme white or black
+opaque pixels. This test doesn't cover flashes already in scene color,
+unsampled frames, or compositor reprojection during head movement.
 
 On the same desk sweep, skipping only particle draws or only glow composition
 separates color from cost. At 304x336 before AO, the median per-eye count of

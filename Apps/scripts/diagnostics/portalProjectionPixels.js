@@ -1,38 +1,48 @@
 // Untimed Quest two-pass test. Load after the AO preludes and before the scene.
 // Moves the portal on a stationary headset; does not sample the passthrough cameras.
 (() => {
-    const width = 152, height = 168, bytes = width * height * 8;
+    const tile = 8, words = 12;
     const code = `
 @group(0) @binding(0) var sceneColor: texture_2d<f32>;
 @group(0) @binding(1) var projection: texture_2d<f32>;
-@group(0) @binding(2) var<storage,read_write> pairs: array<vec2u>;
+struct Counts { coverage: vec4u, color: vec4u, source: vec4u }
+@group(0) @binding(2) var<storage,read_write> tiles: array<Counts>;
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x >= ${width}u || id.y >= ${height}u) { return; }
     let size = vec2i(textureDimensions(sceneColor));
-    let uv = (vec2f(id.xy) + 0.5) / vec2f(${width}, ${height});
-    let src = vec2i(uv * vec2f(size));
-    // XR disables the intermediate framebuffer Y flip. Reflect the integer
-    // texel, not the coarser sampling grid: those differ by one source row.
-    let dst = vec2i(src.x, size.y - 1 - src.y);
-    pairs[id.y * ${width}u + id.x] = vec2u(pack4x8unorm(textureLoad(sceneColor, src, 0)),
-        pack4x8unorm(textureLoad(projection, dst, 0)));
+    let start = vec2i(id.xy) * ${tile};
+    if (any(start >= size)) { return; }
+    let end = min(size, start + ${tile});
+    var c: Counts;
+    for (var y = start.y; y < end.y; y++) {
+        for (var x = start.x; x < end.x; x++) {
+            let s = vec4i(round(clamp(textureLoad(sceneColor, vec2i(x, y), 0), vec4f(0), vec4f(1)) * 255.0));
+            let d = vec4i(round(clamp(textureLoad(projection, vec2i(x, size.y - 1 - y), 0), vec4f(0), vec4f(1)) * 255.0));
+            c.source.w++;
+            c.color.w += u32(d.a != s.a);
+            if (s.a == 0) {
+                c.coverage.y++;
+                c.coverage.w += u32(d.a > 8);
+            }
+            if (s.a != 255) { continue; }
+            c.coverage.x++;
+            c.coverage.z += u32(d.a < 254);
+            c.color.x += u32(any(s.rgb - d.rgb > vec3i(3)));
+            c.color.y += u32(all(d.rgb > vec3i(245)) && any(s.rgb < vec3i(210)));
+            c.color.z += u32(all(d.rgb < vec3i(12)) && any(s.rgb > vec3i(64)));
+            c.source.x += u32(all(s.rgb > vec3i(245)));
+            c.source.y += u32(all(s.rgb < vec3i(12)));
+        }
+    }
+    tiles[id.y * ((u32(size.x) + ${tile - 1}u) / ${tile}u) + id.x] = c;
 }`;
 
-    function classify(pairs) {
-        let opaque = 0, empty = 0, holes = 0, filled = 0, white = 0, black = 0, shaded = 0;
-        for (let i = 0; i < pairs.length; i += 2) {
-            const s = pairs[i], d = pairs[i + 1], a = s >>> 24, b = d >>> 24;
-            if (a === 0) { empty++; filled += b > 8; }
-            if (a !== 255) continue;
-            opaque++;
-            holes += b < 254;
-            const r = s & 255, g = (s >>> 8) & 255, bl = (s >>> 16) & 255;
-            const R = d & 255, G = (d >>> 8) & 255, B = (d >>> 16) & 255;
-            white += Math.min(R, G, B) > 245 && Math.min(r, g, bl) < 210;
-            black += Math.max(R, G, B) < 12 && Math.max(r, g, bl) > 64;
-            shaded += Math.max(r - R, g - G, bl - B) > 3;
+    function classify(counts) {
+        const totals = new Array(words).fill(0);
+        for (let i = 0; i < counts.length; i += words) {
+            for (let j = 0; j < words; j++) totals[j] += counts[i + j];
         }
-        return { opaque, empty, shaded, holes, filled, white, black };
+        const [opaque, empty, holes, filled, shaded, white, black, alphaChanged, sourceWhite, sourceBlack,, pixels] = totals;
+        return { pixels, opaque, empty, shaded, holes, filled, white, black, alphaChanged, sourceWhite, sourceBlack };
     }
 
     const start = globalThis.__nativeArPortalStartProfile;
@@ -49,7 +59,7 @@
             for (const timer of timers) clearTimeout(timer);
             for (const [observable, observer] of hooks) observable.remove(observer);
             if (origin) portal.position.copyFrom(origin);
-            for (const slot of slots) { slot.gpu.destroy(); slot.read.destroy(); }
+            for (const slot of slots) { slot.gpu?.destroy(); slot.read?.destroy(); }
             status("portal-projection-pixels:" + JSON.stringify({ pass: !error, error: error && String(error), samples: slots.map(s => s.count) }));
         }
         function sample(camera) {
@@ -62,6 +72,11 @@
                 const dst = camera.outputRenderTarget.getInternalTexture()._hardwareTexture.underlyingResource;
                 if (src.width !== dst.width || src.height !== dst.height || dst.depthOrArrayLayers !== 2 ||
                     !(dst.usage & GPUTextureUsage.TEXTURE_BINDING)) throw Error("Expected equal-size scene color and sampleable stereo projection");
+                const width = Math.ceil(src.width / tile), height = Math.ceil(src.height / tile);
+                const bytes = width * height * words * 4;
+                slot.gpu ??= device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+                slot.read ??= device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+                if (slot.read.size !== bytes) throw Error("Projection resized during comparison");
                 const bindings = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
                     { binding: 0, resource: src.createView() },
                     { binding: 1, resource: dst.createView({ dimension: "2d", baseArrayLayer: eye, arrayLayerCount: 1 }) },
@@ -83,8 +98,8 @@
                         const result = classify(new Uint32Array(slot.read.getMappedRange()));
                         slot.read.unmap(); slot.pending = false;
                         status("projection-eye:" + JSON.stringify({ eye, frame: captured, ...result }));
-                        if (result.opaque < 250 || result.empty < 250 || !result.shaded || result.holes || result.filled ||
-                            result.white || result.black) slot.failed = true;
+                        if (result.pixels !== src.width * src.height || result.opaque < 250 || result.empty < 250 || !result.shaded || result.holes || result.filled ||
+                            result.white || result.black || result.alphaChanged) slot.failed = true;
                         slot.count++;
                         if (slots.every(s => s.count === 12)) {
                             finish(slots.some(s => s.failed) ? "Missing scene, coverage change or color outlier; see projection-eye counts" : undefined);
@@ -100,9 +115,7 @@
                 if (eyes.length !== 2 || !portal || !ao) throw Error("Expected a placed two-eye GT-VBAO portal");
                 pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main" } });
                 if (finished) return;
-                for (const _ of eyes) slots.push({ pending: false, count: 0,
-                    gpu: device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }),
-                    read: device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) });
+                for (const _ of eyes) slots.push({ pending: false, count: 0 });
                 origin = portal.position.clone();
                 hooks.push([scene.onBeforeRenderObservable, scene.onBeforeRenderObservable.add(() => {
                     frame++;

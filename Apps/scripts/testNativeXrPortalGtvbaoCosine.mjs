@@ -421,7 +421,7 @@ for (const retainColorCopy of [true, false]) {
     });
 }
 
-for (const mode of ["stereo", "mono", "multisample", "half-float", "shared-mrt", "other-first-pass"]) {
+for (const mode of ["stereo", "downstream-pass", "scaled-viewport", "mono", "multisample", "half-float", "shared-mrt", "other-first-pass"]) {
     test("retain only the matching separate stereo eye color: " + mode, () => {
         const c = install();
         c.BABYLON.Matrix = B.Matrix;
@@ -431,10 +431,13 @@ for (const mode of ["stereo", "mono", "multisample", "half-float", "shared-mrt",
         let fragment;
         Object.assign(color, {
             samples: mode === "multisample" ? 4 : 1, _options: 1,
+            adaptScaleToCurrentViewport: mode === "scaled-viewport", renderTargetSamplingMode: B.Constants.TEXTURE_BILINEAR_SAMPLINGMODE,
             _textureType: mode === "half-float" ? B.Constants.TEXTURETYPE_HALF_FLOAT : B.Constants.TEXTURETYPE_UNSIGNED_BYTE,
             _textureFormat: B.Constants.TEXTUREFORMAT_RGBA, updateEffect(...args) { fragment = args.at(-1); },
         });
         const chain = [color, ao, h, v, combine];
+        const downstream = mode === "downstream-pass" ? [pass()] : [];
+        chain.push(...downstream);
         if (mode === "other-first-pass") chain.unshift(pass());
         const camera = { mode: B.Camera.PERSPECTIVE_CAMERA, rigCameras: mode === "mono" ? [] : [{}, {}], _postProcesses: chain,
             attachPostProcess(p, i) { chain.splice(i, 0, p); } };
@@ -446,14 +449,15 @@ for (const mode of ["stereo", "mono", "multisample", "half-float", "shared-mrt",
             postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
             onBeforeRenderObservable: { addOnce: cb => cb() }, onDisposeObservable: new B.Observable() };
         c.__nativeArPortalStartProfile(scene, () => {});
-        if (mode !== "stereo") {
+        assert.equal(color.renderTargetSamplingMode, mode === "stereo" ? B.Constants.TEXTURE_NEAREST_SAMPLINGMODE : B.Constants.TEXTURE_BILINEAR_SAMPLINGMODE);
+        if (!["stereo", "downstream-pass", "scaled-viewport"].includes(mode)) {
             assert.equal(fragment, undefined);
             assert.equal(combine.onApply, undefined);
             assert.equal(chain.indexOf(ao), chain.indexOf(color) + 2);
             return;
         }
         assert.equal(fragment, "portalAoGeometry");
-        assert.deepEqual(chain, [color, ao, h, v, combine]);
+        assert.deepEqual(chain, [color, ao, h, v, combine, ...downstream]);
         assert.equal(scene.onDisposeObservable.hasObservers(), false, "the pipeline owns the reused pass");
         for (const eye of [camera.rigCameras[0], camera.rigCameras[1], camera.rigCameras[0]]) {
             scene.activeCamera = eye;

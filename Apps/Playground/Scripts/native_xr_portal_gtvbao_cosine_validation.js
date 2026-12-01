@@ -639,6 +639,13 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             shaderLanguage: BABYLON.ShaderLanguage.WGSL
         });
         if (retainEyeColor) {
+            // When combining straight back into the eye at 1:1, preserve the exact
+            // scene-color texel (including its passthrough coverage at the silhouette).
+            // Leave filtering alone when another pass consumes the combine output.
+            var chain = camera._postProcesses.filter(Boolean);
+            if (chain[chain.length - 1] === combinePass && !original.adaptScaleToCurrentViewport) {
+                original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
+            }
             // This pass already owns the current eye's scene color. Reduce its separate
             // G-buffer directly into the AO input instead of copying color first.
             geometry.updateEffect(null, ["scale"].concat(uniforms), ["textureSampler"].concat(samplers), undefined, undefined, undefined, undefined, "portalAoGeometry");
