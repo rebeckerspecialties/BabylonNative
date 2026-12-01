@@ -600,16 +600,32 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             effect.setFloat("xViewport", 1 / projection.m[0]);
             effect.setFloat("yViewport", 1 / projection.m[5]);
         }
-        var geometry = new BABYLON.PostProcess("portalAoGeometry", "portalAoGeometry", {
-            uniforms: ["maxZ", "projection", "xViewport", "yViewport", "normalToView"],
-            samplers: ["depthSampler", "normalSampler"],
+        var original = pipeline._originalColorPostProcess;
+        var retainEyeColor = !prepass && original && camera.rigCameras && camera.rigCameras.length === 2 &&
+            camera._postProcesses[0] === original && original.samples === 1 && original._options === 1 &&
+            original._textureType === BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE && original._textureFormat === BABYLON.Constants.TEXTUREFORMAT_RGBA;
+        var uniforms = ["maxZ", "projection", "xViewport", "yViewport", "normalToView"];
+        var samplers = ["depthSampler", "normalSampler"];
+        var geometry = retainEyeColor ? original : new BABYLON.PostProcess("portalAoGeometry", "portalAoGeometry", {
+            uniforms: uniforms,
+            samplers: samplers,
             size: 1,
             samplingMode: BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE,
             engine: engine,
             reusable: false,
             shaderLanguage: BABYLON.ShaderLanguage.WGSL
         });
-        geometry.autoClear = false;
+        if (retainEyeColor) {
+            // This pass already owns the current eye's scene color. Reduce its separate
+            // G-buffer directly into the AO input instead of copying color first.
+            geometry.updateEffect(null, ["scale"].concat(uniforms), ["textureSampler"].concat(samplers), undefined, undefined, undefined, undefined, "portalAoGeometry");
+            combinePass.onApply = function (effect) {
+                pipeline._thinSSAORenderingPipeline._ssaoCombinePostProcess.camera = scene.activeCamera;
+                effect.setTextureFromPostProcess("originalColor", original);
+            };
+        } else {
+            geometry.autoClear = false;
+        }
         geometry.onApply = function (effect) {
             bindGeometryInputs(effect, true);
             bindReconstruction(effect);
@@ -654,11 +670,14 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         // the combine. The optional non-XR color-reuse path has no color copy.
         var aoIndex = camera._postProcesses.indexOf(ssao);
         if (aoIndex < 0) throw new Error("Portal AO camera has no attached AO pass.");
-        camera.attachPostProcess(geometry, aoIndex);
-        scene.onDisposeObservable.add(function () { geometry.dispose(camera); });
+        if (!retainEyeColor) {
+            camera.attachPostProcess(geometry, aoIndex);
+            scene.onDisposeObservable.add(function () { geometry.dispose(camera); });
+        }
         status("native-xr-portal:gtvbao=cosine-weighted:slices=" + sampleLayout.slices + ":stepsPerSide=" + sampleLayout.steps +
             ":samples=" + sampleLayout.slices * sampleLayout.steps * (sampleLayout.paired ? 2 : 1) + ":bits=32:precision=" + precision + ":noise=ordered-4x4:filter=box4*box2" +
             ":source=" + (prepass ? "pre-pass" : "geometry-buffer") + ":geometry=ao-resolution-plane-filtered:upsample=" + (surfaceAwareUpsample ? "surface-aware" : "bilinear") +
+            ":scene-color=" + (retainEyeColor ? "eye-input" : "existing-chain") +
             ":color-only-panes=" + panes.length + ":cutouts=" + cutouts + ":cutout-visibility=" + cutoutLiteral);
     }
 })();

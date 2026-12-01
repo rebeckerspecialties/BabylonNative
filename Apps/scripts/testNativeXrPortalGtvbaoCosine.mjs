@@ -409,3 +409,49 @@ for (const retainColorCopy of [true, false]) {
         assert.deepEqual(chain, [...(retainColorCopy ? [color] : []), geometry, ssao, blurH, blurV, combine]);
     });
 }
+
+for (const mode of ["stereo", "mono", "multisample", "half-float", "shared-mrt", "other-first-pass"]) {
+    test("retain only the matching separate stereo eye color: " + mode, () => {
+        const c = install();
+        c.BABYLON.Matrix = B.Matrix;
+        c.BABYLON.PostProcess = class {};
+        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
+        const [color, ao, h, v, combine] = Array.from({ length: 5 }, pass);
+        let fragment;
+        Object.assign(color, {
+            samples: mode === "multisample" ? 4 : 1, _options: 1,
+            _textureType: mode === "half-float" ? B.Constants.TEXTURETYPE_HALF_FLOAT : B.Constants.TEXTURETYPE_UNSIGNED_BYTE,
+            _textureFormat: B.Constants.TEXTUREFORMAT_RGBA, updateEffect(...args) { fragment = args.at(-1); },
+        });
+        const chain = [color, ao, h, v, combine];
+        if (mode === "other-first-pass") chain.unshift(pass());
+        const camera = { mode: B.Camera.PERSPECTIVE_CAMERA, rigCameras: mode === "mono" ? [] : [{}, {}], _postProcesses: chain,
+            attachPostProcess(p, i) { chain.splice(i, 0, p); } };
+        const thin = { _ssaoCombinePostProcess: {} };
+        const pipeline = { name: "native-xr-portal-ssao2", _thinSSAORenderingPipeline: thin, _originalColorPostProcess: color,
+            _ssaoPostProcess: ao, _blurHPostProcess: h, _blurVPostProcess: v, _ssaoCombinePostProcess: combine,
+            [mode === "shared-mrt" ? "_prePassRenderer" : "_geometryBufferRenderer"]: {} };
+        const scene = { activeCamera: camera, materials: [], getEngine: () => ({}),
+            postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
+            onBeforeRenderObservable: { addOnce: cb => cb() }, onDisposeObservable: new B.Observable() };
+        c.__nativeArPortalStartProfile(scene, () => {});
+        if (mode !== "stereo") {
+            assert.equal(fragment, undefined);
+            assert.equal(combine.onApply, undefined);
+            assert.equal(chain.indexOf(ao), chain.indexOf(color) + 2);
+            return;
+        }
+        assert.equal(fragment, "portalAoGeometry");
+        assert.deepEqual(chain, [color, ao, h, v, combine]);
+        assert.equal(scene.onDisposeObservable.hasObservers(), false, "the pipeline owns the reused pass");
+        for (const eye of [camera.rigCameras[0], camera.rigCameras[1], camera.rigCameras[0]]) {
+            scene.activeCamera = eye;
+            color.inputTexture = { eye };
+            color._outputTexture = { geometry: true };
+            let read;
+            combine.onApply({ setTextureFromPostProcess(name, p) { assert.equal(name, "originalColor"); read = p.inputTexture; } });
+            assert.equal(read, color.inputTexture);
+            assert.equal(thin._ssaoCombinePostProcess.camera, eye);
+        }
+    });
+}
