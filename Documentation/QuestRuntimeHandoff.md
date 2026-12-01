@@ -173,8 +173,9 @@ intervals: most of the first 24 predicted gaps did not overlap a drain.
 
 Run the same packaged Hill Valley scene with `sh Apps/scripts/runPortalAr.sh
 adb:SERIAL` on Android or the iOS UDID on Apple. With detected planes it
-settles on a semantic floor; without them a tracked-pointer select confirms
-the position on local-floor. A reference floor is not a detected plane.
+settles on a semantic floor; without them a stable controller or viewer aim
+places on the calibrated local-floor. A tracked-pointer select can also confirm
+the position. A reference floor is not a detected plane.
 The XS Max placed with shared-prepass GT-VBAO and passed physical inspection.
 Quest 1 defaults to `gt-vbao-geometry`: the same 12-sample cosine shader
 and R8 filter, with separate geometry-buffer inputs. On the Release desk
@@ -183,6 +184,28 @@ below for the exact count on each new capture). The car, road, storefront
 and passthrough were visible. The packaged APK had one 9,429/0 startup capture,
 later 9,448/9,348; seven captures on the next cold launch had both eyes.
 Keep the startup failure open. Desk placement does not establish floor lock.
+
+**December 1 portal retest (Quest 1, local Release, CTS off).** The Android
+portal preset uses `--xr-only`; omit it for window/spectator output. Cold
+launch from the ordinary activity, log epoch timestamps starting before launch,
+and measure first stereo submission, `:placed:` and `:virtual-world:`
+separately. Two runs measured 2.68/2.71 s, 4.78/4.97 s and 6.46/6.61 s,
+respectively. The five-second display capture showed the doorway but not the
+car. The 30-report windows averaged 7.27 fps at 72 Hz with 2158/2160 stale
+counts. The sub-five-second **interactive** and sustained >36 fps gates fail.
+At fixed pose the two-jamb check passed all 851 frames. Moving-view flashes
+and sharpness remain unqualified. Do not promote the shared integration pin.
+
+At full eye size (1216x1344) the separate geometry depth attachment only needs
+R16F on this device, saving 9.35 MiB over RGBA16F. For isolation, run
+the same placement with WebGPU timestamp queries, three emitters and GT-VBAO.
+In reference/particles-off/reference/glow-off/reference intervals the median
+GPU frame was 79/60/74/72/76 ms. Keep both effects in the visual baseline;
+even the particles-off control misses the 27.8 ms budget. A separate diagnostic
+used queue writes for 280 aligned ASTC mip uploads (17,683,968 bytes), removing
+280 startup submissions without improving steady FPS. That upload experiment
+is not in the APK.
+
 **Quest placement crash: single-target mesh draw (Nov 26).** The Nov 24 tombstone
 (PID 27819, TID 27849, embedding ELF build ID
 `d743a6213cf0435dd663f298a661eb24d1906cae`) faults inside Qualcomm's
