@@ -192,12 +192,13 @@ and measure first stereo submission, `:placed:` and `:virtual-world:`
 separately. The floor-space halo replaces full-eye bloom only while the
 calibrated-floor reticle is visible: holding the marker at a fixed pose gave
 24-26 fps with bloom, then 64-72 fps with the halo restored. In the ordinary
-launcher retest with per-eye AO geometry: 2.67 s first stereo,
-3.97 s calibrated-floor placement, 5.77 s world attachment; 7.40 fps at
+launcher retest with per-eye AO geometry and no unused utility scene: 2.63 s first stereo,
+3.80 s calibrated-floor placement, 5.63 s world attachment; 7.50 fps at
 72 Hz across 30 reports, 2160 stale.
 Fast held-marker cadence is not fast cold-start interactivity. The sub-five-
 second interactive and sustained >36 fps gates fail. The geometry-buffer
-path passed all 257 fixed-pose frames in this build, but moving-view flashes and sharpness
+path passed all 257 fixed-pose capture frames in the utility-layer retest
+(no missing, partial or duplicate jambs), but moving-view flashes and sharpness
 remain unqualified. Do not promote the shared integration pin.
 
 Reusing the original per-eye color input for GT-VBAO removed two copies:
@@ -245,8 +246,14 @@ reported moving-view flashes still requires the real scene.
 
 **Two-pass stereo AO:** the previous geometry-buffer baseline rendered 28
 passes/frame but sampled left-eye geometry for right-eye AO. The geometry
-component from Babylon.js #19262 restores the missing pass (29 passes, 350
-draws per stereo frame at the desk pose). Add diagnostic prelude
+component from Babylon.js #19262 restores the missing pass (29 passes).
+The portal has no near-interaction targets. Disabling that feature and backporting
+Babylon.js #19275 for far-pointer picking removes three empty depth clears
+(26 passes, still 350 draws). Far selection and controller rendering remain enabled.
+At this pose, geometry buffers received 1.39 million indices across the eyes
+and the color passes received another 1.39 million. The opt-in shared pre-pass
+reduced draws to 193, but median GPU time was still 69.8 ms vs 75.3 ms separate.
+Add diagnostic prelude
 `Apps/scripts/diagnostics/portalEyeGeometry.js` after the AO preludes and before
 the scene. Require `portal-eye-geometry:pass:3:geometry0,ao0,geometry1,ao1`.
 

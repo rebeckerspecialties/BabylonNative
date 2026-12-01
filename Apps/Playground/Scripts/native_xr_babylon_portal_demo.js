@@ -1427,6 +1427,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
 
         var xr = await scene.createDefaultXRExperienceAsync({
             disableDefaultUI: true,
+            // Placement uses a target ray or floor hit; the scene has no touch/grab targets.
+            disableNearInteraction: true,
             disableTeleportation: true,
             optionalFeatures: true
         });
