@@ -293,6 +293,17 @@ stereo scene-color GPU medians were 18.27/17.70/12.00/11.76 ms respectively.
 Keep both effects. Glow accounts for broad highlights and particles cost GPU
 time; neither finding identifies the flashes reported during head movement.
 
+In the centered desk view, high-contrast edges on the upper storefront still
+fluctuated with both effects off. Alternating only the original eye-color
+pass between 1/4/1/4/1 samples retained both eyes at 1216x1344. Across six-second
+display recordings, the median number of pixels differing by more than 35
+luma levels from the registered temporal median (window/wire crop) was 21-34
+per eye at 1x and zero at 4x. One 4x clip had a larger tracking shift and
+still had outliers. Separate stereo color-pass GPU medians, with two seconds
+excluded after each switch and no screen recording, were 17.10/28.48/17.24/
+30.29/19.11 ms. Keep 1x as the default: 4x color alone exceeded the 36 fps
+budget. Test physical head movement separately from this edge-aliasing control.
+
 **GT-VBAO filter qualification.** With the Quest facing the doorway, load
 `Apps/scripts/diagnostics/portalAoBlurPixels.js` immediately before the scene,
 after the GT-VBAO and R8 preludes. Require `portal-blur-pixels` with
