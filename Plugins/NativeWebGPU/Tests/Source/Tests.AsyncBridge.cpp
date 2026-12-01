@@ -344,6 +344,59 @@ TEST(NativeWebGPUAsyncBridge, TextureViewsRequireAnExplicitAlternateFormat)
     )JS");
 }
 
+TEST(NativeWebGPUAsyncBridge, FinishedRenderBundleIsImmutableAndReusable)
+{
+    RunNativeWebGpuAsyncScript(R"JS(
+        (async () => {
+            const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+            const shader = device.createShaderModule({code: `
+                @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+                    let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+                    return vec4f(p[i],0,1);
+                }
+                @fragment fn fs()->@location(0) vec4f { return vec4f(1,0,0,1); }
+            `});
+            const pipeline = device.createRenderPipeline({layout:"auto", vertex:{module:shader,entryPoint:"vs"},
+                fragment:{module:shader,entryPoint:"fs",targets:[{format:"rgba8unorm"}]}});
+            const desc = {colorFormats:["rgba8unorm"]};
+            const e = device.createRenderBundleEncoder(desc), empty = e.finish();
+            device.pushErrorScope("validation");
+            e.setPipeline(pipeline);
+            e.draw(3);
+            const writeAfterFinish = await device.popErrorScope();
+            device.pushErrorScope("validation");
+            e.finish();
+            const doubleFinish = await device.popErrorScope();
+            const good = device.createRenderBundleEncoder(desc);
+            good.setPipeline(pipeline); good.draw(3);
+            const red = good.finish();
+            const target = device.createTexture({size:[1,1],format:"rgba8unorm",
+                usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+            const pixels = device.createBuffer({size:12,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+            try {
+                device.pushErrorScope("validation");
+                const encoder=device.createCommandEncoder();
+                for (const [index,bundle] of [red,empty,red].entries()) {
+                    const pass=encoder.beginRenderPass({colorAttachments:[{view:target.createView(),loadOp:"clear",
+                        clearValue:{r:0,g:1,b:0,a:1},storeOp:"store"}]});
+                    pass.executeBundles([bundle]); pass.end();
+                    encoder.copyTextureToBuffer({texture:target},{buffer:pixels,offset:index*4},[1,1]);
+                }
+                device.queue.submit([encoder.finish()]);
+                const playbackError=await device.popErrorScope();
+                if (playbackError) throw Error(playbackError.message);
+                await pixels.mapAsync(GPUMapMode.READ);
+                const result=Array.from(new Uint8Array(pixels.getMappedRange()));
+                if (result.join() !== "255,0,0,255,0,255,0,255,255,0,0,255") throw Error("Unexpected red/green/red pixels: "+result);
+                pixels.unmap();
+                if (!(writeAfterFinish instanceof GPUValidationError) || !(doubleFinish instanceof GPUValidationError))
+                    throw Error("Missing validation for writing or finishing an ended encoder");
+            } finally { pixels.destroy(); target.destroy(); }
+            __nativeWebGpuTestDone(true, "");
+        })().catch(error => __nativeWebGpuTestDone(false, error.stack || String(error)));
+    )JS");
+}
+
 TEST(NativeWebGPUAsyncBridge, BindGroupEntriesConvertInIteratorOrderWithoutJsonSerialization)
 {
     RunNativeWebGpuAsyncScript(R"JS(
