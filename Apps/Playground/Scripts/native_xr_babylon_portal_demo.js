@@ -95,6 +95,48 @@ function portalUsesReferenceFloor(features) {
         !(features.includes("plane-detection") && features.includes("hit-test"));
 }
 
+// The calibrated-floor reticle covers only a few pixels. Draw its soft edge
+// in floor space instead of blurring and compositing two full eye targets.
+function createPortalFloorHalo(marker, radius, tube, color) {
+    var scene = marker.getScene();
+    var mesh = new BABYLON.Mesh("floor marker halo", scene);
+    var data = new BABYLON.VertexData();
+    var positions = [], normals = [], colors = [], indices = [];
+    var segments = 32;
+    var offsets = [-3, -2, -1, 0, 1, 1.65, 2.3, 3.3];
+    var opacity = [0, 0.30, 0.69, 0.93, 0.69, 0.42, 0.22, 0];
+    for (var j = 0; j < offsets.length; j++) {
+        var r = Math.max(0, radius + tube * offsets[j]);
+        for (var i = 0; i < segments; i++) {
+            var a = i * (2 * Math.PI / segments);
+            positions.push(r * Math.cos(a), 0, r * Math.sin(a));
+            normals.push(0, 1, 0);
+            colors.push(1, 1, 1, opacity[j]);
+            if (j > 0) {
+                var b = (j - 1) * segments + i, c = (j - 1) * segments + (i + 1) % segments;
+                indices.push(b, c, b + segments, c, c + segments, b + segments);
+            }
+        }
+    }
+    data.positions = positions;
+    data.colors = colors;
+    data.normals = normals;
+    data.indices = indices;
+    data.applyToMesh(mesh);
+    var material = new BABYLON.StandardMaterial("floor marker halo", scene);
+    material.emissiveColor = color;
+    material.diffuseColor = BABYLON.Color3.Black();
+    material.disableLighting = true;
+    material.backFaceCulling = false;
+    material.disableDepthWrite = true;
+    mesh.material = material;
+    mesh.parent = marker;
+    mesh.hasVertexAlpha = true;
+    mesh.isPickable = false;
+    mesh.isVisible = marker.isVisible;
+    return mesh;
+}
+
 function createPortalWorldScheduler(scene, load, onError) {
     var scheduled = false;
     return function () {
@@ -1575,14 +1617,16 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         gl.neutralColor = new BABYLON.Color4(0, 0, 0, 0);
         gl.isEnabled = false;
         gl.intensity = 2.2;
+        var glowTint = new BABYLON.Color3(0.04, 0.65, 1.0);
+        var glowMeshIntensity = 2.35;
         gl.customEmissiveColorSelector = function (_mesh, _subMesh, _material, result) {
-            result.set(0.04, 0.65, 1.0, 1.0);
+            result.set(glowTint.r, glowTint.g, glowTint.b, 1.0);
         };
 
         function registerGlowMesh(mesh) {
             gl.addIncludedOnlyMesh(mesh);
             if (typeof gl.setEffectIntensity === "function") {
-                gl.setEffectIntensity(mesh, 2.35);
+                gl.setEffectIntensity(mesh, glowMeshIntensity);
             }
         }
 
@@ -1599,6 +1643,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         marker.rotationQuaternion = new BABYLON.Quaternion();
         registerGlowMesh(marker);
         marker.material = neonMaterial;
+        var floorHalo = null;
+        var floorMarkerMaterial = null;
 
         var hitTest;
         var markerSettlePosition = new BABYLON.Vector3();
@@ -1842,7 +1888,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         var nativeInvertOccluderSide = globalThis.__nativeArPortalInvertOccluderSide !== false;
 
         function applyMarkerVisibility(visible) {
-            gl.isEnabled = visible || portalAppearded;
+            gl.isEnabled = (visible && !floorHalo) || portalAppearded;
+            if (floorHalo) floorHalo.isVisible = visible;
             if (nativeMarkerVisible === visible) {
                 return;
             }
@@ -2296,6 +2343,15 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 session.requestReferenceSpace("local-floor").then(function (floor) {
                     if (sessionManager.session !== session) return;
                     referenceFloor = floor;
+                    if (!floorHalo) {
+                        var coreColor = neonColor.add(glowTint.scale(gl.intensity * glowMeshIntensity));
+                        coreColor.clampToRef(0, 1, coreColor);
+                        floorMarkerMaterial = neonMaterial.clone("floor marker core");
+                        floorMarkerMaterial.emissiveColor = coreColor;
+                        floorMarkerMaterial.diffuseColor = coreColor;
+                        floorHalo = createPortalFloorHalo(marker, 0.075, 0.025, coreColor);
+                    }
+                    marker.material = floorMarkerMaterial;
                     session.addEventListener("select", selectReferenceFloor);
                     reportStatus("native-xr-portal:aim-at-reference-floor");
                 }).catch(function (error) {
@@ -2308,6 +2364,14 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         xr.baseExperience.sessionManager.onXRSessionEnded.add(function () {
             rectangle.isVisible = true;
             referenceFloor = null;
+            marker.material = neonMaterial;
+            if (floorHalo) {
+                floorHalo.material.dispose();
+                floorHalo.dispose();
+                floorHalo = null;
+                floorMarkerMaterial.dispose();
+                floorMarkerMaterial = null;
+            }
             floorAim.source = null;
         });
         xr.baseExperience.onStateChangedObservable.add(function (state) {
