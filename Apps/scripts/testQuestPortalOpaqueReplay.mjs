@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-const compare = vm.runInNewContext(readFileSync(new URL("./diagnostics/portalOpaqueGeometryReplay.js", import.meta.url), "utf8") + "\ncompareOpaquePortalReplay");
+const [compare, stereo] = vm.runInNewContext(readFileSync(new URL("./diagnostics/portalOpaqueGeometryReplay.js", import.meta.url), "utf8") + "\n[compareOpaquePortalReplay, compareOpaquePortalEyes]");
 const stock = [Float32Array.of(0, 2), Float32Array.of(0, 0, 0, 0, 0, 1, 0, 1)];
 test("equal output only qualifies an executed bundle", () => {
     assert.equal(compare(1, stock, stock).pass, true);
@@ -21,4 +21,16 @@ test("depth and normals must both be nonempty, finite and equal", () => {
     }
     assert.throws(() => compare(1, [], []), /Missing/);
     assert.throws(() => compare(1, stock, [stock[0], stock[0]]), /layout/);
+});
+
+test("stereo requires two independently successful eyes and different silhouettes", () => {
+    const l = new Float32Array(128), r = new Float32Array(128);
+    l.fill(1, 0, 56);
+    r.fill(1, 56, 112);
+    assert.equal(stereo(l, r, [true, true]).silhouetteDisparity, 112);
+    assert.equal(stereo(l, r, [true, true]).pass, true);
+    assert.equal(stereo(l, l.slice(), [true, true]).pass, false);
+    assert.equal(stereo(l, r, [false, true]).pass, false);
+    assert.equal(stereo(l, r, [true]).pass, false);
+    assert.throws(() => stereo(l, r.subarray(1), [true, true]), /dimensions/);
 });

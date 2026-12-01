@@ -21,6 +21,12 @@ function compareOpaquePortalReplay(used, stock, candidate) {
     });
     return { used, pass: used > 0 && checks.every((q) => q.changed === 0 && q.finite === q.size && q.covered > 0), checks };
 }
+function compareOpaquePortalEyes(left, right, eyePasses) {
+    if (!left || !right || left.length !== right.length) throw Error("Mismatched eye dimensions");
+    let silhouetteDisparity = 0;
+    for (let j = 0; j < left.length; j++) silhouetteDisparity += (left[j] !== 0) !== (right[j] !== 0);
+    return { pass: eyePasses[0] === true && eyePasses[1] === true && silhouetteDisparity > 32, silhouetteDisparity };
+}
 function validateGeometryReplay(scene, target, set, hits, status) {
     const eyes = scene.activeCamera.rigCameras,
         seen = [false, false],
@@ -29,6 +35,7 @@ function validateGeometryReplay(scene, target, set, hits, status) {
     const pull = () =>
         Promise.all([G.DEPTH_TEXTURE_TYPE, G.NORMAL_TEXTURE_TYPE].map((k) => target.textures[g.getTextureIndex(k)].readPixels()));
     const visits = [0, 0];
+    const depths = [], passes = [];
     const observer = scene.onAfterCameraRenderObservable.add((camera) => {
         const i = eyes.indexOf(camera);
         if (i < 0 || seen[i]) return;
@@ -38,14 +45,21 @@ function validateGeometryReplay(scene, target, set, hits, status) {
             target.render(false, false);
             const reference = check ? pull() : null;
             set(true);
-            const start = hits();
+            const start = hits(i);
             target.render(false, false);
-            const used = hits() - start;
+            const used = hits(i) - start;
             if (!check) return;
             seen[i] = true;
             Promise.all([reference, pull()])
                 .then(([stock, candidate]) => {
-                    status("opaque-replay-pixels:" + JSON.stringify({ eye: i, ...compareOpaquePortalReplay(used, stock, candidate) }));
+                    const result = compareOpaquePortalReplay(used, stock, candidate);
+                    status("opaque-replay-pixels:" + JSON.stringify({ eye: i, ...result }));
+                    depths[i] = candidate[0];
+                    passes[i] = result.pass;
+                    if (depths[0] && depths[1]) {
+                        status("opaque-replay-stereo:" + JSON.stringify(compareOpaquePortalEyes(depths[0], depths[1], passes)));
+                        depths.length = 0;
+                    }
                 })
                 .catch((e) => status("opaque-replay-pixel-error:" + e));
         } finally {
@@ -65,6 +79,7 @@ function validateGeometryReplay(scene, target, set, hits, status) {
         const eyes = s.activeCamera.rigCameras,
             town = new Set(s.getTransformNodeByName("rootScene").getChildMeshes());
         const cache = [new WeakMap(), new WeakMap()],
+            eyeHits = [0, 0],
             empty = { length: 0, data: [] },
             b = eng._renderPassCommandBatching?.batcher;
         if (!b || !g._useUbo) {
@@ -101,6 +116,7 @@ function validateGeometryReplay(scene, target, set, hits, status) {
                 eng._applyRenderPassChanges(null);
                 pass.executeBundles([old.bundle]);
                 hits++;
+                eyeHits[i]++;
             } else {
                 if (old) miss++;
                 const encoder = eng._device.createRenderBundleEncoder({
@@ -159,7 +175,7 @@ function validateGeometryReplay(scene, target, set, hits, status) {
                     s,
                     t,
                     (v) => (active = v),
-                    () => hits,
+                    (eye) => eyeHits[eye],
                     status,
                 );
             }

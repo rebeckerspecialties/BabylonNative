@@ -471,7 +471,12 @@ both `opaque-replay-pixels` reports to say `used:1,pass:true`: matching pixels
 after falling back to ordinary draws is not a replay test. Each same-frame
 render of an object renderer advances its scene UBO slot. Warm both eye/slot
 pairs across frames before comparing; keying by eye alone tested a rebuild.
-On Quest, both full 728x806 depth/normal images matched pixel-for-pixel.
+Require `opaque-replay-stereo:{"pass":true` too. On Quest, both full 728x806
+depth/normal images matched pixel-for-pixel; 103,908 silhouette pixels
+differed between eyes. In the stock renderer the tracked projections placed
+the doorway about 139 texels apart horizontally (opposite lens-center offsets
+of 0.174 in NDC plus eye separation). The measured depth centroids differed by
+139.2 texels horizontally and less than 0.01 vertically in that pose.
 For timing, set `__portalReplayTimingOnly=true` before loading the diagnostic;
 sample the reporting TID's schedstat at `opaque-replay-marker` 0 through 5.
 Off/on/off/on/off: 59.69/52.34/53.23/49.50/51.00 ms thread CPU per delivered
