@@ -348,3 +348,10 @@ Timestamp the first upload encoder, not the encoder created by an intermediate
 submit. Skip a frame if a previous readback is still busy at its start. Run
 `testBabylonSharedUniforms.mjs` and, separately on Quest, the diagnostic
 `Apps/scripts/diagnostics/portalFrameTimestampScope.js`.
+
+`0024-omit-unused-effect-layer-blur-depth.patch` backports
+[Babylon.js #19281](https://github.com/BabylonJS/Babylon.js/pull/19281).
+Keep geometry depth but omit depth on the private glow and highlight blur
+destinations. The source tests exercise creation and resize. On Quest run
+`Apps/scripts/diagnostics/portalGlowBlurPixels.js` separately from timing:
+both glow levels in both eyes must match depth-enabled references.

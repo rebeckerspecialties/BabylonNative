@@ -1,0 +1,78 @@
+diff --git a/packages/dev/core/src/Layers/glowLayer.pure.ts b/packages/dev/core/src/Layers/glowLayer.pure.ts
+index 6c32575e0a..e6b4cbe484 100644
+--- a/packages/dev/core/src/Layers/glowLayer.pure.ts
++++ b/packages/dev/core/src/Layers/glowLayer.pure.ts
+@@ -198,9 +198,7 @@ export class GlowLayer extends EffectLayer {
+                 height: blurTextureHeight,
+             },
+             this._scene,
+-            false,
+-            true,
+-            textureType
++            { type: textureType, generateDepthBuffer: false }
+         );
+         this._blurTexture1.wrapU = Texture.CLAMP_ADDRESSMODE;
+         this._blurTexture1.wrapV = Texture.CLAMP_ADDRESSMODE;
+@@ -218,9 +216,7 @@ export class GlowLayer extends EffectLayer {
+                 height: blurTextureHeight2,
+             },
+             this._scene,
+-            false,
+-            true,
+-            textureType
++            { type: textureType, generateDepthBuffer: false }
+         );
+         this._blurTexture2.wrapU = Texture.CLAMP_ADDRESSMODE;
+         this._blurTexture2.wrapV = Texture.CLAMP_ADDRESSMODE;
+diff --git a/packages/dev/core/src/Layers/highlightLayer.pure.ts b/packages/dev/core/src/Layers/highlightLayer.pure.ts
+index 5415d33be8..af750f7f49 100644
+--- a/packages/dev/core/src/Layers/highlightLayer.pure.ts
++++ b/packages/dev/core/src/Layers/highlightLayer.pure.ts
+@@ -299,9 +299,7 @@ export class HighlightLayer extends EffectLayer {
+                 height: blurTextureHeight,
+             },
+             this._scene,
+-            false,
+-            true,
+-            textureType
++            { type: textureType, generateDepthBuffer: false }
+         );
+         this._blurTexture.wrapU = Texture.CLAMP_ADDRESSMODE;
+         this._blurTexture.wrapV = Texture.CLAMP_ADDRESSMODE;
+diff --git a/packages/dev/core/test/unit/Layers/babylon.effectLayerBlurTargets.test.ts b/packages/dev/core/test/unit/Layers/babylon.effectLayerBlurTargets.test.ts
+new file mode 100644
+index 0000000000..056f29c16d
+--- /dev/null
++++ b/packages/dev/core/test/unit/Layers/babylon.effectLayerBlurTargets.test.ts
+@@ -0,0 +1,31 @@
++import { describe, expect, it, vi } from "vitest";
++import { NullEngine } from "core/Engines/nullEngine";
++import { GlowLayer } from "core/Layers/glowLayer";
++import { HighlightLayer } from "core/Layers/highlightLayer";
++import { type RenderTargetTexture } from "core/Materials/Textures/renderTargetTexture";
++import { Scene } from "core/scene";
++import "core/Layers/effectLayerSceneComponent";
++
++describe("Effect layer blur targets", () => {
++    it.each([
++        { layerType: GlowLayer, blurNames: ["GlowLayerBlurRTT", "GlowLayerBlurRTT2"] },
++        { layerType: HighlightLayer, blurNames: ["HighlightLayerBlurRTT"] },
++    ])("allocates depth for the scene but not the fullscreen blur: $blurNames", async ({ layerType, blurNames }) => {
++        const engine = new NullEngine();
++        const scene = new Scene(engine);
++        try {
++            const layer = new layerType("layer", scene);
++            expect(layer.mainTexture.renderTargetOptions.generateDepthBuffer).toBe(true);
++            for (const name of blurNames) {
++                const target = scene.getTextureByName(name) as RenderTargetTexture;
++                expect(target.renderTarget?._generateDepthBuffer).toBe(false);
++                target.resize(32);
++                expect(target.renderTarget?._generateDepthBuffer).toBe(false);
++            }
++        } finally {
++            await vi.dynamicImportSettled();
++            scene.dispose();
++            engine.dispose();
++        }
++    });
++});

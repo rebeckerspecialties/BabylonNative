@@ -395,6 +395,16 @@ first stereo 2.62 s, calibrated floor 3.11 s, town attached 4.63 s, still only
 the doorway visible in the five-second capture. 11.47 fps, minimum 1, 1954
 stale/30 reports; both jambs in both eyes for all 278 fixed-pose capture frames.
 
+Release `fa1b0797409b` omits two unused glow blur depth attachments
+([Babylon.js #19281](https://github.com/BabylonJS/Babylon.js/pull/19281)).
+In the centered desk fixture, `portalGlowBlurPixels.js` compared the real
+256x256 and 128x128 outputs against same-eye, same-input depth-enabled
+references: all 163,840 RGBA pixels matched, across both eyes. Tracked GPU
+allocation fell from 117.94 to 117.62 MiB at 346 draws; the main glow target
+still has depth. Normal launch: stereo 2.64 s, calibrated floor 3.13 s,
+world attached 4.53 s, 11.37 fps, minimum 1, 1938 stale/30 reports.
+222/222 fixed-pose recording frames had both jambs per eye. No FPS gain.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
