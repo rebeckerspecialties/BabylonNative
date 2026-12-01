@@ -26,3 +26,4 @@
 0022-write-compressed-mips-through-queue.patch
 0023-start-frame-timestamps-at-begin-frame.patch
 0024-omit-unused-effect-layer-blur-depth.patch
+0025-count-geometry-color-outputs.patch

@@ -355,3 +355,8 @@ Keep geometry depth but omit depth on the private glow and highlight blur
 destinations. The source tests exercise creation and resize. On Quest run
 `Apps/scripts/diagnostics/portalGlowBlurPixels.js` separately from timing:
 both glow levels in both eyes must match depth-enabled references.
+
+`0025-count-geometry-color-outputs.patch` backports
+[Babylon.js #19282](https://github.com/BabylonJS/Babylon.js/pull/19282).
+The standalone geometry shader counts MRT color attachments, excluding the
+sampleable hardware depth texture. The linked pre-pass layout is unchanged.

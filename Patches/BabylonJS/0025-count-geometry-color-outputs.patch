@@ -1,0 +1,68 @@
+diff --git a/packages/dev/core/src/Rendering/geometryBufferRenderer.pure.ts b/packages/dev/core/src/Rendering/geometryBufferRenderer.pure.ts
+index b402459238..b28e11f62b 100644
+--- a/packages/dev/core/src/Rendering/geometryBufferRenderer.pure.ts
++++ b/packages/dev/core/src/Rendering/geometryBufferRenderer.pure.ts
+@@ -1203,7 +1203,7 @@ export class GeometryBufferRenderer {
+         if (this._linkedWithPrePass) {
+             defines.push("#define SCENE_MRT_COUNT " + this._attachmentsFromPrePass.length);
+         } else {
+-            defines.push("#define SCENE_MRT_COUNT " + this._multiRenderTarget.textures.length);
++            defines.push("#define SCENE_MRT_COUNT " + this._multiRenderTarget.count);
+         }
+ 
+         PrepareStringDefinesForClipPlanes(material, this._scene, defines);
+diff --git a/packages/dev/core/test/unit/Rendering/geometryBufferRenderer.colorOutputs.test.ts b/packages/dev/core/test/unit/Rendering/geometryBufferRenderer.colorOutputs.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/dev/core/test/unit/Rendering/geometryBufferRenderer.colorOutputs.test.ts
+@@ -0,0 +1,50 @@
++import { describe, expect, it, vi } from "vitest";
++import "core/Engines/Extensions/engine.multiRender";
++import { NullEngine } from "core/Engines/nullEngine";
++import { RenderTargetWrapper } from "core/Engines/renderTargetWrapper";
++import { StandardMaterial } from "core/Materials/standardMaterial";
++import { InternalTexture, InternalTextureSource } from "core/Materials/Textures/internalTexture";
++import { CreateBox } from "core/Meshes/Builders/boxBuilder";
++import { GeometryBufferRenderer } from "core/Rendering/geometryBufferRenderer";
++import { Scene } from "core/scene";
++import "core/Shaders/geometry.fragment";
++import "core/Shaders/geometry.vertex";
++
++function mockMultipleRenderTargets(engine: NullEngine) {
++    engine.getCaps().maxDrawBuffers = 8;
++    engine.getCaps().drawBuffersExtension = true;
++    vi.spyOn(engine, "buildTextureLayout").mockImplementation((textureStatus) => textureStatus.map((enabled, index) => (enabled ? index + 1 : 0)));
++    vi.spyOn(engine, "createMultipleRenderTarget").mockImplementation((size, options) => {
++        const target = new RenderTargetWrapper(true, false, size, engine);
++        target.setTextures(
++            Array.from({ length: options.textureCount + (options.generateDepthTexture ? 1 : 0) }, () => new InternalTexture(engine, InternalTextureSource.MultiRenderTarget))
++        );
++        return target;
++    });
++}
++
++describe("GeometryBufferRenderer color outputs", () => {
++    it("counts optional color outputs but not the sampleable depth attachment", async () => {
++        const engine = new NullEngine();
++        mockMultipleRenderTargets(engine);
++        const scene = new Scene(engine);
++        const renderer = new GeometryBufferRenderer(scene);
++        try {
++            const mesh = CreateBox("box", {}, scene);
++            mesh.material = new StandardMaterial("material", scene);
++            for (const velocity of [false, true, false]) {
++                renderer.enableVelocity = velocity;
++                const target = renderer.getGBuffer();
++                const colors = velocity ? 3 : 2;
++                expect(target.count).toBe(colors);
++                expect(target.textures).toHaveLength(colors + 1);
++                await vi.waitFor(() => expect(renderer.isReady(mesh.subMeshes[0], false)).toBe(true));
++                expect(mesh.subMeshes[0].effect!.defines.split("\n")).toContain(`#define SCENE_MRT_COUNT ${colors}`);
++            }
++        } finally {
++            renderer.dispose();
++            scene.dispose();
++            engine.dispose();
++        }
++    });
++});

@@ -30,6 +30,7 @@ export default {
             "packages/dev/core/test/unit/Engines/WebGPU/webgpuCompressedUploads.test.ts",
             "packages/dev/core/test/unit/Engines/WebGPU/webgpuTimestampQuery.test.ts",
             "packages/dev/core/test/unit/Layers/babylon.effectLayerBlurTargets.test.ts",
+            "packages/dev/core/test/unit/Rendering/geometryBufferRenderer.colorOutputs.test.ts",
             "packages/dev/core/test/unit/Meshes/babylon.mesh.recordedDraws.test.ts",
         ],
         pool: "forks",

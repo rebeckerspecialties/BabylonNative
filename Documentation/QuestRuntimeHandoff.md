@@ -437,6 +437,24 @@ The five separate compositor captures retained the car and doorway. This
 does not establish identical pixels during movement; the filter is not in
 the launcher. Do not trade the inside/walkthrough path for this small saving.
 
+The centered separate G-buffer has 52/58 opaque town submeshes left/right.
+All used the same normals/linear-depth shader, with five consecutive cull-state
+runs per eye. A diagnostic merged consecutive compatible runs without
+reordering the index lists: 346 to 254 draws/stereo frame, but still about
+12 fps. Render-thread scheduler CPU in eight-second off/on/off/on/off windows
+was 54.03/52.03/50.71/48.74/50.11 ms per delivered frame; runnable wait was
+below 0.07 ms/frame. Full stereo GPU elapsed medians in a separate timed run
+were 54.7/56.1/54.7/54.6/55.4 ms. The runtime proxies used 21.5 MiB extra
+and changed 16/20 depth texels in same-pose replay; they do not ship.
+
+Release `653e74766e7c` incorporates Babylon.js #19282. The standalone
+geometry shader emitted two color outputs for both eyes, not three.
+The aperture pixel check found 15,630/15,613 receivers and zero in the outer
+strips. Cold launch: stereo 2.70 s, calibrated reference floor 3.19 s,
+town attachment 4.69 s. The five-second image still showed only the doorway
+and passthrough. 11.87 fps, minimum 8, 1,938 stale across 30 reports; both
+jambs in both eyes across 191 fixed-pose recorded frames.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
