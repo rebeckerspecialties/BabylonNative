@@ -464,12 +464,13 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
     async function loadLocalParticleSystemAsync(url, scene, emitter) {
         var responseText = await loadTextAsync(url);
         var serializationObject = JSON.parse(responseText);
+        var rootUrl = url.slice(0, url.lastIndexOf("/") + 1);
         var capacity = Math.max(256, Number(globalThis.__nativeArPortalParticleCapacity || serializationObject.capacity || 2048));
         var system = null;
         if (globalThis.__nativeArPortalUseGpuParticles !== false && BABYLON.GPUParticleSystem && BABYLON.GPUParticleSystem.IsSupported) {
             try {
                 serializationObject.emitRateControl = true;
-                system = BABYLON.GPUParticleSystem.Parse(serializationObject, scene, "", true, capacity);
+                system = BABYLON.GPUParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
                 // Dispatch compute before drawing so particle updates do not split the eye color pass.
                 system.updateInAnimate = true;
                 reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + String(capacity));
@@ -479,7 +480,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             }
         }
         if (!system) {
-            system = BABYLON.ParticleSystem.Parse(serializationObject, scene, "", true, capacity);
+            system = BABYLON.ParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
             reportStatus("native-xr-portal:particle-mode:cpu:capacity=" + String(capacity));
         }
         system.emitter = emitter;
