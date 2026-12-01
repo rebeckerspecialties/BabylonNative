@@ -277,6 +277,24 @@ stereo scene-color GPU medians were 18.27/17.70/12.00/11.76 ms respectively.
 Keep both effects. Glow accounts for broad highlights and particles cost GPU
 time; neither finding identifies the flashes reported during head movement.
 
+**GT-VBAO filter qualification.** With the Quest facing the doorway, load
+`Apps/scripts/diagnostics/portalAoBlurPixels.js` immediately before the scene,
+after the GT-VBAO and R8 preludes. Require `portal-blur-pixels` with
+`pass:true`, eight samples per eye, and filtered detail in each direction.
+Both real R8 targets matched the scalar reference exactly across 2,347,072
+texels per stage on Quest. Bypassing the horizontal pass failed (peak 47/255).
+Do not run the readback during FPS or GPU timing.
+
+Outside the doorway, a three-texel-padded projected rectangle still omitted
+213 non-neutral reduced geometry texels over 16 eye captures, even after
+correcting the texture Y direction. Don't use it as the AO scissor. Fusing
+the successive blurs in compute (8x8 outputs, two halo rows on either side)
+instead cost 1.27 ms stereo vs 0.76 ms for the two R8 raster passes. Skipping
+tiles whose entire 12x12 AO footprint was white reduced compute to 1.02 ms
+vs 0.76 ms raster (30 timestamped frames per control). The compute trial wrote
+RGBA8 storage after the existing passes; these are GPU pass times, not an
+end-to-end replacement benchmark. Keep the raster filter.
+
 In the same separate-G-buffer graph each eye opens with a color/depth clear-only
 projection pass and ends with a fullscreen combine. Issuing exactly those clears
 just before each combine reduced 26 to 24 passes at the same 386 draws/stereo
