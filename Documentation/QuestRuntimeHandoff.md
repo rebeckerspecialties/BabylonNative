@@ -426,6 +426,17 @@ recorded a command. Skipping their creation and finish kept all 190 queue
 submissions in each eight-second window, without a cadence gain. Real uploads
 and timestamp writes still require ordering before render commands.
 
+**Doorway candidate culling (diagnostic only).** Load
+`Apps/scripts/diagnostics/portalStereoAperture.js` after the GT-VBAO preludes
+and before the scene. It alternates stock/filtered/stock/filtered/stock, eight
+seconds each, then restores the original candidate provider. In the centered
+Quest fixture: 346/306/346/306/346 draws per stereo frame, 95/96/96/97/96
+frames. The bounds test keeps meshes visible to either eye; check the independent
+corner-projection oracle with `node --test Apps/scripts/testQuestPortalStereoAperture.mjs`.
+The five separate compositor captures retained the car and doorway. This
+does not establish identical pixels during movement; the filter is not in
+the launcher. Do not trade the inside/walkthrough path for this small saving.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
