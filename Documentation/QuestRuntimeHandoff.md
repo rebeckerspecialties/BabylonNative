@@ -257,6 +257,25 @@ and before the scene. Require `portal-ao-aperture:pass` for both eyes. Of
 receivers before, zero/zero after. Rendering the whole town or leaving the
 whole buffer empty must not pass. Keep readback out of timing runs.
 
+**Distinguish AO from compositor artifacts.** On a stationary Quest with the
+doorway centered, add `Apps/scripts/diagnostics/portalProjectionPixels.js`
+as a prelude immediately before the scene in the normal GT-VBAO launch.
+Require `portal-projection-pixels` with `pass:true` and `samples:[12,12]`.
+It sweeps the portal 16 cm each way and samples scene color and the matching
+projection slice within the same eye render, before image release. No swapchain
+usage change is needed. Both eyes preserved opaque and empty coverage on Quest;
+neither newly whitened nor blackened a sampled opaque texel beyond the probe's
+thresholds. The R8 prelude explicitly preserves scene alpha. Injecting white
+and translucent black into the final combine failed the check. This comparison
+doesn't cover artifacts already in scene color, unsampled texels, or timewarp.
+
+In the same separate-G-buffer graph each eye opens with a color/depth clear-only
+projection pass and ends with a fullscreen combine. Issuing exactly those clears
+just before each combine reduced 26 to 24 passes at the same 386 draws/stereo
+frame. The sum of projection pass GPU durations fell from 5.82 to 5.57 ms
+(28/20 instrumented frames); delivery remained about 12 fps. Don't defer the
+clear generically: an earlier observer, readback or pass may consume its result.
+
 Control/fix/control/fix/control median GPU times: 70.3/59.6/70.6/59.1/70.2 ms.
 The separate stereo GT-VBAO buffer uses two geometry texels per AO texel on
 each axis. On Quest this is 728x806 for 364x403 AO; scene color and projection
