@@ -15,3 +15,4 @@
 0011-postprocess-camera-output-layer.patch
 0012-isolate-camera-prepass-presentation.patch
 0013-size-camera-postprocess-from-output.patch
+0014-size-prepass-from-output.patch

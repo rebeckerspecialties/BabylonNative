@@ -294,3 +294,8 @@ The first post-process uses the camera output dimensions when available.
 On Quest the previous canvas fallback allocated a 2880x1600 scene-color
 target for a 1216x1344 eye. The packaged-bundle test above covers target
 resize and the switch back to the canvas.
+
+`0014-size-prepass-from-output.patch` backports
+[Babylon.js #19271](https://github.com/BabylonJS/Babylon.js/pull/19271).
+This fixes the shared pre-pass MRT itself. The independently allocated geometry
+buffer and the first color post-process have separate sizing paths.

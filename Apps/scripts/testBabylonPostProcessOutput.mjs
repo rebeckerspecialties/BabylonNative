@@ -28,6 +28,24 @@ test("the first pass tracks changes to the camera output size and falls back to 
     }
 });
 
+test("the packaged pre-pass matches the allocated eye framebuffer rather than the canvas", () => {
+    const engine = new NullEngine({ renderWidth: 640, renderHeight: 360, textureSize: 256 });
+    try {
+        engine.getCaps().drawBuffersExtension = true;
+        const scene = new Scene(engine);
+        const camera = new FreeCamera("camera", Vector3.Zero(), scene);
+        const prePass = scene.enablePrePassRenderer().defaultRT;
+        camera.outputRenderTarget = new RenderTargetTexture("eye", { width: 96, height: 128 }, scene);
+        prePass._checkSize();
+        assert.deepEqual([prePass.getRenderWidth(), prePass.getRenderHeight()], [96, 128]);
+        camera.outputRenderTarget = null;
+        prePass._checkSize();
+        assert.deepEqual([prePass.getRenderWidth(), prePass.getRenderHeight()], [640, 360]);
+    } finally {
+        engine.dispose();
+    }
+});
+
 function fixture() {
     const binds = [];
     const engine = {
