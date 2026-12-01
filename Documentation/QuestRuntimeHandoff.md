@@ -267,8 +267,18 @@ geometry passes/first eye/off). Keep just the first-eye submit. Release
 `9c979826519f`: first stereo 2.54 s, calibrated-floor placement 3.04 s,
 town attached 4.81 s. Over 30 compositor reports: 11.43 fps, minimum 1,
 1946 stale; 346 draws/frame and 117.94 MiB tracked. Both jambs remained
-present in 275/275 fixed-pose frames. Do not equate world attachment with
-interactive frame delivery or this recording with moving-head artifact clearance.
+present in 275/275 fixed-pose frames. Repeat cold launch: 2.59 s, 11.07 fps,
+1951 stale, minimum 1. Do not equate world attachment with interactive frame
+delivery or this recording with moving-head artifact clearance.
+
+With `debug.babylon.xr_timing=1`, compare the previous scene script against
+the packaged scene in the same APK. Medians of 24 late frames per run:
+callback thread CPU 46.03/52.40 ms, projection release 46.69/22.73 ms,
+predicted-frame gap 97.47/83.54 ms. The overlap saves wait time, not CPU.
+The V8 sampling profile (6.01 s excluding profiler startup) attributed
+18.4% of wall samples to flushFramebuffer stacks, 5.6% to active mesh
+evaluation and 0.24% to GC; 36.9% was unattributed program time. A single
+2.39 s first delta preceded periodic sampling and is not shader-uniform cost.
 
 In a separate pass-isolation run, scissoring the four intermediate AO passes
 in both eyes to the center quarter changed median GPU time from 71.5 to
