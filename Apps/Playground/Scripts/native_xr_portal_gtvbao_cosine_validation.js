@@ -168,7 +168,27 @@ uniform xViewport: f32;
 uniform yViewport: f32;
 ${reconstruction}
 ${cutoutTest}
+// Gather at the center of the footprint, not at the original subpixel UV.
+// This keeps the hardware footprint aligned with the plane tests even near
+// a texel boundary. Preserve clamped integer loads at the texture edges.
+fn portalAoTaps(base: vec2i, dimensions: vec2i) -> vec4f {
+    if (all(base >= vec2i(0)) && all(base + 1 < dimensions)) {
+        return textureGather(0, textureSampler, textureSamplerSampler, (vec2f(base) + 1.0) / vec2f(dimensions)).wzxy;
+    }
+    let hi = dimensions - 1;
+    return vec4f(textureLoad(textureSampler, clamp(base, vec2i(0), hi), 0).r,
+        textureLoad(textureSampler, clamp(base + vec2i(1, 0), vec2i(0), hi), 0).r,
+        textureLoad(textureSampler, clamp(base + vec2i(0, 1), vec2i(0), hi), 0).r,
+        textureLoad(textureSampler, clamp(base + 1, vec2i(0), hi), 0).r);
+}
 fn portalSurfaceAo(uv: vec2f) -> f32 {
+    let dimensions = vec2i(textureDimensions(textureSampler));
+    let size = vec2f(dimensions);
+    let coordinate = uv * size - 0.5;
+    let base = vec2i(floor(coordinate));
+    let ao = portalAoTaps(base, dimensions);
+    // Every accepted subset, including the empty fallback, is unoccluded.
+    if (all(ao == vec4f(1.0))) { return 1.0; }
     let depthDimensions = vec2i(textureDimensions(depthSampler));
     let depthPixel = clamp(vec2i(uv * vec2f(depthDimensions)), vec2i(0), depthDimensions - 1);
     let signedDepth = textureLoad(depthSampler, depthPixel, 0).r;
@@ -176,10 +196,6 @@ fn portalSurfaceAo(uv: vec2f) -> f32 {
     if (depth == 0.0 || depth >= uniforms.maxZ) { return 1.0; }
     let depthSign = sign(signedDepth);
     let position = portalViewPosition((vec2f(depthPixel) + 0.5) / vec2f(depthDimensions), depth, depthSign);
-    let dimensions = vec2i(textureDimensions(textureSampler));
-    let size = vec2f(dimensions);
-    let coordinate = uv * size - 0.5;
-    let base = vec2i(floor(coordinate));
     let fraction = coordinate - floor(coordinate);
     let tolerance = ${planeTolerance} + 0.004 * depth;
     var sum = 0.0;
@@ -194,7 +210,7 @@ fn portalSurfaceAo(uv: vec2f) -> f32 {
         let bilinear = mix(vec2f(1.0) - fraction, fraction, vec2f(corner));
         if (abs(dot(geometry.xyz, position - tapPosition)) > tolerance) { continue; }
         let tapWeight = bilinear.x * bilinear.y + 1e-3;
-        sum += tapWeight * textureLoad(textureSampler, pixel, 0).r;
+        sum += tapWeight * ao[i];
         weight += tapWeight;
     }
     // A surface too small to exist at AO resolution receives no occlusion.

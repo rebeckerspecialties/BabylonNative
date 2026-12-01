@@ -372,6 +372,18 @@ none outside. Normal launch: first stereo 2.63 s, calibrated-floor placement
 Both jambs persisted in 238/238 captured frames. The lighting fix did not
 restore cadence or qualify the reported motion-dependent flashes.
 
+GT-VBAO surface-aware upsample: gather the four AO values in row order and
+skip plane reconstruction only for an all-white footprint. The cutout mix is
+unchanged. Run `Apps/scripts/diagnostics/portalAoUpsamplePixels.js` after the
+GT-VBAO preludes: 761 Quest results match independent scalar clamped loads,
+including non-power-of-two and one-dimensional targets. In one warmed Quest
+process the reported combine-pass medians were 3.30/2.98/3.34/2.94/3.17 ms
+(scalar/gather/scalar/gather/scalar, 72-83 samples per window). With no probes
+Release `a45d00640f11` reached first stereo in 2.63/3.19 s, calibrated-floor
+placement in 3.13/3.71 s, and town attachment in 4.57/5.29 s. Two 30-report
+runs: 11.80/11.40 fps, minima 7/1, 1948/1954 stale. Both jambs persisted in
+283/283 fixed-pose capture frames. No sustained frame-rate gain established.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
