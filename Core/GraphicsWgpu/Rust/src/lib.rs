@@ -2613,6 +2613,7 @@ mod upstream_wgpu_native {
         runtime: LocalRuntimeState,
         resources: WebGpuResourceTable,
         pipeline_compiler: Option<crate::pipeline_compiler::PipelineCompiler>,
+        pipeline_cache: Option<wgpu::PipelineCache>,
         offscreen_texture: Option<wgpu::Texture>,
         offscreen_view: Option<wgpu::TextureView>,
         offscreen_width: u32,
@@ -3897,10 +3898,21 @@ mod upstream_wgpu_native {
             };
             let render_target_format = runtime.render_target_format;
             let staging_belt = wgpu::util::StagingBelt::new(runtime.device.clone(), 1024 * 1024);
+            let pipeline_cache = runtime.device.features().contains(wgpu::Features::PIPELINE_CACHE).then(|| {
+                // SAFETY: the initial cache is empty; no driver binary data is imported.
+                unsafe {
+                    runtime.device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                        label: Some("Renderer pipeline cache"),
+                        data: None,
+                        fallback: true,
+                    })
+                }
+            });
             Ok(Self {
                 runtime,
                 resources: WebGpuResourceTable::default(),
                 pipeline_compiler: None,
+                pipeline_cache,
                 offscreen_texture: None,
                 offscreen_view: None,
                 offscreen_width: 0,
@@ -5607,6 +5619,7 @@ mod upstream_wgpu_native {
             };
 
             let label = json_str(&descriptor, "label").map(str::to_owned);
+            let cache = self.pipeline_cache.clone();
             Ok(Box::new(move |device, report| {
                 let vertex_buffer_slots: Vec<_> = layout_specs
                     .iter()
@@ -5650,7 +5663,7 @@ mod upstream_wgpu_native {
                             multisample,
                             fragment,
                             multiview_mask,
-                            cache: None,
+                            cache: cache.as_ref(),
                         })
                     },
                 )?;
@@ -5801,6 +5814,7 @@ mod upstream_wgpu_native {
             let module = module.module.clone();
 
             let label = json_str(&descriptor, "label").map(str::to_owned);
+            let cache = self.pipeline_cache.clone();
             Ok(Box::new(move |device, report| {
                 let pipeline = create_with_error_scopes(
                     device,
@@ -5816,7 +5830,7 @@ mod upstream_wgpu_native {
                             module: &module,
                             entry_point: Some(&entry),
                             compilation_options: wgpu::PipelineCompilationOptions::default(),
-                            cache: None,
+                            cache: cache.as_ref(),
                         })
                     },
                 )?;
@@ -10132,6 +10146,9 @@ mod upstream_wgpu_native {
             let supported_features = selected_adapter.features();
             let mut required_features = wgpu::Features::empty();
             required_features |= supported_features & wgpu::Features::TIMESTAMP_QUERY;
+            if cfg!(feature = "vulkan-pipeline-cache") && selected_adapter.get_info().backend == wgpu::Backend::Vulkan {
+                required_features |= supported_features & wgpu::Features::PIPELINE_CACHE;
+            }
             #[cfg(target_os = "android")]
             if limits.max_multiview_view_count >= 2 {
                 required_features |= supported_features & wgpu::Features::MULTIVIEW;

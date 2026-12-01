@@ -269,6 +269,14 @@ thresholds. The R8 prelude explicitly preserves scene alpha. Injecting white
 and translucent black into the final combine failed the check. This comparison
 doesn't cover artifacts already in scene color, unsampled texels, or timewarp.
 
+On the same desk sweep, skipping only particle draws or only glow composition
+separates color from cost. At 304x336 before AO, the median per-eye count of
+opaque near-white samples (all RGB >245) was 4860 with both, 862 without
+glow, 4658 without particles, 861 without either and 4807 restored. Separate
+stereo scene-color GPU medians were 18.27/17.70/12.00/11.76 ms respectively.
+Keep both effects. Glow accounts for broad highlights and particles cost GPU
+time; neither finding identifies the flashes reported during head movement.
+
 In the same separate-G-buffer graph each eye opens with a color/depth clear-only
 projection pass and ends with a fullscreen combine. Issuing exactly those clears
 just before each combine reduced 26 to 24 passes at the same 386 draws/stereo
@@ -416,6 +424,23 @@ sampler startup), 1.65 s was in synchronous render pipeline creation, 0.19 s
 in stage compilation, 0.26 s integrating diffuse irradiance, 0.15 s in GC.
 Only one of 59 modules had identical WGSL and label (0.55 ms on the control).
 Target first-use pipeline work rather than a shader-source deduplication map.
+
+Vulkan's in-process pipeline cache is opt-in: pass
+`-PBABYLON_NATIVE_WGPU_PIPELINE_CACHE=ON` to the Android build. No disk
+cache or change to JS semantics. In four Quest cold launches (off/on/on/off)
+the same 36 synchronous render pipelines took 1872/1672/1675/1890 ms in
+total. The slowest compile took 114/127/127/115 ms; this helps aggregate
+work, not worst-case latency. A separate on/off/off/on series measured
+560/478/485/481 MiB process PSS after 17 settled compositor reports; the
+driver serialized 711018 bytes on both enabled runs. Serialization is
+diagnostic only and is not in the release path. Do not infer a memory or
+steady-state FPS saving from these samples.
+Cache-enabled arm64 Release (`9e473e18ff03`): the stereo projection pixel
+check passed 12 samples/eye. Ordinary cold launch: first stereo 2.75 s,
+reference-floor placement 3.90 s (no detected plane), town attachment 5.33 s;
+11.43 fps, minimum 1, 1971 stale in 30 reports at 72 Hz. The display capture
+shows the car and doorway in both eyes. The moving-head and sustained 36 fps
+requirements are still unmet.
 
 Generate the diffuse irradiance from the original six sRGB JPEGs alongside
 the ASTC cube with `Apps/scripts/generateNativeXrPortalEnvironment.js`

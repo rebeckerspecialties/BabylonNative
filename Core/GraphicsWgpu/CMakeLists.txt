@@ -21,6 +21,11 @@ set(RUST_CRATE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Rust")
 set(WGPU_NATIVE_CARGO_ARGS)
 set(WGPU_NATIVE_CARGO_ENV)
 
+option(BABYLON_NATIVE_WGPU_PIPELINE_CACHE "Share Vulkan compilation data within a renderer lifetime" OFF)
+if(BABYLON_NATIVE_WGPU_PIPELINE_CACHE)
+    list(APPEND WGPU_NATIVE_CARGO_ARGS "--features" "vulkan-pipeline-cache")
+endif()
+
 if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     if(NOT DEFINED wgpu_native_SOURCE_DIR OR wgpu_native_SOURCE_DIR STREQUAL "")
         message(FATAL_ERROR "BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE requires wgpu_native_SOURCE_DIR.")
