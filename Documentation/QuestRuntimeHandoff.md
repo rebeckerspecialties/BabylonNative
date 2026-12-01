@@ -455,6 +455,15 @@ town attachment 4.69 s. The five-second image still showed only the doorway
 and passthrough. 11.87 fps, minimum 8, 1,938 stale across 30 reports; both
 jambs in both eyes across 191 fixed-pose recorded frames.
 
+**Layered geometry prerequisite:** load `Apps/scripts/diagnostics/portalStereoGeometryPixels.js`
+after the usual GT-VBAO preludes. It draws the actual Delorean body (41,658
+indices) at the two tracked poses into independent 256-square R16F linear
+depth and RGBA16F world-normal layers with D16 hardware depth. Require
+`portal-mrt-stereo` with `pass:true`: two ordinary passes must agree bit for
+bit with one native multiview pass, with nonempty, distinct silhouettes.
+The live portal still renders two passes. This diagnostic does not qualify
+alpha cutouts, the portal mask, AO sampling or the full-scene frame budget.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
