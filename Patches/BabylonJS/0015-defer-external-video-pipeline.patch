@@ -1,0 +1,12 @@
+diff --git a/packages/dev/core/src/Engines/WebGPU/webgpuTextureManager.ts b/packages/dev/core/src/Engines/WebGPU/webgpuTextureManager.ts
+index ee3025676c..639a8de13c 100644
+--- a/packages/dev/core/src/Engines/WebGPU/webgpuTextureManager.ts
++++ b/packages/dev/core/src/Engines/WebGPU/webgpuTextureManager.ts
+@@ -560,7 +560,6 @@ export class WebGPUTextureManager {
+         ).underlyingResource;
+ 
+         this._getPipeline(WebGPUConstants.TextureFormat.RGBA8Unorm);
+-        this._getVideoPipeline(WebGPUConstants.TextureFormat.RGBA8Unorm);
+     }
+ 
+     private _getPipeline(format: GPUTextureFormat, type: PipelineType = PipelineType.MipMap, params?: IPipelineParameters): [GPURenderPipeline, GPUBindGroupLayout] {

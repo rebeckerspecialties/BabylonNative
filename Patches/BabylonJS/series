@@ -16,3 +16,4 @@
 0012-isolate-camera-prepass-presentation.patch
 0013-size-camera-postprocess-from-output.patch
 0014-size-prepass-from-output.patch
+0015-defer-external-video-pipeline.patch

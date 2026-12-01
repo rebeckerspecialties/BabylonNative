@@ -299,3 +299,9 @@ resize and the switch back to the canvas.
 [Babylon.js #19271](https://github.com/BabylonJS/Babylon.js/pull/19271).
 This fixes the shared pre-pass MRT itself. The independently allocated geometry
 buffer and the first color post-process have separate sizing paths.
+
+`0015-defer-external-video-pipeline.patch` is the source hunk from
+[Babylon.js #19233](https://github.com/BabylonJS/Babylon.js/pull/19233)
+(`803f86f21e`). The portal has no video, but 9.36 creates a video pipeline
+at startup and reports three unrelated validation errors on Quest. The video
+upload path still compiles and caches its pipeline on demand.
