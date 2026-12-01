@@ -146,7 +146,10 @@ before creating the session, capture ordinary logcat, then set the property to
 `0` and restart before qualification. `XR predicted gap` splits the previous
 frame into eye preparation, JS queue delay, callback (including native calls),
 time after JS, and frame submission; `wait` belongs to the *next* frame.
-These are elapsed intervals, not CPU samples or GPU timestamps. On the Quad
+`projectionRelease` is part of `afterJs`, not an additional cost: it times
+preparing the Vulkan images for release, including the Quest 1 AR completion
+wait. A negative value means no images were timed. Only `threadCPU` measures
+CPU time; none of these intervals are GPU timestamps. On the Quad
 image with controller/HUD, three of five missed refreshes included 16–22 ms
 inside the JS task; the other two included 4.5–7.3 ms of JS queue delay.
 To correlate GC, enable `debug.babylon.gc=1` for a separate run, retain
@@ -200,6 +203,21 @@ second interactive and sustained >36 fps gates fail. The geometry-buffer
 path passed all 257 fixed-pose capture frames in the utility-layer retest
 (no missing, partial or duplicate jambs), but moving-view flashes and sharpness
 remain unqualified. Do not promote the shared integration pin.
+
+For a Quest APK, pass the full output of `sh Apps/scripts/runPortalAr.sh print:quest1`
+as the Gradle `playgroundDefaultArgs` property. Plain `assembleRelease` packages
+the GLB too but launches the flat smoke scene; verify from the launcher without extras.
+At the settled desk pose, 24 late frames had median callback CPU 47.8 ms and
+70.8 ms inside projection release (70.9 ms total after JS); OpenXR end took
+0.4 ms. Keep the right-eye completion safeguard.
+
+To isolate pixel cost, insert `Apps/scripts/diagnostics/portalRasterGeometry.js`
+after the AO preludes and before the scene, on the desk only. It changes scissor
+and submitted index count independently without touching bounds. At 278 indexed
+world draws per frame, median GPU time was 75.2 ms normally, 22.8 ms with
+a one-pixel scissor, 11.3 ms with both limits and 57.3 ms with one triangle per
+submesh at full raster area. These controls destroy the picture; they are not
+quality presets. Even with both limits, only 130 frames completed in ten seconds.
 
 Reusing the original per-eye color input for GT-VBAO removed two copies:
 38 to 36 passes/frame and 201.98 to 195.75 MiB tracked. Skipping the parent
