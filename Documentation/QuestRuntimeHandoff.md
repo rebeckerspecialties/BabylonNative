@@ -464,6 +464,20 @@ bit with one native multiview pass, with nonempty, distinct silhouettes.
 The live portal still renders two passes. This diagnostic does not qualify
 alpha cutouts, the portal mask, AO sampling or the full-scene frame budget.
 
+**Opaque geometry replay (desk diagnostic, not a launcher option):** append
+`Apps/scripts/diagnostics/portalOpaqueGeometryReplay.js` after the GT-VBAO
+preludes. This retains the original Babylon pipelines and GPU buffers. Require
+both `opaque-replay-pixels` reports to say `used:1,pass:true`: matching pixels
+after falling back to ordinary draws is not a replay test. Each same-frame
+render of an object renderer advances its scene UBO slot. Warm both eye/slot
+pairs across frames before comparing; keying by eye alone tested a rebuild.
+On Quest, both full 728x806 depth/normal images matched pixel-for-pixel.
+For timing, set `__portalReplayTimingOnly=true` before loading the diagnostic;
+sample the reporting TID's schedstat at `opaque-replay-marker` 0 through 5.
+Off/on/off/on/off: 59.69/52.34/53.23/49.50/51.00 ms thread CPU per delivered
+frame, 69/71/70/72/72 frames per six seconds. Earlier windows include warmup.
+Do not use this static workload cache for arbitrary scene/material mutations.
+
 **GT-VBAO normal cancellation.** After the cosine prelude, run
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
