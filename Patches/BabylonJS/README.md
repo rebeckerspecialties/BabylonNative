@@ -305,3 +305,9 @@ buffer and the first color post-process have separate sizing paths.
 (`803f86f21e`). The portal has no video, but 9.36 creates a video pipeline
 at startup and reports three unrelated validation errors on Quest. The video
 upload path still compiles and caches its pipeline on demand.
+
+`0016-restore-disabled-scissor.patch` backports
+[Babylon.js #19273](https://github.com/BabylonJS/Babylon.js/pull/19273).
+Run `Apps/scripts/diagnostics/webgpuScissorPixels.js` as a standalone Playground
+script. A clipped draw on an 8x4 attachment writes eight red pixels; after
+disabling scissor the green draw must cover all 32, not the original eight.
