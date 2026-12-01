@@ -263,8 +263,10 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         let signedDepth = textureLoad(depthSampler, pixel, 0).r;
         var depth = abs(signedDepth);
         if (depth >= uniforms.maxZ) { depth = 0.0; }
-        let tapSign = select(1.0, -1.0, signedDepth < 0.0);
         depths[i] = depth;
+        // An empty or clipped tap cannot select the plane or contribute to its normal.
+        if (depth == 0.0) { continue; }
+        let tapSign = select(1.0, -1.0, signedDepth < 0.0);
         positions[i] = portalViewPosition((vec2f(pixel) + 0.5) / size, depth, tapSign);
         normals[i] = uniforms.normalToView * textureLoad(normalSampler, pixel, 0).xyz;
         if (depth > farDepth) {

@@ -342,6 +342,16 @@ and 257.29/206.24/257.29 MiB tracked. The packaged backport of Babylon.js
 runtime override. The centered two-jamb check passed all 151 recorded frames;
 it detects missing or doubled jambs, not flickering materials.
 
+On the ASTC-flare build, a shared color/normal/depth pre-pass at eye resolution
+(RGBA8/RGBA16F/R16F, single-sample, reusing the eye's color input) cut 386 to
+209 draws/stereo frame. In five settled 4.2-second windows the reporting thread
+used 49.6 vs 54.9 ms CPU/frame (shared vs separate medians, including native
+work). In separate timestamp runs of 24 consecutive-frame pairs per graph,
+the shared GPU spans were 29.9/28.2 ms per eye vs 21.9/21.4 ms separate
+(first frame of each pair, medians). Neither exceeded 12 fps in the CPU
+windows. Keep the separate graph as the Quest default; reducing draw count
+alone traded CPU work for GPU work here.
+
 At full eye size (1216x1344) the separate geometry depth attachment only needs
 R16F on this device, saving 9.35 MiB over RGBA16F. For isolation, run
 the same placement with WebGPU timestamp queries, three emitters and GT-VBAO.
@@ -516,8 +526,12 @@ Do not use this static workload cache for arbitrary scene/material mutations.
 `Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
 script (no XR/CTS required). Four coplanar texels with opposite normals
 produced three binary16 NaNs (0x7e00) on Quest. The reducer now falls back to
-the selected plane normal. Require all five pixel fixtures, including negative
-Z, majority and cutout controls. This isolates a shader bug; evaluating the
+the selected plane normal. Require all seven pixel fixtures, including negative
+Z, majority, cutout, entirely missing/clipped and one-covered controls.
+Empty or clipped taps skip normal sampling and position reconstruction. At a
+fixed Quest pose, the median GPU duration of the two AO geometry reductions
+was 1.26/0.86/1.27 ms (reference/skip/reference; 48 stereo frames each).
+This isolates a shader optimization; evaluating the
 reported moving-view flashes still requires the real scene.
 
 For grazing angles, run `Apps/scripts/diagnostics/webgpuPortalAoGrazingAngles.js`

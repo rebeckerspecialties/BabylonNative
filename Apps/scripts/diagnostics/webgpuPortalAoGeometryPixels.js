@@ -22,18 +22,23 @@ const uniforms = Uniforms(48.0, mat4x4f(), 1.0, 1.0, mat3x3f(vec3f(1,0,0), vec3f
     const pipeline = device.createRenderPipeline({ layout: "auto", vertex: { module, entryPoint: "vs" },
         fragment: { module, entryPoint: "main", targets: [{ format: "rgba16float" }] } });
     const input = format => device.createTexture({ size: [2, 2], format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
-    const depth = input("rgba8unorm"), normal = input("rgba8snorm");
+    const depth = input("rgba16float"), normal = input("rgba8snorm");
     const target = device.createTexture({ size: [1, 1], format: "rgba16float", usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT });
     const read = device.createBuffer({ size: 256, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     try {
-        device.queue.writeTexture({ texture: depth }, new Uint8Array(16).fill(255), { bytesPerRow: 8 }, [2, 2]);
         const bindings = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
             { binding: 0, resource: depth.createView() }, { binding: 1, resource: normal.createView() }
         ] });
-        for (const [name, signs, z] of [
+        const one = 0x3c00, farClip = 0x5200; // 1 and 48 in binary16.
+        for (const [name, signs, z, depths = [one, one, one, one], expectedDepth = one] of [
             ["aligned", [1, 1, 1, 1], 1], ["opposed", [1, -1, -1, 1], 1],
-            ["reverse-opposed", [-1, 1, 1, -1], -1], ["majority", [1, -1, -1, -1], -1], ["cutout", [0, 0, 0, 0], 0]
+            ["reverse-opposed", [-1, 1, 1, -1], -1], ["majority", [1, -1, -1, -1], -1], ["cutout", [0, 0, 0, 0], 0],
+            ["empty-and-clipped", [1, -1, 1, -1], 0, [0, farClip, 0, farClip], 0],
+            ["one-covered", [-1, -1, 1, -1], 1, [0, farClip, one, 0]]
         ]) {
+            const depths16 = new Uint16Array(16);
+            depths.forEach((value, i) => { depths16[4 * i] = value; });
+            device.queue.writeTexture({ texture: depth }, depths16, { bytesPerRow: 16 }, [2, 2]);
             const normals = new Int8Array(16);
             signs.forEach((sign, i) => { normals[4 * i + 2] = 127 * sign; });
             device.queue.writeTexture({ texture: normal }, normals, { bytesPerRow: 8 }, [2, 2]);
@@ -48,7 +53,7 @@ const uniforms = Uniforms(48.0, mat4x4f(), 1.0, 1.0, mat3x3f(vec3f(1,0,0), vec3f
             await read.mapAsync(GPUMapMode.READ);
             const words = Array.from(new Uint16Array(read.getMappedRange(), 0, 4), w => w === 0x8000 ? 0 : w);
             read.unmap();
-            const expected = [0, 0, z === 0 ? 0 : z > 0 ? 0x3c00 : 0xbc00, 0x3c00];
+            const expected = [0, 0, z === 0 ? 0 : z > 0 ? one : 0xbc00, expectedDepth];
             if (words.some((w, i) => w !== expected[i])) throw new Error(name + ": expected binary16 " + expected + ", got " + words);
             console.log("portal-geometry-pixel:" + name + ":" + words);
         }
