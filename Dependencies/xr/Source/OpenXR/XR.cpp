@@ -1,5 +1,8 @@
 #include <XR.h>
 #include "ProjectionExtent.h"
+#ifdef BABYLON_NATIVE_OPENXR_QUALIFY_EYE_SIZE
+#include "QualificationEyeSize.h"
+#endif
 
 #include <AndroidExtensions/Globals.h>
 
@@ -418,6 +421,7 @@ namespace xr
             uint32_t ImageIndex{};
             bool ImageAcquired{};
             ProjectionExtent MaxApplicationExtent{};
+            ProjectionExtent RecommendedExtent{};
         };
 
         Impl(System::Impl& system, const VulkanGraphicsBinding& graphicsBinding)
@@ -601,6 +605,15 @@ namespace xr
                 }
                 viewSwapchain.Width = std::min(viewSwapchain.Width, viewSwapchain.MaxApplicationExtent.Width);
                 viewSwapchain.Height = std::min(viewSwapchain.Height, viewSwapchain.MaxApplicationExtent.Height);
+                // The WebXR scale factor is relative to the recommendation, not the compositor image.
+                viewSwapchain.RecommendedExtent = {viewSwapchain.Width, viewSwapchain.Height};
+#ifdef BABYLON_NATIVE_OPENXR_QUALIFY_EYE_SIZE
+                char requested[PROP_VALUE_MAX]{};
+                __system_property_get("debug.babylon.xr_test_width", requested);
+                const auto qualified = QualificationEyeSize(viewSwapchain.RecommendedExtent, viewSwapchain.MaxApplicationExtent, requested);
+                viewSwapchain.Width = qualified.Width;
+                viewSwapchain.Height = qualified.Height;
+#endif
 
                 auto swapchainCreateInfo = MakeXr<XrSwapchainCreateInfo>(XR_TYPE_SWAPCHAIN_CREATE_INFO);
                 swapchainCreateInfo.usageFlags =
@@ -1080,7 +1093,7 @@ namespace xr
                 activeView.ColorTexturePointer = FrameShouldRender
                     ? reinterpret_cast<void*>(viewSwapchain.Images[viewSwapchain.ImageIndex].image)
                     : nullptr;
-                const auto extent = ScaleProjectionExtent({viewSwapchain.Width, viewSwapchain.Height},
+                const auto extent = ScaleProjectionExtent(viewSwapchain.RecommendedExtent,
                     viewSwapchain.MaxApplicationExtent, projectionScale);
                 activeView.ColorTextureSize = {extent.Width, extent.Height, static_cast<uint32_t>(ViewConfigurationViews.size())};
                 activeView.SwapchainWidth = viewSwapchain.Width;
@@ -1436,7 +1449,7 @@ namespace xr
     {
         if (!m_impl->CreateProfile || m_impl->ViewSwapchains.empty()) return false;
         const auto& chain = m_impl->ViewSwapchains.front();
-        const auto extent = ScaleProjectionExtent({chain.Width, chain.Height}, chain.MaxApplicationExtent, scale);
+        const auto extent = ScaleProjectionExtent(chain.RecommendedExtent, chain.MaxApplicationExtent, scale);
         return extent.Width == chain.Width && extent.Height == chain.Height;
     }
 

@@ -59,9 +59,11 @@ endif()
 
 if (ANDROID AND BABYLON_NATIVE_XR_OPENXR)
     option(BABYLON_NATIVE_OPENXR_PREFER_LINEAR_SWAPCHAIN "Prefer a supported RGBA16F compositor image with a linear-light eye resolve" OFF)
+    option(BABYLON_NATIVE_OPENXR_QUALIFY_EYE_SIZE "Allow a test to vary Android compositor image size independently of application eye size" OFF)
     target_compile_definitions(xr
         PUBLIC BABYLON_NATIVE_XR_OPENXR
         PRIVATE $<$<BOOL:${BABYLON_NATIVE_OPENXR_PREFER_LINEAR_SWAPCHAIN}>:BABYLON_NATIVE_OPENXR_PREFER_LINEAR_SWAPCHAIN>
+        PRIVATE $<$<BOOL:${BABYLON_NATIVE_OPENXR_QUALIFY_EYE_SIZE}>:BABYLON_NATIVE_OPENXR_QUALIFY_EYE_SIZE>
         PRIVATE XR_USE_GRAPHICS_API_VULKAN XR_USE_PLATFORM_ANDROID XR_USE_TIMESPEC)
     target_link_libraries(xr PRIVATE OpenXR::openxr_loader AndroidExtensions log)
 elseif(ANDROID)

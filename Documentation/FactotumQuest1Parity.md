@@ -576,6 +576,14 @@ sample if an application already owns the pass timestamps. It asynchronously
 maps query words only, never pixels. There is at most one pending mapping.
 Set the property back to `0` and restart for normal use.
 
+To isolate compositor size from eye render size, build the Android
+qualification app with `-DBABYLON_NATIVE_OPENXR_QUALIFY_EYE_SIZE=ON`. Before
+launch, set `debug.babylon.xr_test_width` to a positive pixel width, or clear
+it for the runtime-recommended compositor size. Keep the application scale
+fixed across arms. Record both eye slices, actual swapchain extent, scene
+population, VrApi foveation level, timewarp time and eye/resolve timestamp
+samples. The ordinary build does not read this override.
+
 For a directly presented two-slice projection texture, the timer matches
 both rendered slices to that release instead. `resolveMs=0` then means there
 was no resolve pass; a missing sample is not a zero. Check the opt-in
