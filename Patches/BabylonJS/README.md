@@ -367,3 +367,17 @@ Keep intermediate-mesh cleanup before testing layer membership; don't prepare
 instance batches or face orientation for excluded draws. In the placed Quest
 portal, load `Apps/scripts/diagnostics/portalGlowBatchEligibility.js` before
 the scene and require `portal-glow-batches` with `pass:true` in an untimed run.
+
+`0027-reuse-single-buffer-bind-groups.patch` backports
+[Babylon.js #19298](https://github.com/BabylonJS/Babylon.js/pull/19298).
+A whole-set miss still rebuilds a changed mesh binding without rebuilding an
+identical view binding. Remove this patch when the pinned engine passes the
+packaged same-view/changed-view check without it.
+
+`0028-match-geometry-color-projection.patch` uses the same clip-position
+arithmetic as the PBR and standard color passes. Run
+`Apps/scripts/diagnostics/geometryColorCoverage.js` as a Playground script;
+the 24 nonempty images must have distinct views at each offset and zero
+color-only or depth-only pixels. The original shader produced 5, 61 and 497
+mismatches at X offsets of 64, 512 and 4096 m, respectively, on XS Max
+WebGPU and Chromium WebGL2 on M4 Max. This tests silhouettes, not frame rate.
