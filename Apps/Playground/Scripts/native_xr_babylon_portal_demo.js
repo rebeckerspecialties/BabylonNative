@@ -277,10 +277,8 @@ function createPortalAoGeometryRenderer(scene, camera, aoRatio) {
     return renderer;
 }
 
-// Plane vertices and poses change on plane updates, not on individual hit tests.
-function updatePortalFloorFootprint(plane, footprint) {
-    var points = plane && plane.polygonDefinition;
-    if (!points || points.length < 3 || !plane.transformationMatrix) return null;
+function updatePortalFloorFootprint(points, transform, footprint) {
+    if (!points || points.length < 3 || !transform) return null;
     footprint = footprint || { polygon: [], slopeX: 0, slopeZ: 0 };
     var polygon = footprint.polygon;
     polygon.length = points.length;
@@ -288,7 +286,7 @@ function updatePortalFloorFootprint(plane, footprint) {
     for (var i = 0; i < points.length; ++i) {
         if (!points[i]) return null;
         var p = polygon[i] || (polygon[i] = new BABYLON.Vector3());
-        BABYLON.Vector3.TransformCoordinatesToRef(points[i], plane.transformationMatrix, p);
+        BABYLON.Vector3.TransformCoordinatesToRef(points[i], transform, p);
         if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) return null;
         if (i >= 2) {
             // Sum signed triangles relative to the first vertex; concavities and either winding are valid.
@@ -303,7 +301,27 @@ function updatePortalFloorFootprint(plane, footprint) {
     if (Math.abs(ny) <= 1e-8) return null;
     footprint.slopeX = -nx / ny;
     footprint.slopeZ = -nz / ny;
+    footprint.located = true;
     return footprint;
+}
+
+// A polygon update describes shape, not tracking. Locate once per plane for the entire hit list.
+function refreshPortalHitFootprints(floors, frame, referenceSpace, rightHanded, scratch) {
+    for (var id in floors) {
+        if (!Object.prototype.hasOwnProperty.call(floors, id)) continue;
+        var floor = floors[id];
+        var pose = floor.space && frame && referenceSpace && frame.getPose(floor.space, referenceSpace);
+        if (!pose || pose.emulatedPosition) {
+            floor.located = false;
+            continue;
+        }
+        BABYLON.Matrix.FromArrayToRef(pose.transform.matrix, 0, scratch);
+        if (!rightHanded) scratch.toggleModelMatrixHandInPlace();
+        if (!floor.located || !scratch.equals(floor.hitMatrix)) {
+            floor.located = !!updatePortalFloorFootprint(floor.localPolygon, scratch, floor);
+            floor.hitMatrix.copyFrom(scratch);
+        }
+    }
 }
 
 function updatePortalMarkerDwell(state, floorId, position, radius) {
@@ -382,7 +400,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             continue;
         }
         var plane = floorPlanes[key];
-        if (!plane || !plane.polygon) continue;
+        if (!plane || !plane.located) continue;
         var polygon = plane.polygon;
         var origin = polygon[0];
         var floorY = origin.y + plane.slopeX * (position.x - origin.x) + plane.slopeZ * (position.z - origin.z);
@@ -396,6 +414,24 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
     }
     return bestFloor;
+}
+
+function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHanded, matrix, position) {
+    if (!results || !results.length) return null;
+    refreshPortalHitFootprints(floors, frame, referenceSpace, rightHanded, matrix);
+    for (var i = 0; i < results.length; ++i) {
+        var result = results[i];
+        if (!result || !result.transformationMatrix) continue;
+        result.transformationMatrix.getTranslationToRef(position);
+        var floor = findNativeArPortalFloorForPosition(position, floors);
+        if (floor) {
+            result.__nativeFloorPlaneId = floor.id;
+            result.__nativeFloorPlaneDistance = floor.verticalDistance;
+            result.__nativeFloorHorizontalDistance = floor.horizontalDistance;
+            return result;
+        }
+    }
+    return null;
 }
 
 (function () {
@@ -1602,6 +1638,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         var nativeFloorPlaneCount = 0;
         var nativeFloorHitWaitLogTime = 0;
         var nativeHitPositionScratch = new BABYLON.Vector3();
+        var hitFloorMatrix = new BABYLON.Matrix();
 
         function getPlaneSemanticType(plane) {
             try {
@@ -1620,10 +1657,12 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
 
             var key = String(plane.id);
             var isSemanticFloor = getPlaneSemanticType(plane) === "floor";
-            var footprint = isSemanticFloor && updatePortalFloorFootprint(plane, nativeFloorPlanes[key]);
+            var footprint = isSemanticFloor && updatePortalFloorFootprint(plane.polygonDefinition, BABYLON.Matrix.IdentityReadOnly, nativeFloorPlanes[key]);
             if (footprint) {
                 footprint.space = plane.xrPlane && plane.xrPlane.planeSpace;
                 footprint.localPolygon = plane.polygonDefinition;
+                footprint.hitMatrix = footprint.hitMatrix || new BABYLON.Matrix();
+                footprint.located = false;
                 if (!nativeFloorPlanes[key]) {
                     nativeFloorPlaneCount++;
                 }
@@ -1644,27 +1683,6 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 delete nativeFloorPlanes[key];
                 nativeFloorPlaneCount = Math.max(0, nativeFloorPlaneCount - 1);
             }
-        }
-
-        function selectSemanticFloorHitResult(results) {
-            if (!results || !results.length || nativeFloorPlaneCount === 0) {
-                return null;
-            }
-
-            for (var resultIndex = 0; resultIndex < results.length; resultIndex++) {
-                var result = results[resultIndex];
-                if (!result || !result.transformationMatrix) continue;
-                result.transformationMatrix.getTranslationToRef(nativeHitPositionScratch);
-                var floor = findNativeArPortalFloorForPosition(nativeHitPositionScratch, nativeFloorPlanes);
-                if (floor) {
-                    result.__nativeFloorPlaneId = floor.id;
-                    result.__nativeFloorPlaneDistance = floor.verticalDistance;
-                    result.__nativeFloorHorizontalDistance = floor.horizontalDistance;
-                    return result;
-                }
-            }
-
-            return null;
         }
 
         function logFloorHitWaiting(results) {
@@ -1790,7 +1808,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 return;
             }
 
-            var floorHit = selectSemanticFloorHitResult(results);
+            var manager = xr.baseExperience.sessionManager;
+            var floorHit = nativeFloorPlaneCount && selectPortalFloorHit(results, nativeFloorPlanes, manager.currentFrame,
+                manager.referenceSpace, scene.useRightHandedSystem, hitFloorMatrix, nativeHitPositionScratch);
             if (floorHit) {
                 applyMarkerVisibility(true);
                 updateMarkerPlacementCandidate(floorHit);

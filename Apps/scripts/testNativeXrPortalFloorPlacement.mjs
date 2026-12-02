@@ -63,10 +63,8 @@ test("floor placement survives a native adapter that reuses its pose for both lo
     const hit = context.portalTrackedFloorPoint(frame, "aim", "floor", "local", true, { transform: { matrix: new Float32Array(16) } });
     assert.ok(hit.equalsWithEpsilon(point(2, -1.5, 3), 1e-5));
 });
-const plane = (points = [[-1, -1], [1, -1], [1, 1], [-1, 1]], transform = BABYLON.Matrix.Identity(), previous) => context.updatePortalFloorFootprint({
-    polygonDefinition: points.map(([x, z]) => point(x, 0, z)),
-    transformationMatrix: transform,
-}, previous);
+const plane = (points = [[-1, -1], [1, -1], [1, 1], [-1, 1]], transform = BABYLON.Matrix.Identity(), previous) =>
+    context.updatePortalFloorFootprint(points.map(([x, z]) => point(x, 0, z)), transform, previous);
 
 test("automatic reference-floor placement requires an uninterrupted stable aim from the same source", () => {
     const state = { source: null, origin: point(0, 0, 0), last: 0, since: 0 };
@@ -161,6 +159,57 @@ test("a pose refinement without a polygon update moves the hit; a lost floor pro
     floorPose = null;
     assert.equal(cast(), null);
     assert.equal(out.floorPlaneId, null);
+});
+
+test("hit-test matching uses this frame's plane pose even when the polygon hasn't changed", () => {
+    for (const rightHanded of [false, true]) {
+        const sign = rightHanded ? 1 : -1;
+        const floor = plane();
+        Object.assign(floor, { space: "plane", localPolygon: floor.polygon.map(p => p.clone()), hitMatrix: new BABYLON.Matrix() });
+        const floors = { 0: floor };
+        const scratch = new BABYLON.Matrix();
+        let current = pose(BABYLON.Matrix.Translation(0, 0, 3));
+        const frame = { getPose(space, referenceSpace) {
+            assert.equal(space, "plane");
+            assert.equal(referenceSpace, "reference");
+            return current;
+        }};
+        const match = (x, y, z) => findFloor(point(x, y, z * sign), floors)?.id;
+        const refresh = () => context.refreshPortalHitFootprints(floors, frame, "reference", rightHanded, scratch);
+        refresh();
+        assert.equal(match(0, 0, 3), "0");
+        current.transform.matrix.set(BABYLON.Matrix.Translation(4, 1, -2).asArray());
+        refresh();
+        assert.equal(match(0, 0, 3), undefined);
+        assert.equal(match(4, 1, -2), "0");
+        const reacquired = current;
+        for (current of [null, { ...reacquired, emulatedPosition: true }]) {
+            refresh();
+            assert.equal(match(4, 1, -2), undefined);
+        }
+        current = reacquired;
+        refresh();
+        assert.equal(match(4, 1, -2), "0");
+        context.refreshPortalHitFootprints(floors, null, "reference", rightHanded, scratch);
+        assert.equal(match(4, 1, -2), undefined);
+    }
+});
+
+test("a batch of hit results locates each floor once and never selects the stale first hit", () => {
+    const floor = plane();
+    const floors = { 0: Object.assign(floor, { space: "plane", localPolygon: floor.polygon.map(p => p.clone()), hitMatrix: new BABYLON.Matrix() }) };
+    let calls = 0;
+    const frame = { getPose() { ++calls; return pose(BABYLON.Matrix.Translation(4, 2, -3)); } };
+    const matrix = new BABYLON.Matrix(), position = new BABYLON.Vector3();
+    const select = hits => context.selectPortalFloorHit(hits, floors, frame, "local", true, matrix, position);
+    assert.equal(select([]), null);
+    assert.equal(calls, 0);
+    const oldHit = { transformationMatrix: BABYLON.Matrix.Identity() };
+    const liveHit = { transformationMatrix: BABYLON.Matrix.Translation(4, 2, -3) };
+    assert.equal(select([null, oldHit, liveHit]), liveHit);
+    assert.equal(calls, 1);
+    assert.equal(liveHit.__nativeFloorPlaneId, "0");
+    assert.equal(oldHit.__nativeFloorPlaneId, undefined);
 });
 
 test("zero floors and incomplete polygons cannot place", () => {

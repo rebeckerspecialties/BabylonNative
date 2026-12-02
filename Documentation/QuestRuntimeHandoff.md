@@ -653,9 +653,12 @@ is compositor-owned; this does not select the physical camera sensor rate.
 For placement, distinguish `auto-place:settled-hit-test` (hit matched to a
 detected floor), `auto-place:bounded-floor-ray` (plane detection without a
 hit-test grant), and `auto-place:tracked-reference-floor` (calibration only).
-The plane-only route intersects the current tracked floor pose and its polygon;
-an empty room model must not fall back to calibration. The physical Quest 1
-timings below used calibration, not a queried semantic floor.
+Both detected-floor routes locate the plane in the current frame; a cached
+polygon is not evidence of a current pose. An empty room model must not fall
+back to calibration. Android OpenXR does not yet query or report scene planes:
+on this Quest 1 the scene-declared build advertised FB scene and entity query,
+but not EXT plane detection. The physical timings below used calibration,
+not a queried semantic floor.
 VR is unchanged. Only the Quest 1 separate-eye preset raises contact strength
 from 0.42 to 1.2 and filters 1520x1680 town color into each 1216x1344 eye.
 AO geometry, kernel, output size, authored meshes and particles are unchanged.
