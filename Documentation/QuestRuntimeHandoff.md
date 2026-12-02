@@ -610,6 +610,14 @@ bit with one native multiview pass, with nonempty, distinct silhouettes.
 The live portal still renders two passes. This diagnostic does not qualify
 alpha cutouts, the portal mask, AO sampling or the full-scene frame budget.
 
+The three emissive doorway bars use one mesh; particles retain three distinct
+emitter poses. Run `node --test Apps/scripts/testNativeXrPortalDoorway.mjs`.
+For GPU validation, load `Apps/scripts/diagnostics/portalDoorwayPixels.js`
+after the portal script. On XS Max, all 12 offscreen RGBA8 images at 256x256
+(three poses, two eyes, glow off/on) matched the original three-mesh geometry
+byte for byte. Native draws fell from 3 to 1 without glow, 11 to 7 with it.
+These are isolated doorway counts, not Quest frame-time measurements.
+
 **Opaque geometry replay (desk diagnostic, not a launcher option):** append
 `Apps/scripts/diagnostics/portalOpaqueGeometryReplay.js` after the GT-VBAO
 preludes. This retains the original Babylon pipelines and GPU buffers. Require

@@ -199,6 +199,27 @@ function createPortalWorldScheduler(scene, load, onError) {
     };
 }
 
+function createPortalDoorway(scene, parent) {
+    var left = new BABYLON.Mesh("pilar1", scene);
+    var right = new BABYLON.Mesh("pilar2", scene);
+    var top = new BABYLON.Mesh("pilar3", scene);
+    right.position.x = 1;
+    top.position.set(0.5, 1, 0);
+    top.rotation.z = Math.PI / 2;
+
+    // One opaque emissive draw. The particle systems still have three independent mesh origins.
+    var side = { height: 2, width: 0.1, depth: 0.1 };
+    var bars = BABYLON.VertexData.CreateBox(side);
+    bars.merge([
+        BABYLON.VertexData.CreateBox(side).transform(right.computeWorldMatrix(true)),
+        BABYLON.VertexData.CreateBox({ height: 1.1, width: 0.1, depth: 0.1 }).transform(top.computeWorldMatrix(true))
+    ]);
+    bars.applyToMesh(left);
+    left.parent = right.parent = top.parent = parent;
+    left.isPickable = right.isPickable = top.isPickable = false;
+    return { left: left, right: right, top: top };
+}
+
 function routePortalMaskToGeometryDepth(target, mask) {
     var render = target.customRenderFunction;
     var surfaces = new BABYLON.SmartArray(8);
@@ -2395,18 +2416,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 occluderLeft.translate(BABYLON.Axis.Y, 3.4);
                 occluderLeft.translate(BABYLON.Axis.X, 3.5);
 
-                var pilar1 = BABYLON.MeshBuilder.CreateBox("pilar1", { height: 2, width: 0.1, depth: 0.1 }, scene);
-                var pilar2 = BABYLON.MeshBuilder.CreateBox("pilar2", { height: 2, width: 0.1, depth: 0.1 }, scene);
-                var pilar3 = BABYLON.MeshBuilder.CreateBox("pilar3", { height: 1.1, width: 0.1, depth: 0.1 }, scene);
-
-                pilar2.translate(BABYLON.Axis.X, 1, BABYLON.Space.LOCAL);
-                pilar3.addRotation(0, 0, Math.PI / 2);
-                pilar3.translate(BABYLON.Axis.Y, 1, BABYLON.Space.LOCAL);
-                pilar3.translate(BABYLON.Axis.Y, -0.5, BABYLON.Space.LOCAL);
-
-                pilar1.parent = rootPilar;
-                pilar2.parent = rootPilar;
-                pilar3.parent = rootPilar;
+                var doorway = createPortalDoorway(scene, rootPilar);
 
                 rootPilar.translate(BABYLON.Axis.Y, 1);
                 rootPilar.translate(BABYLON.Axis.X, -0.5);
@@ -2414,24 +2424,17 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 resetPortalCrossingState(currentCameraPosition());
                 tryCreatePortalAnchor(hitTest);
 
-                registerGlowMesh(pilar1);
-                registerGlowMesh(pilar2);
-                registerGlowMesh(pilar3);
-                pilar1.material = neonMaterial;
-                pilar2.material = neonMaterial;
-                pilar3.material = neonMaterial;
-                prepareStaticMeshForFastPath(pilar1);
-                prepareStaticMeshForFastPath(pilar2);
-                prepareStaticMeshForFastPath(pilar3);
+                registerGlowMesh(doorway.left);
+                doorway.left.material = neonMaterial;
 
                 var particleLoads = [];
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_TOP_FILE, scene, pilar3).catch(function (error) {
+                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_TOP_FILE, scene, doorway.top).catch(function (error) {
                     reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
                 }));
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, pilar1).catch(function (error) {
+                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, doorway.left).catch(function (error) {
                     reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
                 }));
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, pilar2).catch(function (error) {
+                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, doorway.right).catch(function (error) {
                     reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
                 }));
 
