@@ -157,6 +157,22 @@ function createPortalFloorHalo(marker, radius, tube, color) {
     return mesh;
 }
 
+function createPortalClipMeshes(scene) {
+    // Only the boolean results are rendered; their two operands need no GPU buffers.
+    var ground = BABYLON.CSG.FromVertexData(BABYLON.VertexData.CreateBox({ width: 500, depth: 500, height: 0.001 }));
+    var hole = BABYLON.CSG.FromVertexData(BABYLON.VertexData.CreateBox({ size: 2, width: 1, height: 0.01 }));
+    var occluder = ground.subtract(hole).toMesh("occluder", null, scene);
+    var occluderR = hole.subtract(ground).toMesh("occluderR", null, scene);
+    var floor = BABYLON.MeshBuilder.CreateBox("ground", { width: 7, depth: 7, height: 0.001 }, scene);
+    function panel(name) {
+        var mesh = new BABYLON.Mesh(name, scene);
+        floor.geometry.applyToMesh(mesh);
+        return mesh;
+    }
+    return { occluder, occluderR, occluderFloor: floor, occluderTop: panel("occluderTop"),
+        occluderRight: panel("occluderRight"), occluderLeft: panel("occluderLeft"), occluderback: panel("occluderback") };
+}
+
 function createPortalEncodedBitmapDecoder(nativeDecode, legacyDecode) {
     return async function (source, mimeType) {
         var isBlob = source && typeof source.arrayBuffer === "function";
@@ -1899,20 +1915,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         rootPilar.parent = rootPortal;
 
         var oclVisibility = 0.001;
-        var ground = BABYLON.MeshBuilder.CreateBox("ground", { width: 500, depth: 500, height: 0.001 }, scene);
-        var hole = BABYLON.MeshBuilder.CreateBox("hole", { size: 2, width: 1, height: 0.01 }, scene);
-
-        var groundCSG = BABYLON.CSG.FromMesh(ground);
-        var holeCSG = BABYLON.CSG.FromMesh(hole);
-        var booleanCSG = groundCSG.subtract(holeCSG);
-        var booleanRCSG = holeCSG.subtract(groundCSG);
-        var occluder = booleanCSG.toMesh("occluder", null, scene);
-        var occluderR = booleanRCSG.toMesh("occluderR", null, scene);
-        var occluderFloor = BABYLON.MeshBuilder.CreateBox("ground", { width: 7, depth: 7, height: 0.001 }, scene);
-        var occluderTop = BABYLON.MeshBuilder.CreateBox("occluderTop", { width: 7, depth: 7, height: 0.001 }, scene);
-        var occluderRight = BABYLON.MeshBuilder.CreateBox("occluderRight", { width: 7, depth: 7, height: 0.001 }, scene);
-        var occluderLeft = BABYLON.MeshBuilder.CreateBox("occluderLeft", { width: 7, depth: 7, height: 0.001 }, scene);
-        var occluderback = BABYLON.MeshBuilder.CreateBox("occluderback", { width: 7, depth: 7, height: 0.001 }, scene);
+        var { occluder, occluderR, occluderFloor, occluderTop, occluderRight, occluderLeft, occluderback } = createPortalClipMeshes(scene);
         var occluderMaterial = new BABYLON.StandardMaterial("om", scene);
         occluderMaterial.disableLighting = true;
         occluderMaterial.forceDepthWrite = true;
@@ -1924,8 +1927,6 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         occluderRight.material = occluderMaterial;
         occluderLeft.material = occluderMaterial;
         occluderback.material = occluderMaterial;
-        ground.dispose();
-        hole.dispose();
         prepareStaticMeshForFastPath(occluder);
         prepareStaticMeshForFastPath(occluderR);
         prepareStaticMeshForFastPath(occluderFloor);
