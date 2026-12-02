@@ -22,7 +22,7 @@ args.push(
   '-DCMAKE_BUILD_TYPE=Debug', '-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0',
   `-DCMAKE_OSX_SYSROOT=${execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' }).trim()}`,
   '-DBABYLON_NATIVE_BUILD_APPS=OFF', '-DBABYLON_NATIVE_BUILD_WEBGPU_TESTS=ON',
-  '-DBABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON', '-DBABYLON_NATIVE_PLUGIN_NATIVEXR=OFF',
+  '-DBABYLON_NATIVE_PLUGIN_NATIVEWGPU=ON', '-DBABYLON_NATIVE_PLUGIN_NATIVEXR=OFF',
   '-DBABYLON_NATIVE_EMBEDDING=OFF', '-DBABYLON_NATIVE_LTO_BITCODE_STATIC_LIBS=OFF',
   '-DBABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE=ON', '-DBABYLON_NATIVE_WGPU_NATIVE_RLIB=ON',
   '-DNAPI_JAVASCRIPT_ENGINE=JavaScriptCore',
@@ -47,4 +47,4 @@ for (const [name, enabled] of [
   if (!configured.split('\n').includes(`${name}:BOOL=${enabled ? 'ON' : 'OFF'}`))
     throw new Error(`Configuration changed requested sanitizer option ${name}`);
 }
-console.log(`Build: cmake --build ${destination} --target NativeWebGPUCtsRunner NativeWebGPUAsyncTests --parallel 6`);
+console.log(`Build: cmake --build ${destination} --target NativeWgpuCtsRunner NativeWgpuAsyncTests --parallel 6`);

@@ -63,6 +63,7 @@ set(SOURCES
     "Source/Tests.NativeXr.ControllerLocations.cpp"
     "Source/Tests.NativeXr.FrameCallbackQueue.cpp"
     "Source/Tests.NativeXr.GamepadSnapshot.cpp"
+    "Source/Tests.NativeXr.PointerEvent.cpp"
     "Source/Tests.NativeXr.VideoClock.cpp"
     "Source/Tests.NativeXr.VideoPixels.cpp"
     "Source/Tests.NativeXr.ReferenceSpace.cpp"
@@ -94,9 +95,9 @@ if(TARGET OpenXR::openxr_loader)
     list(APPEND UNITTEST_LIBRARIES OpenXR::openxr_loader)
 endif()
 
-# The bgfx NativeEngine tests and the NativeWebGPU tests are alternatives: a build has one
+# The bgfx NativeEngine tests and the NativeWgpu tests are alternatives: a build has one
 # graphics backend. The NativeEngine branch tracks upstream's test list so a bgfx build of this
-# tree keeps upstream's coverage; the NativeWebGPU branch is this fork's.
+# tree keeps upstream's coverage; the NativeWgpu branch is this fork's.
 if(TARGET NativeEngine)
     list(APPEND SOURCES
         "Source/Tests.BgfxCallback.cpp"
@@ -184,7 +185,7 @@ if(TARGET NativeEngine)
             "Source/RenderDoc.cpp")
         list(APPEND ADDITIONAL_COMPILE_DEFINITIONS HAS_RENDERDOC)
     endif()
-elseif(TARGET NativeWebGPU)
+elseif(TARGET NativeWgpu)
     list(APPEND SOURCES
         "Source/Tests.GraphicsWgpu.ScreenShot.cpp"
         "Source/Tests.GraphicsWgpu.FrameCompletion.cpp")
@@ -193,10 +194,10 @@ elseif(TARGET NativeWebGPU)
             "Source/Tests.GraphicsWgpu.Resolution.mm"
             "Source/MetalCppImplementation.cpp")
     endif()
-    list(APPEND UNITTEST_LIBRARIES NativeWebGPU)
+    list(APPEND UNITTEST_LIBRARIES NativeWgpu)
     list(APPEND ADDITIONAL_COMPILE_DEFINITIONS BABYLON_NATIVE_UNITTESTS_WITH_WEBGPU)
 else()
-    message(FATAL_ERROR "UnitTests requires either NativeEngine or NativeWebGPU.")
+    message(FATAL_ERROR "UnitTests requires either NativeEngine or NativeWgpu.")
 endif()
 
 if(APPLE)
@@ -231,7 +232,7 @@ target_link_libraries(UnitTests
 
 target_compile_definitions(UnitTests PRIVATE ${ADDITIONAL_COMPILE_DEFINITIONS})
 
-if(TARGET NativeXr AND TARGET NativeWebGPU)
+if(TARGET NativeXr AND TARGET NativeWgpu)
     target_sources(UnitTests PRIVATE "Source/Tests.NativeXr.SubImage.cpp")
     target_link_libraries(UnitTests PRIVATE NativeXr)
 endif()
