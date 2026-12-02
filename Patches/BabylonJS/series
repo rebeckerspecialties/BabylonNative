@@ -28,3 +28,4 @@
 0024-omit-unused-effect-layer-blur-depth.patch
 0025-count-geometry-color-outputs.patch
 0026-filter-effect-layer-draws-before-batching.patch
+0027-reuse-single-buffer-bind-groups.patch

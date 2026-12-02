@@ -367,3 +367,9 @@ Keep intermediate-mesh cleanup before testing layer membership; don't prepare
 instance batches or face orientation for excluded draws. In the placed Quest
 portal, load `Apps/scripts/diagnostics/portalGlowBatchEligibility.js` before
 the scene and require `portal-glow-batches` with `pass:true` in an untimed run.
+
+`0027-reuse-single-buffer-bind-groups.patch` backports
+[Babylon.js #19298](https://github.com/BabylonJS/Babylon.js/pull/19298).
+A whole-set miss still rebuilds a changed mesh binding without rebuilding an
+identical view binding. Remove this patch when the pinned engine passes the
+packaged same-view/changed-view check without it.
