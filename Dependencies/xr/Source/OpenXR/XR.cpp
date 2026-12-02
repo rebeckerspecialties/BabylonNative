@@ -602,11 +602,18 @@ namespace xr
                 }
                 viewSwapchain.Width = std::min(viewSwapchain.Width, viewSwapchain.MaxApplicationExtent.Width);
                 viewSwapchain.Height = std::min(viewSwapchain.Height, viewSwapchain.MaxApplicationExtent.Height);
+                // Diagnostic only, and read once per session, here: the swapchain keeps this extent.
                 char directWidth[PROP_VALUE_MAX]{};
                 if (__system_property_get("debug.babylon.xr_direct_width", directWidth) > 0)
                 {
                     const auto extent = DirectProjectionExtent({viewSwapchain.Width, viewSwapchain.Height},
                         viewSwapchain.MaxApplicationExtent, directWidth);
+                    const bool applied = extent.Width != viewSwapchain.Width || extent.Height != viewSwapchain.Height;
+                    __android_log_print(applied ? ANDROID_LOG_WARN : ANDROID_LOG_INFO, "BabylonNative",
+                        "debug.babylon.xr_direct_width=%s %s: projection extent %ux%u (recommended %ux%u, limit %ux%u)",
+                        directWidth, applied ? "applied" : "not applied", extent.Width, extent.Height,
+                        viewSwapchain.Width, viewSwapchain.Height,
+                        viewSwapchain.MaxApplicationExtent.Width, viewSwapchain.MaxApplicationExtent.Height);
                     viewSwapchain.Width = extent.Width;
                     viewSwapchain.Height = extent.Height;
                 }

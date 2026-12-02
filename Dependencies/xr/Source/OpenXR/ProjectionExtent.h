@@ -28,14 +28,20 @@ namespace xr
         };
         return {dimension(recommended.Width, maximum.Width), dimension(recommended.Height, maximum.Height)};
     }
-    // Unset or invalid qualification overrides leave the runtime recommendation intact.
+
+    // Diagnostic override of the projection width, in pixels, for qualifying a direct-presentation
+    // extent. The height follows the recommended aspect ratio. The result is either exactly the
+    // width asked for or the unchanged recommendation: an unset, malformed or zero value, or one
+    // whose width or height would exceed the runtime's limit, is not applied in part.
     inline ProjectionExtent DirectProjectionExtent(ProjectionExtent recommended, ProjectionExtent maximum, std::string_view width)
     {
         uint32_t pixels{};
-        if (width.empty() || !recommended.Width) return recommended;
+        if (width.empty() || !recommended.Width || !recommended.Height) return recommended;
         const auto end = width.data() + width.size();
         const auto parsed = std::from_chars(width.data(), end, pixels);
         if (parsed.ec != std::errc{} || parsed.ptr != end || !pixels || pixels > maximum.Width) return recommended;
-        return ScaleProjectionExtent(recommended, maximum, double(pixels) / recommended.Width);
+        const uint64_t height = std::max<uint64_t>(1, uint64_t{pixels} * recommended.Height / recommended.Width);
+        if (height > maximum.Height) return recommended;
+        return {pixels, static_cast<uint32_t>(height)};
     }
 }
