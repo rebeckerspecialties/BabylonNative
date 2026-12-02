@@ -6,6 +6,7 @@
 #include <XR.h>
 
 #include "XRGPUSubImage.h"
+#include "GamepadSnapshot.h"
 
 #include <algorithm>
 #include <map>
@@ -49,12 +50,14 @@ namespace Babylon
             void InitializeXrLayer(Napi::Object layer);
 
             bool IsWebGPUFeatureEnabled() const;
+            bool IsSpaceWarpEnabled() const { return m_warpEnabled; }
             bool IsLayersFeatureEnabled() const;
             bool IsCurrentAnimationFrame(const Napi::Object& frame) const;
             bool IsInAnimationCallback() const { return m_inAnimationCallback; }
             bool IsCurrentView(const Napi::Object& view) const;
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
             std::shared_ptr<xr::System::Session> PlatformSession() const { return m_rateSession.lock(); }
+            void UpdateProjectionFoveation(const Babylon::XRProjectionLayer& layer);
             XRGPUSubImageData AcquireLayerTexture(uint64_t id, uint32_t width, uint32_t height, uint32_t slices,
                 const std::string& format, uint32_t usage, const std::string& depth);
             bool IsCompositionLayerActive(const Napi::Object&) const;
@@ -82,7 +85,9 @@ namespace Babylon
             Napi::ObjectReference m_endPromise{};
             Plugins::XRFrame& m_xrFrame;
             Napi::ObjectReference m_jsXRFrame{};
-            uint32_t m_timestamp{ 0 };
+            uint32_t m_nextAnimationHandle{};
+            std::chrono::steady_clock::time_point m_clockOrigin{std::chrono::steady_clock::now()};
+            double m_originMilliseconds{}, m_frameMilliseconds{};
             Napi::ObjectReference m_renderState{};
             Napi::ObjectReference m_pendingRenderState{};
             Napi::ObjectReference m_pendingProjectionLayer{};
@@ -93,12 +98,23 @@ namespace Babylon
             float m_depthNear{0.1f};
             float m_depthFar{1000.0f};
             bool m_webGPUFeatureEnabled{};
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+            bool m_warpRequested{}, m_warpRequired{};
+#endif
+            bool m_warpEnabled{};
             std::vector<std::string> m_enabledFeatures{};
+            std::shared_ptr<float> m_localFloorHeight;
 
             std::vector<std::pair<std::string, Napi::FunctionReference>> m_eventNamesAndCallbacks{};
 
             Napi::Reference<Napi::Array> m_jsInputSources{};
-            std::map<xr::System::Session::Frame::InputSource::Identifier, Napi::ObjectReference> m_idToInputSource{};
+            struct InputSourceState
+            {
+                Napi::ObjectReference Object;
+                GamepadSnapshot Gamepad;
+                const xr::System::Session::Frame::InputSource* SpaceOwner{};
+            };
+            std::map<xr::System::Session::Frame::InputSource::Identifier, InputSourceState> m_idToInputSource{};
             Napi::ObjectReference m_jsEyeTrackedSource{};
             std::vector<xr::System::Session::Frame::InputSource::Identifier> m_activeSelects{};
             std::vector<xr::System::Session::Frame::InputSource::Identifier> m_activeSqueezes{};

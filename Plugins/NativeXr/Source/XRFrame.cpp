@@ -77,7 +77,7 @@ namespace Babylon
             m_jsJointPose.Set("transform", m_jsTransform.Value());
         }
 
-        void XRFrame::Update(const Napi::Env& env, const std::shared_ptr<const xr::System::Session::Frame>& frame, uint32_t timestamp)
+        void XRFrame::Update(const Napi::Env& env, const std::shared_ptr<const xr::System::Session::Frame>& frame, double timestamp)
         {
             // Store off a pointer to the frame so that the viewer pose can be updated later. We cannot
             // update the viewer pose here because we don't yet know the desired reference space.
@@ -196,7 +196,7 @@ namespace Babylon
             }
             auto* referenceSpace = XRReferenceSpace::Unwrap(space);
             std::optional<xr::Pose> inverse;
-            if (referenceSpace && (referenceSpace->GetTransform() || referenceSpace->IsViewer()))
+            if (referenceSpace && (referenceSpace->HasOffset() || referenceSpace->IsViewer()))
                 inverse = InvertPose(referenceSpace->OriginInNativeFrame(ViewerOrigin()));
             m_jsXRViewerPose = Napi::Persistent(XRViewerPose::New(info));
             m_viewerPoseSpace = Napi::Persistent(space);
@@ -245,7 +245,7 @@ namespace Babylon
                 const auto* address = value.As<Napi::External<void>>().Data();
                 for (const auto& source : m_frame->InputSources)
                 {
-                    if (!source.TrackedThisFrame)
+                    if (!source.TrackedThisFrame || source.HasUnavailableControllerPose(address))
                     {
                         continue;
                     }
@@ -277,7 +277,24 @@ namespace Babylon
         Napi::Value XRFrame::GetPoseData(const Napi::CallbackInfo& info)
         {
             auto* referenceSpace = XRReferenceSpace::Unwrap(info[1].As<Napi::Object>());
-            const auto& space = *info[0].As<Napi::External<xr::Space>>().Data();
+            if (!info[0].IsExternal())
+            {
+                if (!m_poseAccess || !m_frame) return Napi::Boolean::New(info.Env(), false);
+                const auto space = LocateSpace(info[0]);
+                if (!space || !referenceSpace) return Napi::Boolean::New(info.Env(), false);
+                const auto pose = ComposePoses(InvertPose(referenceSpace->OriginInNativeFrame(ViewerOrigin())), *space);
+                auto vectors = info[2].As<Napi::ArrayBuffer>();
+                auto matrix = info[3].As<Napi::ArrayBuffer>();
+                m_transform.Update(xr::Space{pose}, vectors, matrix, false);
+                return Napi::Boolean::New(info.Env(), true);
+            }
+            const auto* address = info[0].As<Napi::External<xr::Space>>().Data();
+            if (!m_frame || std::any_of(m_frame->InputSources.begin(), m_frame->InputSources.end(),
+                [address](const auto& source) { return source.HasUnavailableControllerPose(address); }))
+            {
+                return Napi::Boolean::New(info.Env(), false);
+            }
+            const auto& space = *address;
             auto vectorBuffer = info[2].As<Napi::ArrayBuffer>();
             auto matrixBuffer = info[3].As<Napi::ArrayBuffer>();
             m_transform.Update(xr::Space{referenceSpace->GetPoseInReferenceSpace(space.Pose)}, vectorBuffer, matrixBuffer, false);
@@ -470,8 +487,15 @@ namespace Babylon
             // Pass the world information object back to the caller.
             worldInformationObj.Set("detectedPlanes", planeSet);
 
-            if (m_meshSet)
+            if (m_frame)
             {
+                if (m_meshSet.IsEmpty())
+                {
+                    auto meshes = info.Env().Global().Get("Set").As<Napi::Function>().New({});
+                    for (const auto& entry : m_trackedMeshes)
+                        meshes.Get("add").As<Napi::Function>().Call(meshes, {entry.second.Value()});
+                    m_meshSet = Napi::Persistent(meshes);
+                }
                 worldInformationObj.Set("detectedMeshes", m_meshSet.Value());
             }
 
@@ -520,7 +544,7 @@ namespace Babylon
             }
         }
 
-        void XRFrame::UpdatePlanes(const Napi::Env& env, uint32_t timestamp)
+        void XRFrame::UpdatePlanes(const Napi::Env& env, double timestamp)
         {
             // First loop over the list of updated planes, check if they exist in our map if not create them otherwise update them.
             for (auto planeID : m_frame->UpdatedPlanes)
@@ -554,7 +578,7 @@ namespace Babylon
             }
         }
 
-        void XRFrame::UpdateMeshes(const Napi::Env& env, uint32_t timestamp)
+        void XRFrame::UpdateMeshes(const Napi::Env& env, double timestamp)
         {
             for (auto meshID : m_frame->UpdatedMeshes)
             {
@@ -582,12 +606,8 @@ namespace Babylon
                 m_trackedMeshes.erase(meshID);
             }
 
-            // Create a new mesh set every frame, detected meshes are assumed immutable
-            m_meshSet = Napi::Persistent(env.Global().Get("Set").As<Napi::Function>().New({}));
-            for (const auto& [meshID, meshNapiValue] : m_trackedMeshes)
-            {
-                m_meshSet.Value().Get("add").As<Napi::Function>().Call(m_meshSet.Value(), { meshNapiValue.Value() });
-            }
+            // Materialize the new snapshot only if script requests worldInformation.
+            m_meshSet.Reset();
         }
 
         void XRFrame::UpdateImageTrackingResults(const Napi::Env& env)
