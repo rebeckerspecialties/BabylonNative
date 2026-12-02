@@ -115,6 +115,7 @@ set(SCRIPTS
     "Scripts/native_xr_wgpu_smoke.js"
     "Scripts/webgpu_smoke.js"
     "Scripts/RobotoSlab.ttf"
+    "Scripts/dawn_playground.js"
     "Scripts/config.json"
     "Scripts/config.dawn-webgpu.json"
     "Scripts/config.dawn-webgpu.provenance.json"
@@ -279,9 +280,10 @@ target_include_directories(Playground PRIVATE ".")
 
 # The Embedding layer links and initializes the full canonical set of
 # polyfills/plugins (Blob, Canvas, Console, File, GraphicsDevice, the
-# Native* plugins, ScriptLoader, ShaderCache, the polyfills, etc.) and
-# forwards them transitively, so the Playground only needs to list the
-# libraries it consumes directly:
+# Native* plugins — including NativeWebGPU when BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+# is ON — ScriptLoader, ShaderCache, the polyfills, etc.) and forwards them
+# transitively, so the Playground only needs to list the libraries it consumes
+# directly:
 #   - Embedding : the Runtime + View API the host is built on.
 #   - TestUtils : <Babylon/Plugins/TestUtils.h> used by Win32/X11 --test mode.
 target_link_libraries(Playground
@@ -355,6 +357,15 @@ if(APPLE)
                 "${STORYBOARD}"
             VERBATIM)
     endif()
+endif()
+
+if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU AND WIN32 AND EXISTS "$ENV{SystemRoot}/System32/d3dcompiler_47.dll")
+    # Dawn's D3D12 backend dynamically loads d3dcompiler_47.dll (FXC). The
+    # Windows SDK ships a stub placeholder on PATH, so copy the real System32 DLL
+    # beside the exe to guarantee RequestDevice succeeds.
+    add_custom_command(TARGET Playground POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$ENV{SystemRoot}/System32/d3dcompiler_47.dll" "$<TARGET_FILE_DIR:Playground>"
+        COMMENT "Copying d3dcompiler_47.dll for Dawn")
 endif()
 
 if(ANGLE_LIBEGL)

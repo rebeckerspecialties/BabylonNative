@@ -54,7 +54,10 @@ namespace Napi
   // garbage collection, so it must only queue the task. The task must run on the JavaScript thread
   // with the context entered, and never after Detach, which runs whatever is still queued. Without
   // postTask, queued finalizers run only at Detach.
-  Napi::Env Attach(v8::Local<v8::Context>, std::function<void(std::function<void()>)> postTask = {});
+  Napi::Env Attach(v8::Local<v8::Context>, std::function<void(std::function<void()>)> postTask);
+
+  // Standalone attach: queued finalizers run only at Detach.
+  Napi::Env Attach(v8::Local<v8::Context>);
 
   void Detach(Napi::Env);
 

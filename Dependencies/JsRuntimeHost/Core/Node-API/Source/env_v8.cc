@@ -180,6 +180,12 @@ namespace
 
 namespace Napi
 {
+  Env Attach(v8::Local<v8::Context> context)
+  {
+    // second argument is module version
+    return {new napi_env__(context, NAPI_VERSION)};
+  }
+
   Env Attach(v8::Local<v8::Context> context, std::function<void(std::function<void()>)> postTask)
   {
     if (!postTask)
