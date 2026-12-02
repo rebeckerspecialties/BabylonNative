@@ -278,7 +278,9 @@ option(BABYLON_NATIVE_POLYFILL_CUBETEXTURE "Include Babylon Native Polyfill Cube
 if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
     message(FATAL_ERROR "BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU (Dawn) cannot be combined with "
         "BABYLON_NATIVE_PLUGIN_NATIVEWGPU (wgpu-native): both install navigator.gpu. "
-        "This branch always builds NativeWgpu; build upstream master for the Dawn plugin.")
+        "This branch always builds NativeWgpu; build upstream master for the Dawn plugin. "
+        "A build directory configured before the NativeWgpu rename caches this option as ON: "
+        "reconfigure it with -DBABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=OFF.")
 endif()
 
 # NativeWebGPU and NativeEngine may both be built so NativeEngine-dependent tools
