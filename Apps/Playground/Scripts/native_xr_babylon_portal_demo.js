@@ -199,6 +199,39 @@ function createPortalWorldScheduler(scene, load, onError) {
     };
 }
 
+function createPortalCrossingTracker(halfWidth, halfHeight, hysteresis) {
+    var previous = new BABYLON.Vector3();
+    var stableSide = 0;
+    var crossedOpening = false;
+    return {
+        inside: false,
+        frontSign: 0,
+        update: function (point) {
+            if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.z)) {
+                stableSide = 0;
+                crossedOpening = false;
+                return this.inside;
+            }
+            // Record where the head crossed the plane, then wait until it leaves the jitter band.
+            if (stableSide && stableSide * previous.z >= 0 && stableSide * point.z < 0) {
+                var t = previous.z / (previous.z - point.z);
+                var x = previous.x + (point.x - previous.x) * t;
+                var y = previous.y + (point.y - previous.y) * t;
+                crossedOpening = Math.abs(x) <= halfWidth && Math.abs(y) <= halfHeight;
+            }
+            if (Math.abs(point.z) > hysteresis) {
+                var side = Math.sign(point.z);
+                if (!this.frontSign) this.frontSign = side;
+                if (stableSide && side !== stableSide && crossedOpening) this.inside = side !== this.frontSign;
+                stableSide = side;
+                crossedOpening = false;
+            }
+            previous.set(point.x, point.y, point.z);
+            return this.inside;
+        }
+    };
+}
+
 function createPortalDoorway(scene, parent) {
     var left = new BABYLON.Mesh("pilar1", scene);
     var right = new BABYLON.Mesh("pilar2", scene);
@@ -2036,11 +2069,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var nativePoseLogTime = 0;
         var nativeOccluderMode = "";
         var nativeMarkerVisible = false;
-        var portalInside = false;
-        var portalFrontSideSign = 1;
-        var portalLastSignedDistance = null;
-        var portalLastLocalCoordinates = { x: 0, y: 0, z: 0 };
-        var portalLastInAperture = false;
+        var portalLastLocalCoordinates = new BABYLON.Vector3();
         var portalMeshDiagnosticLogged = false;
         var portalMeshDiagnosticFrames = 0;
         var portalPlaneCenter = new BABYLON.Vector3();
@@ -2054,7 +2083,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var portalYaw = 0;
         var portalHalfWidth = 0.62;
         var portalHalfHeight = 1.08;
-        var portalCrossingHysteresis = 0.05;
+        var crossing = createPortalCrossingTracker(portalHalfWidth, portalHalfHeight, 0.05);
         var markerSettleFrameTarget = Number(globalThis.__nativeArPortalMarkerSettleFrames || 24);
         var markerSettleDistanceMeters = Number(globalThis.__nativeArPortalMarkerSettleDistanceMeters || 0.018);
         var nativeInvertOccluderSide = globalThis.__nativeArPortalInvertOccluderSide !== false;
@@ -2125,54 +2154,14 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             portalPlaneCenter.z += (portalUp.z * 1.0) + (portalNormal.z * 0.05);
         }
 
-        function portalLocalCoordinates(position) {
+        function updatePortalInsideState(position) {
+            if (!position) return crossing.update(null);
             updatePortalPlaneFrame();
-            if (!position) {
-                return { x: 0, y: 0, z: 0 };
-            }
-
-            return {
-                x: ((Number(position.x || 0) - portalPlaneCenter.x) * portalRight.x) +
-                    ((Number(position.y || 0) - portalPlaneCenter.y) * portalRight.y) +
-                    ((Number(position.z || 0) - portalPlaneCenter.z) * portalRight.z),
-                y: ((Number(position.x || 0) - portalPlaneCenter.x) * portalUp.x) +
-                    ((Number(position.y || 0) - portalPlaneCenter.y) * portalUp.y) +
-                    ((Number(position.z || 0) - portalPlaneCenter.z) * portalUp.z),
-                z: ((Number(position.x || 0) - portalPlaneCenter.x) * portalNormal.x) +
-                    ((Number(position.y || 0) - portalPlaneCenter.y) * portalNormal.y) +
-                    ((Number(position.z || 0) - portalPlaneCenter.z) * portalNormal.z)
-            };
-        }
-
-        function resetPortalCrossingState(cameraPosition) {
-            var local = portalLocalCoordinates(cameraPosition);
-            portalInside = false;
-            portalFrontSideSign = local.z >= 0 ? 1 : -1;
-            portalLastSignedDistance = local.z;
-            portalLastLocalCoordinates = local;
-            portalLastInAperture = Math.abs(local.x) <= portalHalfWidth && Math.abs(local.y) <= portalHalfHeight;
-            reportStatus("native-xr-portal:crossing-reset:local=" + formatVector3(local) +
-                ":frontSign=" + String(portalFrontSideSign) +
-                ":invertOccluder=" + String(nativeInvertOccluderSide));
-        }
-
-        function updatePortalInsideState(cameraPosition) {
-            var local = portalLocalCoordinates(cameraPosition);
-            var inAperture = Math.abs(local.x) <= portalHalfWidth && Math.abs(local.y) <= portalHalfHeight;
-            if (portalLastSignedDistance !== null && inAperture) {
-                var previousRelativeSide = portalFrontSideSign * portalLastSignedDistance;
-                var currentRelativeSide = portalFrontSideSign * local.z;
-                if (!portalInside && previousRelativeSide > portalCrossingHysteresis && currentRelativeSide < -portalCrossingHysteresis) {
-                    portalInside = true;
-                } else if (portalInside && previousRelativeSide < -portalCrossingHysteresis && currentRelativeSide > portalCrossingHysteresis) {
-                    portalInside = false;
-                }
-            }
-
-            portalLastSignedDistance = local.z;
-            portalLastLocalCoordinates = local;
-            portalLastInAperture = inAperture;
-            return portalInside;
+            var dx = position.x - portalPlaneCenter.x, dz = position.z - portalPlaneCenter.z;
+            // Portal orientation is yaw-only, so its up axis remains world +Y.
+            portalLastLocalCoordinates.set(dx * portalRight.x + dz * portalRight.z, position.y - portalPlaneCenter.y,
+                dx * portalNormal.x + dz * portalNormal.z);
+            return crossing.update(portalLastLocalCoordinates);
         }
 
         function tryCreatePortalAnchor(hitResult) {
@@ -2421,7 +2410,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 rootPilar.translate(BABYLON.Axis.Y, 1);
                 rootPilar.translate(BABYLON.Axis.X, -0.5);
                 rootPilar.translate(BABYLON.Axis.Z, 0.05);
-                resetPortalCrossingState(currentCameraPosition());
+                updatePortalInsideState(currentCameraPosition());
+                reportStatus("native-xr-portal:crossing-reset:local=" + formatVector3(portalLastLocalCoordinates) +
+                    ":frontSign=" + String(crossing.frontSign) + ":invertOccluder=" + String(nativeInvertOccluderSide));
                 tryCreatePortalAnchor(hitTest);
 
                 registerGlowMesh(doorway.left);
@@ -2444,7 +2435,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 }
 
                 applyMarkerVisibility(false);
-                applyPortalOcclusionForInsideState(portalInside);
+                applyPortalOcclusionForInsideState(crossing.inside);
                 showPlacedWorld();
                 schedulePortalWorld();
                 Promise.all(particleLoads).then(function () {
@@ -2601,8 +2592,8 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                         ":viewer=" + formatVector3(nativeViewerPosePosition) +
                         ":portal=" + formatVector3(portalPosition) +
                         ":portalLocal=" + formatVector3(portalLastLocalCoordinates) +
-                        ":inAperture=" + String(portalLastInAperture) +
-                        ":portalInside=" + String(portalInside));
+                        ":inAperture=" + String(Math.abs(portalLastLocalCoordinates.x) <= portalHalfWidth && Math.abs(portalLastLocalCoordinates.y) <= portalHalfHeight) +
+                        ":portalInside=" + String(crossing.inside));
                 }
             }
 
