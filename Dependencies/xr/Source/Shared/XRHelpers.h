@@ -1,41 +1,29 @@
 #pragma once
 #include <XR.h>
+#include <algorithm>
+#include <cmath>
 
 namespace xr
 {
-    /**
-    * Compare two poses and determine if there is a meaningful difference between them.
-    **/
-    constexpr float FLOAT_COMPARISON_THRESHOLD = 0.02f;
-    bool PoseWasMeaningfullyUpdated(const Pose& lhs, const Pose& rhs)
+    inline bool UpdateTrackedPlane(System::Session::Frame::Plane& plane, const Pose& center, std::vector<float>& polygon,
+        PolygonFormat format, bool classificationChanged)
     {
-        return abs(lhs.Position.X - rhs.Position.X) > FLOAT_COMPARISON_THRESHOLD
-            || abs(lhs.Position.Y - rhs.Position.Y) > FLOAT_COMPARISON_THRESHOLD
-            || abs(lhs.Position.Z - rhs.Position.Z) > FLOAT_COMPARISON_THRESHOLD
-            || abs(lhs.Orientation.X - rhs.Orientation.X) > FLOAT_COMPARISON_THRESHOLD
-            || abs(lhs.Orientation.Y - rhs.Orientation.Y) > FLOAT_COMPARISON_THRESHOLD
-            || abs(lhs.Orientation.Z - rhs.Orientation.Z) > FLOAT_COMPARISON_THRESHOLD
-            || abs(lhs.Orientation.W - rhs.Orientation.W) > FLOAT_COMPARISON_THRESHOLD;
-    }
-
-    bool CheckIfPlaneWasUpdated(xr::System::Session::Frame::Plane& existingPlane, std::vector<float>& newPolygon, Pose& newCenter)
-    {
-        // First check if the center has changed, or the polygon size has changed.
-        if (PoseWasMeaningfullyUpdated(existingPlane.Center, newCenter)
-            || existingPlane.Polygon.size() != newPolygon.size())
+        const auto withinTolerance = [](float a, float b) { return std::abs(a - b) <= 0.02f; };
+        const Pose& old = plane.Center;
+        const bool samePose = withinTolerance(old.Position.X, center.Position.X) && withinTolerance(old.Position.Y, center.Position.Y) &&
+            withinTolerance(old.Position.Z, center.Position.Z) && withinTolerance(old.Orientation.X, center.Orientation.X) &&
+            withinTolerance(old.Orientation.Y, center.Orientation.Y) && withinTolerance(old.Orientation.Z, center.Orientation.Z) &&
+            withinTolerance(old.Orientation.W, center.Orientation.W);
+        if (samePose && plane.PolygonFormat == format &&
+            std::equal(plane.Polygon.begin(), plane.Polygon.end(), polygon.begin(), polygon.end(), withinTolerance))
         {
-            return true;
+            // A new floor label still needs a plane update, even if the boundary did not move.
+            return classificationChanged;
         }
-
-        // Next loop over the polygon and check if any points have meaningfully changed.
-        for (size_t i = 0; i < newPolygon.size(); i++)
-        {
-            if (abs(existingPlane.Polygon[i] - newPolygon[i]) > FLOAT_COMPARISON_THRESHOLD)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        plane.Center = center;
+        plane.Polygon.swap(polygon);
+        plane.PolygonFormat = format;
+        plane.PolygonSize = plane.Polygon.size() / (format == PolygonFormat::XZ ? 2 : 3);
+        return true;
     }
 }

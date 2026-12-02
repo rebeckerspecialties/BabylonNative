@@ -61,6 +61,7 @@ set(SOURCES
     "Source/Tests.Embedding.AnimationFrameGate.cpp"
     "Source/Tests.NativeXr.Compositor.cpp"
     "Source/Tests.NativeXr.ControllerLocations.cpp"
+    "Source/Tests.NativeXr.PlaneUpdates.cpp"
     "Source/Tests.NativeXr.FrameCallbackQueue.cpp"
     "Source/Tests.NativeXr.GamepadSnapshot.cpp"
     "Source/Tests.NativeXr.PointerEvent.cpp"

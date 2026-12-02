@@ -387,7 +387,16 @@ Neither control ships. A partial Babylon submesh needs explicit bounds when
 it stops borrowing the bounds of its whole mesh.
 
 For a Quest APK, pass the full output of `sh Apps/scripts/runPortalAr.sh print:quest1`
-as the Gradle `playgroundDefaultArgs` property. Plain `assembleRelease` packages
+as the Gradle `playgroundDefaultArgs` property. First run
+`node Apps/scripts/buildBabylonBundle.mjs --install --source /path/to/Babylon.js`.
+The Portal Release gate opens the final APK, checks its UMD and accessor receipt
+against the patch series, and exercises same-view reuse and changed-view isolation.
+To A/B [Babylon.js #19298](https://github.com/BabylonJS/Babylon.js/pull/19298)
+in one installed APK, insert `Apps/scripts/diagnostics/portalOriginalViewBindings.js`
+as a device file URL before the scene script for the control only. It leaves
+the whole-set cache enabled. Keep the launch preset, placement and camera pose
+matched; creation counts are first-render evidence, not sustained FPS.
+Plain `assembleRelease` packages
 the GLB too but launches the flat smoke scene; verify from the launcher without extras.
 At the settled desk pose, 24 late frames had median callback CPU 47.8 ms and
 70.8 ms inside projection release (70.9 ms total after JS); OpenXR end took
@@ -601,6 +610,20 @@ bit with one native multiview pass, with nonempty, distinct silhouettes.
 The live portal still renders two passes. This diagnostic does not qualify
 alpha cutouts, the portal mask, AO sampling or the full-scene frame budget.
 
+The three emissive doorway bars use one mesh; particles retain three distinct
+emitter poses. Run `node --test Apps/scripts/testNativeXrPortalDoorway.mjs`.
+For GPU validation, load `Apps/scripts/diagnostics/portalDoorwayPixels.js`
+after the portal script. On XS Max, all 12 offscreen RGBA8 images at 256x256
+(three poses, two eyes, glow off/on) matched the original three-mesh geometry
+byte for byte. Native draws fell from 3 to 1 without glow, 11 to 7 with it.
+These are isolated doorway counts, not Quest frame-time measurements.
+
+For the loading hitch, append `Apps/scripts/diagnostics/portalLightReceivers.js`
+to the portal script. This non-AR replay checks all 135 light receivers in the
+real Hill Valley GLB. On XS Max, building the include list before assigning it
+reduced median CPU time per fill light from 8.02 to 0.106 ms (eight samples per
+path, alternating order). This is a one-time lighting cost, not frame time.
+
 **Opaque geometry replay (desk diagnostic, not a launcher option):** append
 `Apps/scripts/diagnostics/portalOpaqueGeometryReplay.js` after the GT-VBAO
 preludes. This retains the original Babylon pipelines and GPU buffers. Require
@@ -641,6 +664,15 @@ portable WGSL; do not attribute the reported headset flashes to this probe.
 **December 1 Quest AR preset.** Request 60 Hz when the AR session advertises it;
 confirm the actual VrApi denominator (not just a resolved request). Passthrough
 is compositor-owned; this does not select the physical camera sensor rate.
+For placement, distinguish `auto-place:settled-hit-test` (hit matched to a
+detected floor), `auto-place:bounded-floor-ray` (plane detection without a
+hit-test grant), and `auto-place:tracked-reference-floor` (calibration only).
+Both detected-floor routes locate the plane in the current frame; a cached
+polygon is not evidence of a current pose. An empty room model must not fall
+back to calibration. Android OpenXR does not yet query or report scene planes:
+on this Quest 1 the scene-declared build advertised FB scene and entity query,
+but not EXT plane detection. The physical timings below used calibration,
+not a queried semantic floor.
 VR is unchanged. Only the Quest 1 separate-eye preset raises contact strength
 from 0.42 to 1.2 and filters 1520x1680 town color into each 1216x1344 eye.
 AO geometry, kernel, output size, authored meshes and particles are unchanged.
