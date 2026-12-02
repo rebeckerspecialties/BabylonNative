@@ -602,6 +602,14 @@ namespace xr
                 }
                 viewSwapchain.Width = std::min(viewSwapchain.Width, viewSwapchain.MaxApplicationExtent.Width);
                 viewSwapchain.Height = std::min(viewSwapchain.Height, viewSwapchain.MaxApplicationExtent.Height);
+                char directWidth[PROP_VALUE_MAX]{};
+                if (__system_property_get("debug.babylon.xr_direct_width", directWidth) > 0)
+                {
+                    const auto extent = DirectProjectionExtent({viewSwapchain.Width, viewSwapchain.Height},
+                        viewSwapchain.MaxApplicationExtent, directWidth);
+                    viewSwapchain.Width = extent.Width;
+                    viewSwapchain.Height = extent.Height;
+                }
 
                 auto swapchainCreateInfo = MakeXr<XrSwapchainCreateInfo>(XR_TYPE_SWAPCHAIN_CREATE_INFO);
                 swapchainCreateInfo.usageFlags =
