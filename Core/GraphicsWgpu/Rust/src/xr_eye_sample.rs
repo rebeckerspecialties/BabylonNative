@@ -19,6 +19,33 @@ pub(super) enum Target {
     StereoArray(u64),
 }
 
+/// No resolve pass exists for direct presentation. Only accept draws to the
+/// two distinct slices that were actually released by this frame.
+pub(super) fn direct(passes: &[(Target, bool)], released: &[Target]) -> bool {
+    let [left @ Target::Slice(l, _), right @ Target::Slice(r, _)] = released else {
+        return false;
+    };
+    // A pair of unrelated direct mono layers does not establish a stereo pair.
+    if l != r
+        || !released.contains(&Target::Slice(*l, 0))
+        || !released.contains(&Target::Slice(*l, 1))
+        || passes.is_empty()
+    {
+        return false;
+    }
+    if passes
+        .iter()
+        .all(|p| *p == (Target::StereoArray(*l), false))
+    {
+        return true;
+    }
+    passes.contains(&(*left, false))
+        && passes.contains(&(*right, false))
+        && passes
+            .iter()
+            .all(|(id, resolve)| !resolve && released.contains(id))
+}
+
 pub(super) fn complete(passes: &[(Target, bool)]) -> bool {
     use Target::*;
     if let Some(id) = passes.iter().find_map(|&(target, _)| match target {
@@ -30,7 +57,13 @@ pub(super) fn complete(passes: &[(Target, bool)]) -> bool {
         return passes.iter().all(|&(target, resolve)| match target {
             StereoArray(t) => t == id && !resolve,
             Slice(t, layer) => t == id && layer < 2 && resolve,
-        }) && (0..2).all(|layer| passes.iter().filter(|&&p| p == (Slice(id, layer), true)).count() == 1);
+        }) && (0..2).all(|layer| {
+            passes
+                .iter()
+                .filter(|&&p| p == (Slice(id, layer), true))
+                .count()
+                == 1
+        });
     }
     stereo(passes)
 }
@@ -58,6 +91,32 @@ pub(super) fn milliseconds<K>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_stereo_requires_draws_to_the_released_eyes() {
+        use Target::*;
+        let l = Slice(8, 0);
+        let r = Slice(8, 1);
+        let other = Slice(12, 0);
+        for (views, draws) in [([l, r], vec![l, r, l]), ([l, r], vec![StereoArray(8)])] {
+            assert!(direct(
+                &draws.into_iter().map(|t| (t, false)).collect::<Vec<_>>(),
+                &views
+            ));
+        }
+        for draws in [
+            vec![],
+            vec![(l, false)],
+            vec![(other, false), (r, false)],
+            vec![(l, false), (r, true)],
+            vec![(StereoArray(8), false), (l, false)],
+        ] {
+            assert!(!direct(&draws, &[l, r]));
+        }
+        for views in [vec![], vec![l], vec![l, l], vec![l, r, other]] {
+            assert!(!direct(&[(l, false), (r, false)], &views));
+        }
+        assert!(!direct(&[(l, false), (other, false)], &[l, other]));
+    }
     #[test]
     fn layered_pass_is_one_timestamp_pair_covering_both_resolved_slices() {
         use Target::*;

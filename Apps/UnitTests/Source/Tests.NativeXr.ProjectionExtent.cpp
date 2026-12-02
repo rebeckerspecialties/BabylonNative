@@ -1,6 +1,21 @@
 #include "../../../Dependencies/xr/Source/OpenXR/ProjectionExtent.h"
+#include "../../../Dependencies/xr/Source/OpenXR/QualificationEyeSize.h"
 #include <gtest/gtest.h>
 #include <limits>
+
+TEST(NativeXrProjectionExtent, QualificationScalesOnlyTheCompositorExtent)
+{
+    const xr::ProjectionExtent base{1216, 1344}, maximum{4096, 4096};
+    EXPECT_EQ(xr::QualificationEyeSize(base, maximum, "").Width, base.Width);
+    const auto qualified = xr::QualificationEyeSize(base, maximum, "2048");
+    EXPECT_EQ(qualified.Width, 2048u);
+    EXPECT_EQ(qualified.Height, 2263u);
+    EXPECT_EQ(xr::QualificationEyeSize(base, {4096, 1344}, "2048").Width, base.Width);
+    for (const auto invalid : {"0", "-1", "2x", "9999999999999"})
+    {
+        EXPECT_THROW(xr::QualificationEyeSize(base, maximum, invalid), std::invalid_argument);
+    }
+}
 
 TEST(NativeXrProjectionExtent, PreservesAspectWhenEitherLimitBinds)
 {

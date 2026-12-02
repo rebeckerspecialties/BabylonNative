@@ -23,7 +23,8 @@ const PAIRS: u32 = 16;
 struct Sample {
     set: wgpu::QuerySet,
     passes: Vec<(crate::xr_eye_sample::Target, bool)>,
-    invalid: bool,
+    direct: Vec<crate::xr_eye_sample::Target>,
+    rejected: u8,
 }
 
 pub(super) struct Timer {
@@ -31,6 +32,7 @@ pub(super) struct Timer {
     frame: u64,
     sample: Option<Sample>,
     busy: Arc<AtomicBool>,
+    reported: u8,
 }
 
 impl Default for Timer {
@@ -45,11 +47,33 @@ impl Default for Timer {
             frame: 0,
             sample: None,
             busy: Default::default(),
+            reported: 0,
         }
     }
 }
 
 impl Timer {
+    pub(super) fn direct_release(&mut self, id: u64, layers: u32) {
+        if let Some(s) = &mut self.sample {
+            s.direct.extend(
+                (0..layers.min(3)).map(|layer| crate::xr_eye_sample::Target::Slice(id, layer)),
+            );
+        }
+    }
+
+    pub(super) fn report_target(
+        &self,
+        app: wgpu::Extent3d,
+        external: wgpu::Extent3d,
+        format: wgpu::TextureFormat,
+        output: wgpu::TextureFormat,
+        resolve: bool,
+    ) {
+        if self.enabled {
+            report(&format!("XR GPU target app={app:?} external={external:?} format={format:?}->{output:?} resolve={resolve}"));
+        }
+    }
+
     pub(super) fn active(&self) -> bool {
         self.sample.is_some()
     }
@@ -62,7 +86,7 @@ impl Timer {
     ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         let s = self.sample.as_mut()?;
         if occupied || s.passes.len() >= PAIRS as usize {
-            s.invalid = true;
+            s.rejected |= if occupied { 1 } else { 2 };
             return None;
         }
         let index = s.passes.len() as u32 * 2;
@@ -85,7 +109,27 @@ impl Timer {
         }
         self.frame += 1;
         if let Some(s) = self.sample.take() {
-            if !s.invalid && crate::xr_eye_sample::complete(&s.passes) {
+            let complete = if s.direct.is_empty() {
+                crate::xr_eye_sample::complete(&s.passes)
+            } else {
+                crate::xr_eye_sample::direct(&s.passes, &s.direct)
+            };
+            let reason = if s.rejected != 0 {
+                s.rejected
+            } else if s.passes.is_empty() {
+                4
+            } else if !complete {
+                8
+            } else {
+                0
+            };
+            if reason & !self.reported != 0 {
+                let resolves = s.passes.iter().filter(|(_, resolve)| *resolve).count();
+                report(&format!("XR GPU sample skipped: occupied={} capacity={} empty={} incomplete={} eyePasses={} resolves={}",
+                    reason & 1 != 0, reason & 2 != 0, reason & 4 != 0, reason & 8 != 0, s.passes.len()-resolves, resolves));
+                self.reported |= reason;
+            }
+            if reason == 0 {
                 let size = s.passes.len() as u64 * 16;
                 let buffer = |usage| {
                     device.create_buffer(&wgpu::BufferDescriptor {
@@ -142,7 +186,8 @@ impl Timer {
                     count: PAIRS * 2,
                 }),
                 passes: Vec::new(),
-                invalid: false,
+                direct: Vec::new(),
+                rejected: 0,
             });
         }
     }
