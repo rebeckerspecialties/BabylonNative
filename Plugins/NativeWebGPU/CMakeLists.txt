@@ -13,7 +13,9 @@ set(SOURCES
     "Source/ImageDataDawn.cpp"
     "Source/ImageDataDawn.h"
     "Source/ImageDecode.cpp"
-    "Source/NativeWebGPU.cpp")
+    "Source/NativeWebGPU.cpp"
+    "Source/RenderPassCommandStream.cpp"
+    "Source/RenderPassCommandStream.h")
 
 add_library(NativeWebGPU ${SOURCES})
 
