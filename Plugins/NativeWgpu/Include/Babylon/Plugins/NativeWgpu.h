@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace Babylon::Plugins::NativeWebGPU
+namespace Babylon::Plugins::NativeWgpu
 {
     void BABYLON_API Initialize(Napi::Env env);
     void BABYLON_API TickAnimationFrame(Napi::Env env);

@@ -105,10 +105,10 @@ standalone backend-unconfigure operation.
    dependency and calls are directly on wgpu-core. Running it unmodified would
    validate the core, not wgpu-native. Keep that useful core baseline separate.
 
-The [headless NativeWebGPU CTS runner](../../Plugins/NativeWebGPU/Tests/CTS/README.md)
+The [headless NativeWgpu CTS runner](../../Plugins/NativeWgpu/Tests/CTS/README.md)
 preserves this boundary. After fixing binding scopes, device loss/ownership,
 mapping and copy/write semantics, the original 25 cases / 544 subcases pass in
-both NativeWebGPU and the packaged Dawn Node/Metal control. An expanded error,
+both NativeWgpu and the packaged Dawn Node/Metal control. An expanded error,
 event, loss and mapping selection passes 75 cases / 370 subcases natively.
 The packaged Dawn control fails eight of those cases on mapping rejection
 timing/validation. No upstream CTS assertions were changed. These are native

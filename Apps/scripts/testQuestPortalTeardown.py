@@ -32,7 +32,7 @@ def run(serial):
     prior = None
     for cycle in range(2):
         inventory = shell("ps", "-A", "-T", "-o", "PID,TID,NAME")
-        if not inventory.lstrip().startswith("PID") or re.search(r"(?:/|\s)(NativeWebGPUCts|cts_runner)\s*$", inventory, re.M):
+        if not inventory.lstrip().startswith("PID") or re.search(r"(?:/|\s)(NativeWgpuCts|cts_runner)\s*$", inventory, re.M):
             raise RuntimeError("Cannot establish exclusive headset access")
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "activity.log"
