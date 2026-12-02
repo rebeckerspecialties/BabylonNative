@@ -1,6 +1,6 @@
 npm(install)
 
-if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU AND NOT ANDROID)
+if(BABYLON_NATIVE_PLUGIN_NATIVEWGPU AND NOT ANDROID)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/node_modules/babylonjs/babylon.native-build.json")
         message(FATAL_ERROR "Missing optimized Babylon bundle receipt. Run node Apps/scripts/buildBabylonBundle.mjs --install before configuring.")
     endif()

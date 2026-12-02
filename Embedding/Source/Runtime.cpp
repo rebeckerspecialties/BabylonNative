@@ -23,8 +23,8 @@
 #if BABYLON_NATIVE_PLUGIN_NATIVEOPTIMIZATIONS
 #include <Babylon/Plugins/NativeOptimizations.h>
 #endif
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
-#include <Babylon/Plugins/NativeWebGPU.h>
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
+#include <Babylon/Plugins/NativeWgpu.h>
 #endif
 #if BABYLON_NATIVE_PLUGIN_NATIVETRACING
 #include <Babylon/Plugins/NativeTracing.h>
@@ -147,7 +147,7 @@ namespace Babylon::Embedding
     {
         // Host owns the ordering: destroy Views before their Runtime.
         assert(m_currentView == nullptr && "View must be destroyed before its Runtime.");
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         m_webGpuAnimationFrameGate->Stop();
 #endif
 
@@ -315,8 +315,8 @@ namespace Babylon::Embedding
 #if BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT
             Babylon::Plugins::NativeMeshopt::Initialize(env);
 #endif
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
-            Babylon::Plugins::NativeWebGPU::Initialize(env);
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
+            Babylon::Plugins::NativeWgpu::Initialize(env);
 #endif
 #if BABYLON_NATIVE_PLUGIN_NATIVEOPTIMIZATIONS
             Babylon::Plugins::NativeOptimizations::Initialize(env);
