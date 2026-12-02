@@ -976,8 +976,9 @@ namespace Babylon
                 this,
                 callbackPtr{ std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback)) },
                 sessionPtr{ std::make_shared<Napi::ObjectReference>(Napi::Persistent(info.This().As<Napi::Object>())) }](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
-                // Multiple callbacks in one device frame must all observe the same render state.
-                if (m_renderStateFrame.lock() != frame)
+                // All callbacks for one device frame share its render state and tracking updates.
+                const bool newFrame = m_renderStateFrame.lock() != frame;
+                if (newFrame)
                 {
                     m_renderStateFrame = frame;
                     if (m_localFloorHeight && frame->LocalFloorHeight)
@@ -991,13 +992,16 @@ namespace Babylon
                         m_activeProjectionLayer = m_currentProjectionLayer.IsEmpty() ? nullptr : Babylon::XRProjectionLayer::Unwrap(m_currentProjectionLayer.Value());
                         sessionPtr->Value().Set("renderState", m_renderState.Value());
                     }
+                    NotifyFrameRateChange(sessionPtr->Value());
+                    m_xrFrame.Update(Env(), frame, m_frameMilliseconds);
                 }
-                NotifyFrameRateChange(sessionPtr->Value());
-                m_xrFrame.Update(Env(), frame, m_frameMilliseconds);
                 m_xrFrame.SetPoseAccess(true);
                 const auto endPoseAccess = gsl::finally([this] { m_xrFrame.SetPoseAccess(false); });
-                ProcessEyeInputSource(*frame.get(), Env());
-                ProcessControllerInputSources(*frame.get(), Env());
+                if (newFrame)
+                {
+                    ProcessEyeInputSource(*frame, Env());
+                    ProcessControllerInputSources(*frame, Env());
+                }
 
                 if (m_imageTrackingRequests.size() > 0)
                 {
