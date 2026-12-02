@@ -23,8 +23,8 @@
 #if BABYLON_NATIVE_PLUGIN_NATIVEOPTIMIZATIONS
 #include <Babylon/Plugins/NativeOptimizations.h>
 #endif
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
-#include <Babylon/Plugins/NativeWebGPU.h>
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
+#include <Babylon/Plugins/NativeWgpu.h>
 #endif
 #if BABYLON_NATIVE_PLUGIN_NATIVETRACING
 #include <Babylon/Plugins/NativeTracing.h>
@@ -126,7 +126,17 @@ namespace Babylon::Embedding
             };
         }
 
+#if BABYLON_NATIVE_PLUGIN_NATIVEXR
+        m_appRuntime.emplace(std::move(appRuntimeOptions), [this] {
+            if (m_nativeXr)
+            {
+                m_nativeXr->ReleaseJavaScriptReferences();
+                m_nativeXr.reset();
+            }
+        });
+#else
         m_appRuntime.emplace(std::move(appRuntimeOptions));
+#endif
 
         // ScriptLoader's dispatcher captures &m_appRuntime, so ~ScriptLoader
         // must run before ~AppRuntime.
@@ -137,7 +147,7 @@ namespace Babylon::Embedding
     {
         // Host owns the ordering: destroy Views before their Runtime.
         assert(m_currentView == nullptr && "View must be destroyed before its Runtime.");
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         m_webGpuAnimationFrameGate->Stop();
 #endif
 
@@ -145,9 +155,8 @@ namespace Babylon::Embedding
         //   1. SaveShaderCache: ~ViewImpl already ran ViewImpl::Suspend, so
         //      the engine is quiescent and a host-thread Save is race-free.
         //   2. ~ScriptLoader before ~AppRuntime (dispatcher captures it).
-        //   3. Canvas / NativeInput / NativeXr hold JS-thread-bound state;
-        //      drop them before joining the JS thread.
-        //   4. ~AppRuntime joins the JS thread.
+        //   3. Drop the host handles for Canvas and NativeInput.
+        //   4. ~AppRuntime releases NativeXr references on its own thread and joins it.
         //   5. ShaderCache::Disable balances first-attach Enable.
         //   6. Device + DeviceUpdate last (JS thread referenced them).
         //
@@ -165,10 +174,6 @@ namespace Babylon::Embedding
 
 #if BABYLON_NATIVE_PLUGIN_NATIVEINPUT
         m_input = nullptr;
-#endif
-
-#if BABYLON_NATIVE_PLUGIN_NATIVEXR
-        m_nativeXr.reset();
 #endif
 
         m_appRuntime.reset();
@@ -310,8 +315,8 @@ namespace Babylon::Embedding
 #if BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT
             Babylon::Plugins::NativeMeshopt::Initialize(env);
 #endif
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
-            Babylon::Plugins::NativeWebGPU::Initialize(env);
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
+            Babylon::Plugins::NativeWgpu::Initialize(env);
 #endif
 #if BABYLON_NATIVE_PLUGIN_NATIVEOPTIMIZATIONS
             Babylon::Plugins::NativeOptimizations::Initialize(env);

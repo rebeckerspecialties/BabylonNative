@@ -35,7 +35,7 @@ namespace
     };
 }
 
-TEST(NativeWebGPUCAPI, AdapterInfoAndGpuBufferRoundTrip)
+TEST(NativeWgpuCAPI, AdapterInfoAndGpuBufferRoundTrip)
 {
     auto instance = Own<wgpuInstanceRelease>(wgpuCreateInstance(nullptr));
     ASSERT_NE(instance, nullptr);
