@@ -1,33 +1,36 @@
 #pragma once
 
 #include <AndroidExtensions/Globals.h>
+#include <Babylon/Graphics/ExternalImagePixels.h>
 #include <android/bitmap.h>
-#include <android/data_space.h>
-#include <android/native_window_jni.h>
-#include <dlfcn.h>
-#include <media/NdkImageReader.h>
+#include "VideoPlaybackClock.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include "VideoYuv420.h"
 
 namespace Babylon
 {
     // Java framework media services, not a bundled codec. AssetFileDescriptor
     // includes the offset and length within the uncompressed APK entry.
-    class AndroidAssetPlayer final : public xr::MediaSurfaceProducer
+    class AndroidAssetPlayer final : public xr::MediaSurfaceProducer, public Graphics::ExternalImagePixels
     {
         std::mutex m_mutex;
         jobject m_player{}, m_retriever{};
         std::string m_path;
-        std::unique_ptr<AImageReader, decltype(&AImageReader_delete)> m_reader{nullptr, AImageReader_delete};
+        jobject m_decoder{};
+        jlong m_requestedTime{};
         bool m_compositorSurface{};
+        bool m_videoOnly{};
+        VideoPlaybackClock m_clock;
         std::vector<uint8_t> m_rgba;
-        std::array<std::vector<uint8_t>, 3> m_planeScratch;
         uint32_t m_width{}, m_height{};
         std::mutex m_frameMutex;
         std::condition_variable m_frameRequested;
@@ -42,7 +45,7 @@ namespace Babylon
             JNIEnv* e{android::global::GetEnvForCurrentThread()};
             Locals()
             {
-                if (e->PushLocalFrame(32))
+                if (e->PushLocalFrame(80))
                     throw std::runtime_error{"Could not allocate JNI local frame"};
             }
             ~Locals() { e->PopLocalFrame(nullptr); }
@@ -104,11 +107,6 @@ namespace Babylon
         }
         void ResetFrames()
         {
-            if (m_reader)
-            {
-                AImageReader_ImageListener listener{};
-                AImageReader_setImageListener(m_reader.get(), &listener);
-            }
             {
                 std::lock_guard lock{m_frameMutex};
                 m_stop = true;
@@ -116,54 +114,47 @@ namespace Babylon
             m_frameRequested.notify_one();
             if (m_worker.joinable())
                 m_worker.join();
-            m_reader.reset();
+            Release(android::global::GetEnvForCurrentThread(), m_decoder);
             m_stop = m_requested = false;
             m_decodeError = nullptr;
             m_front.clear();
             m_rgba.clear();
             m_width = m_height = 0;
         }
+        int Position(JNIEnv* e)
+        {
+            if (m_videoOnly && !m_compositorSurface)
+                return m_clock.Position(std::chrono::steady_clock::now());
+            const auto time = e->CallIntMethod(m_player, Method(e, m_player, "getCurrentPosition", "()I"));
+            Check(e, "get video playback time");
+            return time;
+        }
         bool RequestStreamingFrame(JNIEnv* e)
         {
             if (m_compositorSurface)
                 return false;
-            // The embedding also runs on API 25. Resolve newer NDK entry points
-            // lazily rather than introducing an unconditional loader dependency.
-            static const auto toSurface = reinterpret_cast<jobject (*)(JNIEnv*, ANativeWindow*)>(dlsym(RTLD_DEFAULT, "ANativeWindow_toSurface"));
-            if (toSurface)
+            if (!m_decoder)
             {
-                if (!m_reader)
-                {
-                    const int w = e->CallIntMethod(m_player, Method(e, m_player, "getVideoWidth", "()I"));
-                    const int h = e->CallIntMethod(m_player, Method(e, m_player, "getVideoHeight", "()I"));
-                    AImageReader* reader{};
-                    if (w <= 0 || h <= 0 || AImageReader_new(w, h, AIMAGE_FORMAT_YUV_420_888, 3, &reader) != AMEDIA_OK)
-                        return false;
-                    m_reader.reset(reader);
-                    AImageReader_ImageListener listener{this, [](void* ctx, AImageReader*) {
-                                                            auto& player = *static_cast<AndroidAssetPlayer*>(ctx);
-                                                            std::lock_guard lock{player.m_frameMutex};
-                                                            player.m_requested = true;
-                                                            player.m_frameRequested.notify_one();
-                                                        }};
-                    if (AImageReader_setImageListener(reader, &listener) != AMEDIA_OK)
-                        throw std::runtime_error{"Cannot observe decoded video frames"};
-                    ANativeWindow* window{};
-                    if (AImageReader_getWindow(reader, &window) != AMEDIA_OK)
-                        throw std::runtime_error{"Cannot get video decoder surface"};
-                    auto surface = toSurface(e, window);
-                    e->CallVoidMethod(m_player, Method(e, m_player, "setSurface", "(Landroid/view/Surface;)V"), surface);
-                    Check(e, "connect streaming video texture");
-                    m_worker = std::thread{[this] { DecodeLoop(); }};
-                }
-                {
-                    std::lock_guard lock{m_frameMutex};
-                    if (m_decodeError)
-                        std::rethrow_exception(m_decodeError);
-                }
-                return true;
+                auto context = android::global::GetAppContext();
+                auto loader = e->CallObjectMethod(context, Method(e, context, "getClassLoader", "()Ljava/lang/ClassLoader;"));
+                auto cls = static_cast<jclass>(e->CallObjectMethod(loader, Method(e, loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"),
+                    e->NewStringUTF("com.babylonjs.embedding.TextureVideoDecoder")));
+                Check(e, "load video texture decoder");
+                auto assets = android::global::GetAppContext().getAssets();
+                auto decoder = e->NewObject(cls, e->GetMethodID(cls, "<init>", "(Landroid/content/res/AssetManager;Ljava/lang/String;)V"),
+                    static_cast<jobject>(assets), e->NewStringUTF(m_path.c_str()));
+                Check(e, "open video texture decoder");
+                m_decoder = e->NewGlobalRef(decoder);
+                m_worker = std::thread{[this] { DecodeLoop(); }};
             }
-            return false;
+            const auto time = Position(e);
+            std::lock_guard lock{m_frameMutex};
+            if (m_decodeError)
+                std::rethrow_exception(m_decodeError);
+            m_requestedTime = 1000LL * time;
+            m_requested = true;
+            m_frameRequested.notify_one();
+            return true;
         }
         void DecodeLoop()
         {
@@ -176,8 +167,9 @@ namespace Babylon
                     if (m_stop)
                         return;
                     m_requested = false;
+                    const auto timeUs = m_requestedTime;
                     lock.unlock();
-                    const bool decoded = DecodeLatestFrame();
+                    const bool decoded = DecodeLatestFrame(timeUs);
                     lock.lock();
                     if (decoded)
                     {
@@ -195,75 +187,54 @@ namespace Babylon
                 m_frameReady.notify_one();
             }
         }
-        bool DecodeLatestFrame()
+        bool DecodeLatestFrame(jlong timeUs)
         {
-            AImage* image{};
-            const auto status = AImageReader_acquireLatestImage(m_reader.get(), &image);
-            if (status == AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE)
+            Locals locals;
+            auto* e = locals.e;
+            const auto image = e->CallObjectMethod(m_decoder, Method(e, m_decoder, "frameAt", "(J)Landroid/media/Image;"), timeUs);
+            Check(e, "decode linear video image");
+            if (!image)
                 return false;
-            if (status != AMEDIA_OK)
-                throw std::runtime_error{"Cannot acquire video decoder frame: " + std::to_string(status)};
-            std::unique_ptr<AImage, decltype(&AImage_delete)> frame{image, AImage_delete};
-            AImageCropRect crop{};
-            if (AImage_getCropRect(image, &crop) != AMEDIA_OK || crop.left < 0 || crop.top < 0 ||
-                crop.right <= crop.left || crop.bottom <= crop.top)
-                throw std::runtime_error{"Invalid video crop rectangle"};
-            struct Plane
-            {
-                uint8_t* data;
-                int length, row, step;
-            } planes[3]{};
+            const auto rect = e->CallObjectMethod(image, Method(e, image, "getCropRect", "()Landroid/graphics/Rect;"));
+            auto coordinate = [&](const char* name) { return e->GetIntField(rect, e->GetFieldID(e->GetObjectClass(rect), name, "I")); };
+            struct { int left, top, right, bottom; } crop{coordinate("left"), coordinate("top"), coordinate("right"), coordinate("bottom")};
+            const auto array = static_cast<jobjectArray>(e->CallObjectMethod(image, Method(e, image, "getPlanes", "()[Landroid/media/Image$Plane;")));
+            Check(e, "get video image planes");
+            if (crop.left < 0 || crop.top < 0 || crop.right <= crop.left || crop.bottom <= crop.top || e->GetArrayLength(array) != 3)
+                throw std::runtime_error{"Invalid flexible YUV video image"};
+            struct Plane { const uint8_t* data; int row, step; } planes[3]{};
             for (int i = 0; i < 3; ++i)
             {
                 auto& p = planes[i];
-                if (AImage_getPlaneData(image, i, &p.data, &p.length) != AMEDIA_OK ||
-                    AImage_getPlaneRowStride(image, i, &p.row) != AMEDIA_OK ||
-                    AImage_getPlanePixelStride(image, i, &p.step) != AMEDIA_OK ||
-                    !p.data || p.length <= 0 || p.row <= 0 || p.step <= 0 ||
-                    int64_t((crop.bottom - 1) >> (i != 0)) * p.row + int64_t((crop.right - 1) >> (i != 0)) * p.step >= p.length)
-                    throw std::runtime_error{"Invalid decoder YUV plane"};
-                // On Adreno the flexible YUV planes can be mapped uncached.
-                // Bulk reads avoid a bus transaction per component per pixel.
-                auto& cached = m_planeScratch[i];
-                cached.resize(static_cast<size_t>(p.length));
-                std::memcpy(cached.data(), p.data, cached.size());
-                p.data = cached.data();
+                const auto plane = e->GetObjectArrayElement(array, i);
+                const auto buffer = e->CallObjectMethod(plane, Method(e, plane, "getBuffer", "()Ljava/nio/ByteBuffer;"));
+                p.row = e->CallIntMethod(plane, Method(e, plane, "getRowStride", "()I"));
+                p.step = e->CallIntMethod(plane, Method(e, plane, "getPixelStride", "()I"));
+                const int position = e->CallIntMethod(buffer, Method(e, buffer, "position", "()I"));
+                const int limit = e->CallIntMethod(buffer, Method(e, buffer, "limit", "()I"));
+                Check(e, "get video plane layout");
+                p.data = static_cast<const uint8_t*>(e->GetDirectBufferAddress(buffer));
+                if (!p.data || position < 0 || limit > e->GetDirectBufferCapacity(buffer) || p.row <= 0 || p.step <= 0 ||
+                    position + int64_t((crop.bottom - 1) >> (i != 0)) * p.row + int64_t((crop.right - 1) >> (i != 0)) * p.step >= limit)
+                    throw std::runtime_error{"Invalid decoder YUV plane bounds"};
+                p.data += position;
             }
-            int space = 0;
-            static const auto getSpace = reinterpret_cast<int32_t (*)(ANativeWindow*)>(dlsym(RTLD_DEFAULT, "ANativeWindow_getBuffersDataSpace"));
-            if (getSpace)
-            {
-                ANativeWindow* window{};
-                if (AImageReader_getWindow(m_reader.get(), &window) == AMEDIA_OK)
-                    space = getSpace(window);
-            }
-            const bool hd = (space & ADATASPACE_STANDARD_MASK) == ADATASPACE_STANDARD_BT709;
-            const bool full = (space & ADATASPACE_RANGE_MASK) == ADATASPACE_RANGE_FULL;
-            const int rv = hd ? (full ? 403 : 459) : (full ? 359 : 409);
-            const int gu = hd ? (full ? 48 : 55) : (full ? 88 : 100);
-            const int gv = hd ? (full ? 120 : 136) : (full ? 183 : 208);
-            const int bu = hd ? (full ? 475 : 541) : (full ? 454 : 516);
+            // Android MediaFormat: COLOR_STANDARD_BT709 and COLOR_RANGE_FULL.
+            const bool hd = e->CallIntMethod(m_decoder, Method(e, m_decoder, "colorStandard", "()I")) == 1;
+            const bool full = e->CallIntMethod(m_decoder, Method(e, m_decoder, "colorRange", "()I")) == 1;
+            Check(e, "get video color format");
+            const auto matrix = VideoYuv420::ColorMatrix(hd, full);
             m_width = static_cast<uint32_t>(crop.right - crop.left);
             m_height = static_cast<uint32_t>(crop.bottom - crop.top);
             m_rgba.resize(size_t(m_width) * m_height * 4);
             uint8_t* dst = m_rgba.data();
-            auto channel = [](int v) { return static_cast<uint8_t>(std::clamp((v + 128) >> 8, 0, 255)); };
             for (int y = crop.top; y < crop.bottom; ++y)
             {
                 const auto* yRow = planes[0].data + size_t(y) * planes[0].row;
                 const auto* uRow = planes[1].data + size_t(y / 2) * planes[1].row;
                 const auto* vRow = planes[2].data + size_t(y / 2) * planes[2].row;
-                for (int x = crop.left; x < crop.right; ++x)
-                {
-                    int luma = yRow[x * planes[0].step];
-                    luma = full ? 256 * luma : 298 * (luma - 16);
-                    const int u = uRow[(x / 2) * planes[1].step] - 128;
-                    const int v = vRow[(x / 2) * planes[2].step] - 128;
-                    *dst++ = channel(luma + rv * v);
-                    *dst++ = channel(luma - gu * u - gv * v);
-                    *dst++ = channel(luma + bu * u);
-                    *dst++ = 255;
-                }
+                VideoYuv420::Row(dst, yRow, uRow, vRow, crop.left, crop.right, planes[0].step, planes[1].step, planes[2].step, matrix);
+                dst += size_t(m_width) * 4;
             }
             return true;
         }
@@ -298,12 +269,25 @@ namespace Babylon
                 e->CallVoidMethod(obj, Method(e, obj, "prepare", "()V"));
                 Check(e, "prepare video");
                 m_player = e->NewGlobalRef(obj);
+                auto tracks = static_cast<jobjectArray>(e->CallObjectMethod(obj, Method(e, obj, "getTrackInfo", "()[Landroid/media/MediaPlayer$TrackInfo;")));
+                Check(e, "read media tracks");
+                m_videoOnly = tracks && e->GetArrayLength(tracks) > 0;
+                for (jsize i = 0; m_videoOnly && i < e->GetArrayLength(tracks); ++i)
+                {
+                    auto track = e->GetObjectArrayElement(tracks, i);
+                    m_videoOnly = e->CallIntMethod(track, Method(e, track, "getTrackType", "()I")) != 2; // MEDIA_TRACK_TYPE_AUDIO
+                    Check(e, "read media track type");
+                    e->DeleteLocalRef(track);
+                }
+                m_clock.Reset(e->CallIntMethod(obj, Method(e, obj, "getDuration", "()I")));
+                Check(e, "read video duration");
                 m_path = path;
             }
             e->CallVoidMethod(m_player, Method(e, m_player, "setLooping", "(Z)V"), static_cast<jboolean>(loop));
             e->CallVoidMethod(m_player, Method(e, m_player, "setVolume", "(FF)V"), muted ? 0.f : 1.f, muted ? 0.f : 1.f);
             e->CallVoidMethod(m_player, Method(e, m_player, "start", "()V"));
             Check(e, "start video");
+            m_clock.Play(loop, std::chrono::steady_clock::now());
         }
         void SetSurface(void* surface) override
         {
@@ -311,10 +295,20 @@ namespace Babylon
             Locals l;
             if (m_player)
             {
+                const int position = m_videoOnly ? Position(l.e) : 0;
                 l.e->CallVoidMethod(m_player, Method(l.e, m_player, "setSurface", "(Landroid/view/Surface;)V"), static_cast<jobject>(surface));
                 Check(l.e, "connect video to OpenXR surface");
                 ResetFrames();
                 m_compositorSurface = surface != nullptr;
+                if (m_videoOnly)
+                {
+                    m_clock.SetPosition(position, std::chrono::steady_clock::now());
+                    if (surface)
+                    {
+                        l.e->CallVoidMethod(m_player, Method(l.e, m_player, "seekTo", "(I)V"), static_cast<jint>(position));
+                        Check(l.e, "synchronize silent video surface");
+                    }
+                }
             }
         }
         void Pause()
@@ -325,6 +319,7 @@ namespace Babylon
             {
                 l.e->CallVoidMethod(m_player, Method(l.e, m_player, "pause", "()V"));
                 Check(l.e, "pause");
+                m_clock.Pause(std::chrono::steady_clock::now());
             }
         }
         int Property(const char* name)
@@ -333,9 +328,20 @@ namespace Babylon
             Locals l;
             if (!m_player)
                 return 0;
+            if (std::strcmp(name, "getCurrentPosition") == 0) return Position(l.e);
             auto n = l.e->CallIntMethod(m_player, Method(l.e, m_player, name, "()I"));
             Check(l.e, name);
             return n;
+        }
+        bool ReadCurrentPixels(const Reader& reader) override
+        {
+            std::scoped_lock lock{m_mutex};
+            Locals l;
+            if (!m_player || !RequestStreamingFrame(l.e)) return false;
+            std::unique_lock frameLock{m_frameMutex};
+            if (m_front.empty()) return false; // Use the existing first-frame fallback.
+            reader(m_front, m_frontWidth, m_frontHeight);
+            return true;
         }
         Napi::Object CopyFrame(Napi::Env env)
         {
@@ -366,7 +372,7 @@ namespace Babylon
             }
             if (!m_retriever)
                 m_retriever = e->NewGlobalRef(Open(e, "android/media/MediaMetadataRetriever", m_path));
-            const jlong us = 1000LL * e->CallIntMethod(m_player, Method(e, m_player, "getCurrentPosition", "()I"));
+            const jlong us = 1000LL * Position(e);
             auto bitmap = e->CallObjectMethod(m_retriever, Method(e, m_retriever, "getFrameAtTime", "(JI)Landroid/graphics/Bitmap;"), us, 3);
             Check(e, "decode current video frame");
             AndroidBitmapInfo info{};
@@ -403,8 +409,10 @@ namespace Babylon
     {
     public:
         std::shared_ptr<AndroidAssetPlayer> Player{std::make_shared<AndroidAssetPlayer>()};
+        Graphics::ExternalImageRegistration Registration;
         explicit AndroidAssetVideo(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<AndroidAssetVideo>{info}
+            , Registration{static_cast<napi_env>(info.Env()), this, Player}
         {
         }
         static void Initialize(Napi::Env e)

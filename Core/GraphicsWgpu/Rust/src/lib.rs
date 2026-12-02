@@ -49,7 +49,7 @@ static CANVAS_CPU_SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
 static EXTERNAL_IMAGE_UPLOAD_OWNED_BYTES: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_CONTEXT: AtomicPtr<BackendContext> = AtomicPtr::new(ptr::null_mut());
 
-// The host presents on the display thread; NativeWebGPU can resize or replace the
+// The host presents on the display thread; NativeWgpu can resize or replace the
 // same canvas texture on the JS thread. An atomic pointer publishes the context,
 // but does not protect a borrow of its contents or a lookup racing destruction.
 static CONTEXT_ACCESS: Mutex<()> = Mutex::new(());
@@ -893,13 +893,14 @@ pub extern "C" fn babylon_wgpu_native_import_vulkan_texture(
     height: u32,
     vk_format: i64,
     descriptor_json: *const c_char,
+    right_cube_image: u64,
 ) -> u64 {
     run_with_active_backend("NativeWebGPU.importVulkanTexture", 0, |backend| {
         backend.import_vulkan_texture(
             native_image,
             width, height, vk_format,
             read_c_string(descriptor_json, "GPUTextureDescriptor")?,
-            false,
+            false, right_cube_image,
         )
     })
 }
@@ -940,7 +941,7 @@ pub extern "C" fn babylon_wgpu_native_import_openxr_data_texture(
 ) -> u64 {
     run_with_active_backend("NativeWebGPU.importOpenXRDataTexture", 0, |backend| {
         backend.import_vulkan_texture(native_image, width, height, vk_format,
-            read_c_string(descriptor_json, "GPUTextureDescriptor")?, true)
+            read_c_string(descriptor_json, "GPUTextureDescriptor")?, true, 0)
     })
 }
 
@@ -1866,21 +1867,58 @@ pub extern "C" fn babylon_wgpu_native_prepare_openxr_textures_for_release(
     texture_ids: *const u64,
     count: usize,
 ) -> bool {
+    babylon_wgpu_native_finish_openxr_images(texture_ids, count, false)
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
+    texture_ids: *const u64,
+    count: usize,
+    wait_for_completion: bool,
+) -> bool {
     if count == 0 {
         return true;
     }
-    run_with_active_backend(
+    enum Release {
+        Failed,
+        Submitted,
+        Wait(wgpu::Device, wgpu::SubmissionIndex),
+    }
+    let ticket = run_with_active_backend(
         "NativeXR.prepareOpenXRTexturesForRelease",
-        false,
+        Release::Failed,
         |backend| {
             if texture_ids.is_null() {
                 return Err("NativeXR color texture list was null".to_string());
             }
             let ids = unsafe { std::slice::from_raw_parts(texture_ids, count) };
-            backend.prepare_openxr_textures_for_release(ids)?;
-            Ok(true)
+            let submitted = backend.prepare_openxr_textures_for_release(ids)?;
+            Ok(match submitted {
+                Some(index) if wait_for_completion => Release::Wait(backend.release_device(), index),
+                _ => Release::Submitted,
+            })
         },
-    )
+    );
+    match ticket {
+        Release::Failed => false,
+        Release::Submitted => true,
+        Release::Wait(device, index) => {
+            // Polling can run callbacks. Never poll while holding the global active-context mutex.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(wgpu::PollType::Wait {
+                submission_index: Some(index), timeout: None,
+            }))) {
+                Ok(Ok(_)) => true,
+                Ok(Err(error)) => {
+                    set_last_error(&format!("Waiting for OpenXR image release: {error}"));
+                    false
+                }
+                Err(payload) => {
+                    set_last_error(&format!("Waiting for OpenXR image release: {}", panic_payload_to_string(payload.as_ref())));
+                    false
+                }
+            }
+        }
+    }
 }
 
 #[no_mangle]
@@ -4828,6 +4866,7 @@ mod upstream_wgpu_native {
             width: u32, height: u32, vk_format: i64,
             descriptor_json: &str,
             data_attachment: bool,
+            right_cube_image: u64,
         ) -> Result<u64, String> {
             if native_image == 0 {
                 return Err("native Vulkan image handle was null".to_string());
@@ -4893,7 +4932,6 @@ mod upstream_wgpu_native {
                 memory_flags: wgpu::hal::MemoryFlags::empty(),
                 view_formats: view_formats.clone(),
             };
-            let raw_image = ash::vk::Image::from_raw(native_image);
             let output_format = match i32::try_from(vk_format).ok().map(ash::vk::Format::from_raw) {
                 Some(ash::vk::Format::R8G8B8A8_SRGB) => wgpu::TextureFormat::Rgba8UnormSrgb,
                 Some(ash::vk::Format::B8G8R8A8_SRGB) => wgpu::TextureFormat::Bgra8UnormSrgb,
@@ -4906,7 +4944,10 @@ mod upstream_wgpu_native {
             if width == 0 || height == 0 || size.depth_or_array_layers == 0 || dimension != wgpu::TextureDimension::D2 || sample_count != 1 || mip_level_count != 1 {
                 return Err("Expected a single-sampled two-dimensional OpenXR projection image".into());
             }
-            let extent = wgpu::Extent3d { width, height, depth_or_array_layers: size.depth_or_array_layers };
+            if right_cube_image != 0 && (data_attachment || width != height || size.depth_or_array_layers != 12 || native_image == right_cube_image) {
+                return Err("Stereo cube needs two distinct six-face color images".into());
+            }
+            let extent = wgpu::Extent3d { width, height, depth_or_array_layers: if right_cube_image != 0 { 6 } else { size.depth_or_array_layers } };
             // The OpenXR swapchain was created with sampled/color-attachment usage only.
             // A WebXR application requesting copy or storage needs its own application image.
             let external_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
@@ -4923,15 +4964,14 @@ mod upstream_wgpu_native {
                 usage: if resolve { wgpu::TextureUses::COLOR_TARGET | wgpu::TextureUses::RESOURCE } else { hal_descriptor.usage },
                 ..hal_descriptor
             };
-            let hal_texture = unsafe {
-                hal_device.texture_from_raw(
-                    raw_image,
+            // OpenXR owns the acquired images. The layer resolves before either is released.
+            let import = |image: u64| unsafe {
+                let hal_texture = hal_device.texture_from_raw(
+                    ash::vk::Image::from_raw(image),
                     &hal_descriptor,
                     Some(Box::new(|| {})),
                     wgpu::hal::vulkan::TextureMemory::External,
-                )
-            };
-            let texture = unsafe {
+                );
                 self.runtime
                     .device
                     .create_texture_from_hal::<wgpu::hal::api::Vulkan>(
@@ -4951,7 +4991,8 @@ mod upstream_wgpu_native {
                         wgpu::TextureUses::UNINITIALIZED,
                     )
             };
-
+            let texture = import(native_image);
+            let right_cube = (right_cube_image != 0).then(|| import(right_cube_image));
             let (texture, eye_target) = if resolve {
                 let device = &self.runtime.device;
                 let source = device.create_texture(&wgpu::TextureDescriptor {
@@ -4960,7 +5001,7 @@ mod upstream_wgpu_native {
                 });
                 let resolver = self.eye_resolvers.entry(output_format)
                     .or_insert_with(|| crate::xr_eye_resolve::Pipeline::new(device, output_format));
-                let target = resolver.target(device, &source, &texture);
+                let target = resolver.target(device, &source, &texture, right_cube.as_ref());
                 (source, Some(target))
             } else {
                 (texture, None)
@@ -5000,6 +5041,7 @@ mod upstream_wgpu_native {
             _width: u32, _height: u32, _vk_format: i64,
             _descriptor_json: &str,
             _data_attachment: bool,
+            _right_cube_image: u64,
         ) -> Result<u64, String> {
             Err("native Vulkan texture import is only available on Android".to_string())
         }
@@ -7229,12 +7271,16 @@ mod upstream_wgpu_native {
             Ok(())
         }
 
+        pub(super) fn release_device(&self) -> wgpu::Device {
+            self.runtime.device.clone()
+        }
+
         pub fn prepare_openxr_textures_for_release(
             &mut self,
             texture_ids: &[u64],
-        ) -> Result<(), String> {
+        ) -> Result<Option<wgpu::SubmissionIndex>, String> {
             if texture_ids.is_empty() {
-                return Ok(());
+                return Ok(None);
             }
             let mut encoder =
                 self.runtime
@@ -7312,14 +7358,15 @@ mod upstream_wgpu_native {
             }
             #[cfg(target_os = "android")]
             self.eye_timer.finish(&self.runtime.device, &self.runtime.queue, &mut encoder);
-            self.runtime.queue.submit(Some(encoder.finish()));
+            let submission: Option<wgpu::SubmissionIndex> = self.runtime.queue.submit(Some(encoder.finish())).into();
+            let submission = submission.ok_or_else(|| "OpenXR image release commands were not submitted".to_owned())?;
             for id in texture_ids {
                 let texture = self.resources.textures.get_mut(id).unwrap();
                 if texture.xr_release == XrReleaseState::FirstUse {
                     texture.xr_release = XrReleaseState::Initialized;
                 }
             }
-            Ok(())
+            Ok(Some(submission))
         }
 
         pub fn queue_write_texture(
@@ -10286,10 +10333,11 @@ mod upstream_wgpu_native {
             let descriptor = r#"{"size":{"width":1,"height":1},"format":"rgba8unorm","usage":19}"#;
             let left = context.create_texture(descriptor).unwrap();
             let right = context.create_texture(descriptor).unwrap();
-            context.prepare_openxr_textures_for_release(&[]).unwrap();
+            assert!(context.prepare_openxr_textures_for_release(&[]).unwrap().is_none());
             assert!(context.prepare_openxr_textures_for_release(&[left, u64::MAX]).is_err());
             assert!(context.resources.textures[&left].xr_release == super::XrReleaseState::FirstUse);
-            context.prepare_openxr_textures_for_release(&[left]).unwrap();
+            let index = context.prepare_openxr_textures_for_release(&[left]).unwrap().expect("nonempty release submission");
+            context.release_device().poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: Some(std::time::Duration::from_secs(5)) }).unwrap();
             assert_eq!(context.read_texture_pixel_rgba(left, 0, 0).unwrap(), [0; 4]);
             for (id, pixel) in [(left, [10, 20, 30, 255]), (right, [30, 20, 10, 255])] {
                 let tex = &context.resources.textures[&id].texture;

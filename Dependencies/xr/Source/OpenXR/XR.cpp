@@ -13,7 +13,9 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <android/log.h>
+#include <sys/system_properties.h>
 #include "CompositionLayers.h"
+#include "PassthroughLayer.h"
 #include "SpaceWarpSwapchains.h"
 
 #include <algorithm>
@@ -23,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -60,6 +63,47 @@ namespace xr
                 return std::strcmp(extension.extensionName, name) == 0;
             });
         }
+
+        struct FrameTimingProbe
+        {
+            using Clock = std::chrono::steady_clock;
+            Clock::time_point WaitReturned{}, Prepared{}, EndStarted{}, EndReturned{};
+            System::Session::Frame::CallbackTiming Callback{};
+            XrTime DisplayTime{};
+            unsigned Frames{}, Logged{};
+
+            static std::optional<FrameTimingProbe> Create()
+            {
+                char value[PROP_VALUE_MAX]{};
+                __system_property_get("debug.babylon.xr_timing", value);
+                if (std::strcmp(value, "1") == 0) return FrameTimingProbe{};
+                return std::nullopt;
+            }
+
+            void AfterWait(Clock::time_point entered, const XrFrameState& frame)
+            {
+                const auto now = Clock::now();
+                const auto delta = frame.predictedDisplayTime - DisplayTime;
+                if (++Frames > 150 && frame.predictedDisplayPeriod > 0 && delta > frame.predictedDisplayPeriod * 3 / 2 &&
+                    EndReturned >= EndStarted && EndStarted >= Prepared && Prepared >= WaitReturned && Logged < 24)
+                {
+                    auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
+                    __android_log_print(ANDROID_LOG_INFO, "BabylonNative",
+                        "XR predicted gap frame=%u delta=%.2fms prevPrepare=%.2f prevApp=%.2f prevEnd=%.2f hostGap=%.2f wait=%.2f jsQueue=%.2f jsWork=%.2f afterJs=%.2f dispatch=%.2f threadCPU=%.2f",
+                        Frames, static_cast<double>(delta) / 1e6, ms(Prepared-WaitReturned), ms(EndStarted-Prepared),
+                        ms(EndReturned - EndStarted), ms(entered - EndReturned), ms(now - entered),
+                        Callback.Started >= Prepared ? ms(Callback.Started - Prepared) : -1.,
+                        Callback.Finished >= Callback.Started && Callback.Started >= Prepared ? ms(Callback.Finished - Callback.Started) : -1.,
+                        Callback.Finished >= Prepared ? ms(EndStarted - Callback.Finished) : -1.,
+                        Callback.DispatchStarted >= Prepared ? ms(Callback.DispatchFinished - Callback.DispatchStarted) : -1.,
+                        Callback.Finished >= Prepared ? ms(Callback.ThreadCPU) : -1.);
+                    ++Logged;
+                }
+                DisplayTime = frame.predictedDisplayTime;
+                WaitReturned = now;
+                Callback = {};
+            }
+        };
 
         Pose ToPose(const XrPosef& pose)
         {
@@ -218,6 +262,7 @@ namespace xr
             const bool convertTime = enable(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
             AndroidSurface = enable(XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME);
             const bool querySpaceWarp = enable(XR_FB_SPACE_WARP_EXTENSION_NAME);
+            const bool queryPassthrough = enable(XR_FB_PASSTHROUGH_EXTENSION_NAME);
             constexpr const char* densityExtensions[] = {XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME,
                 XR_FB_FOVEATION_EXTENSION_NAME, XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME, XR_FB_FOVEATION_VULKAN_EXTENSION_NAME};
             Foveation = std::all_of(std::begin(densityExtensions), std::end(densityExtensions),
@@ -259,6 +304,12 @@ namespace xr
             {
                 properties.next = &warp;
             }
+            auto passthrough = MakeXr<XrSystemPassthroughPropertiesFB>(XR_TYPE_SYSTEM_PASSTHROUGH_PROPERTIES_FB);
+            if (queryPassthrough)
+            {
+                passthrough.next = properties.next;
+                properties.next = &passthrough;
+            }
             if (convertTime)
             {
                 CheckXr(xrGetInstanceProcAddr(Instance, "xrConvertTimeToTimespecTimeKHR",
@@ -266,6 +317,8 @@ namespace xr
             }
             CheckXr(xrGetSystemProperties(Instance, SystemId, &properties), "xrGetSystemProperties");
             MaxLayers = properties.graphicsProperties.maxLayerCount;
+            SupportsPassthrough = passthrough.supportsPassthrough && MaxLayers >= 2;
+            __android_log_print(ANDROID_LOG_INFO, "BabylonNative", "OpenXR compositor passthrough supported=%d", SupportsPassthrough);
             MotionWidth = warp.recommendedMotionVectorImageRectWidth;
             MotionHeight = warp.recommendedMotionVectorImageRectHeight;
             __android_log_print(ANDROID_LOG_INFO, "BabylonNative",
@@ -331,6 +384,7 @@ namespace xr
             {
                 BlendMode = blendModes.front();
             }
+            SupportsAlphaBlend = std::find(blendModes.begin(), blendModes.end(), XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) != blendModes.end();
 
             return true;
         }
@@ -349,6 +403,7 @@ namespace xr
         uint32_t MaxLayers{};
         uint32_t MotionWidth{}, MotionHeight{};
         bool Foveation{};
+        bool SupportsPassthrough{}, SupportsAlphaBlend{};
     };
 
     struct System::Session::Impl
@@ -732,24 +787,30 @@ namespace xr
             for (size_t i = 0; i < InputSources.size(); ++i)
             {
                 auto& src = InputSources[i];
-                src.TrackedThisFrame = src.GamepadTrackedThisFrame = false;
-                if (synced == XR_SESSION_NOT_FOCUSED) continue;
+                using PoseState = Session::Frame::InputSource::PoseState;
+                if (synced == XR_SESSION_NOT_FOCUSED)
+                {
+                    src.SetControllerPoseStates(PoseState::Inactive, PoseState::Inactive);
+                    continue;
+                }
                 auto get = MakeXr<XrActionStateGetInfo>(XR_TYPE_ACTION_STATE_GET_INFO);
                 get.subactionPath = HandPaths[i];
                 const auto locate = [&](XrAction action, XrSpace space, Space& target) {
                     get.action = action;
                     auto state = MakeXr<XrActionStatePose>(XR_TYPE_ACTION_STATE_POSE);
                     CheckXr(xrGetActionStatePose(Session, &get, &state), "xrGetActionStatePose");
-                    if (!state.isActive) return false;
+                    if (!state.isActive) return PoseState::Inactive;
                     auto location = MakeXr<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
                     CheckXr(xrLocateSpace(space, AppSpace, FrameState.predictedDisplayTime, &location), "xrLocateSpace(controller)");
                     constexpr auto valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-                    if ((location.locationFlags & valid) != valid) return false;
+                    if ((location.locationFlags & valid) != valid) return PoseState::Unlocated;
                     target.Pose = ToPose(location.pose);
-                    return true;
+                    return PoseState::Located;
                 };
-                if (!locate(Grip, GripSpaces[i], src.GripSpace) || !locate(Aim, AimSpaces[i], src.AimSpace)) continue;
-                src.TrackedThisFrame = src.GamepadTrackedThisFrame = true;
+                const auto grip = locate(Grip, GripSpaces[i], src.GripSpace);
+                const auto aim = locate(Aim, AimSpaces[i], src.AimSpace);
+                src.SetControllerPoseStates(grip, aim);
+                if (!src.TrackedThisFrame) continue;
                 if (src.InteractionProfileName.empty()) {
                     auto profile = MakeXr<XrInteractionProfileState>(XR_TYPE_INTERACTION_PROFILE_STATE);
                     CheckXr(xrGetCurrentInteractionProfile(Session, HandPaths[i], &profile), "xrGetCurrentInteractionProfile");
@@ -794,6 +855,7 @@ namespace xr
                 }
             }
             Layers.Clear();
+            Passthrough.Reset();
             WarpChains.clear();
             for (auto& viewSwapchain : ViewSwapchains)
             {
@@ -807,6 +869,7 @@ namespace xr
                 xrDestroySpace(AppSpace);
             }
             if (HeadSpace != XR_NULL_HANDLE) xrDestroySpace(HeadSpace);
+            if (FloorSpace != XR_NULL_HANDLE) xrDestroySpace(FloorSpace);
             if (Session != XR_NULL_HANDLE)
             {
                 xrDestroySession(Session);
@@ -831,9 +894,11 @@ namespace xr
                         beginInfo.primaryViewConfigurationType = VIEW_CONFIGURATION_TYPE;
                         CheckXr(xrBeginSession(Session, &beginInfo), "xrBeginSession");
                         SessionRunning = true;
+                        if (UsesPassthrough) Passthrough.Open(System.Instance, Session, xrGetInstanceProcAddr);
                     }
                     else if (SessionState == XR_SESSION_STATE_STOPPING && SessionRunning)
                     {
+                        Passthrough.Reset();
                         CheckXr(xrEndSession(Session), "xrEndSession");
                         SessionRunning = false;
                     }
@@ -922,7 +987,9 @@ namespace xr
             }
 
             auto waitInfo = MakeXr<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
+            const auto entered = Timing ? FrameTimingProbe::Clock::now() : FrameTimingProbe::Clock::time_point{};
             CheckXr(xrWaitFrame(Session, &waitInfo, &FrameState), "xrWaitFrame");
+            if (Timing) Timing->AfterWait(entered, FrameState);
             auto beginInfo = MakeXr<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
             CheckXr(xrBeginFrame(Session, &beginInfo), "xrBeginFrame");
             FrameBegun = true;
@@ -994,6 +1061,13 @@ namespace xr
             CheckXr(xrLocateSpace(HeadSpace,AppSpace,FrameState.predictedDisplayTime,&head),"locate viewer reference space");
             constexpr auto valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
             if ((head.locationFlags & valid) == valid) HeadPose = Space{ToPose(head.pose)};
+            if (FloorSpace != XR_NULL_HANDLE)
+            {
+                auto floor = MakeXr<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
+                CheckXr(xrLocateSpace(FloorSpace, AppSpace, FrameState.predictedDisplayTime, &floor), "locate stage floor");
+                if (floor.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+                    LocalFloorHeight = floor.pose.position.y;
+            }
             const double projectionScale = ProjectionScale.load();
             for (uint32_t viewIndex = 0; viewIndex < locatedViewCount; ++viewIndex)
             {
@@ -1033,6 +1107,7 @@ namespace xr
                 activeView.RequiresAppClear = true;
             }
 
+            if (Timing) Timing->Prepared = FrameTimingProbe::Clock::now();
             return std::make_unique<Session::Frame>(*this);
         }
 
@@ -1043,8 +1118,13 @@ namespace xr
                 return;
             }
 
-            std::vector<XrCompositionLayerProjectionView> projectionViews;
-            std::vector<XrCompositionLayerSpaceWarpInfoFB> warpViews;
+            // xrEndFrame consumes these descriptors synchronously. Retain capacity
+            // across submissions, but never retain a previous frame's next chain.
+            if (Timing) Timing->EndStarted = FrameTimingProbe::Clock::now();
+            auto& projectionViews = ProjectionViews;
+            auto& warpViews = WarpViews;
+            projectionViews.clear();
+            warpViews.clear();
             auto projectionLayer =
                 MakeXr<XrCompositionLayerProjection>(XR_TYPE_COMPOSITION_LAYER_PROJECTION);
             XrCompositionLayerProjection* projection{};
@@ -1102,8 +1182,8 @@ namespace xr
             }
             auto endInfo = MakeXr<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
             endInfo.displayTime = FrameState.predictedDisplayTime;
-            endInfo.environmentBlendMode = System.BlendMode;
-            const bool submittedProjection = Layers.Finish(Session, AppSpace, HeadSpace, endInfo, projection, renderLayer && FrameShouldRender, System.Equirect2, System.MaxLayers);
+            endInfo.environmentBlendMode = AlphaBlend ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : System.BlendMode;
+            const bool submittedProjection = Layers.Finish(Session, AppSpace, HeadSpace, endInfo, projection, renderLayer && FrameShouldRender, System.Equirect2, System.MaxLayers, Passthrough.Handle());
             if (submittedProjection && warpViews.size() == 2 && !LoggedWarpSubmission)
             {
                 __android_log_print(ANDROID_LOG_INFO, "BabylonNative", "Submitted stereo motion and depth to OpenXR compositor");
@@ -1125,6 +1205,7 @@ namespace xr
             }
 #endif
             FrameBegun = false;
+            if (Timing) Timing->EndReturned = FrameTimingProbe::Clock::now();
         }
 
         void RequestEndSession()
@@ -1141,12 +1222,18 @@ namespace xr
         XrSession Session{XR_NULL_HANDLE};
         XrSpace AppSpace{XR_NULL_HANDLE};
         XrSpace HeadSpace{XR_NULL_HANDLE};
+        XrSpace FloorSpace{XR_NULL_HANDLE};
+        std::optional<float> LocalFloorHeight;
         std::optional<Space> HeadPose;
         XrSessionState SessionState{XR_SESSION_STATE_UNKNOWN};
         XrFrameState FrameState{MakeXr<XrFrameState>(XR_TYPE_FRAME_STATE)};
+        std::optional<FrameTimingProbe> Timing{FrameTimingProbe::Create()};
         std::vector<XrViewConfigurationView> ViewConfigurationViews{};
         std::vector<ViewSwapchain> ViewSwapchains{};
         CompositionLayers Layers;
+        PassthroughLayer Passthrough;
+        bool AlphaBlend{};
+        bool UsesPassthrough{};
         std::vector<int64_t> WarpDepths;
         std::unordered_map<int64_t, std::unique_ptr<SpaceWarpSwapchains>> WarpChains;
         SpaceWarpSwapchains* ActiveWarp{};
@@ -1159,6 +1246,8 @@ namespace xr
         PFN_xrUpdateSwapchainFB UpdateSwapchain{};
         PFN_xrDestroyFoveationProfileFB DestroyProfile{};
         std::vector<XrView> LocatedViews{};
+        std::vector<XrCompositionLayerProjectionView> ProjectionViews{};
+        std::vector<XrCompositionLayerSpaceWarpInfoFB> WarpViews{};
         std::vector<Session::Frame::View> ActiveFrameViews{};
         std::vector<Session::Frame::InputSource> InputSources{};
         XrActionSet ControllerActions{};
@@ -1314,7 +1403,34 @@ namespace xr
         return shape == LayerShape::Quad || (shape == LayerShape::Cube && m_impl->System.Cube) ||
             (shape == LayerShape::Cylinder && m_impl->System.Cylinder) || (shape == LayerShape::Equirect && m_impl->System.Equirect);
     }
-    uint32_t System::Session::MaxLayerCount() const { return m_impl->System.MaxLayers; }
+    bool System::SupportsImmersiveAr() const { return m_impl->SupportsAlphaBlend || m_impl->SupportsPassthrough; }
+
+    void System::Session::EnableImmersiveAr()
+    {
+        if (m_impl->System.SupportsAlphaBlend)
+        {
+            m_impl->AlphaBlend = true;
+        }
+        else if (m_impl->System.SupportsPassthrough)
+        {
+            m_impl->Passthrough.Open(m_impl->System.Instance, m_impl->Session, xrGetInstanceProcAddr);
+            m_impl->UsesPassthrough = true;
+        }
+        else
+        {
+            throw std::system_error{std::make_error_code(std::errc::not_supported), "OpenXR immersive AR is unavailable"};
+        }
+        // LOCAL_FLOOR keeps LOCAL's axes and horizontal origin; only STAGE's height is used.
+        auto info = MakeXr<XrReferenceSpaceCreateInfo>(XR_TYPE_REFERENCE_SPACE_CREATE_INFO);
+        info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+        info.poseInReferenceSpace.orientation.w = 1.f;
+        const auto result = xrCreateReferenceSpace(m_impl->Session, &info, &m_impl->FloorSpace);
+        if (result != XR_ERROR_REFERENCE_SPACE_UNSUPPORTED) CheckXr(result, "create optional stage floor");
+        __android_log_print(ANDROID_LOG_INFO, "BabylonNative", "OpenXR immersive AR: %s",
+            m_impl->AlphaBlend ? "environment alpha blend" : "compositor reconstruction layer");
+    }
+
+    uint32_t System::Session::MaxLayerCount() const { return m_impl->System.MaxLayers - (m_impl->Passthrough.Handle() ? 1u : 0u); }
     bool System::Session::SupportsMediaLayers() const { return m_impl->System.AndroidSurface; }
     bool System::Session::SupportsFoveation(double scale) const
     {
@@ -1368,7 +1484,7 @@ namespace xr
         if (!SupportsLayer(shape)) throw std::runtime_error{"Layer shape unavailable in this OpenXR runtime"};
         return m_impl->Layers.Create(m_impl->Session, shape, m_impl->ColorFormat, width, height, layout);
     }
-    LayerImage System::Session::AcquireLayer(uint64_t id) { return {m_impl->Layers.Acquire(id), m_impl->ColorFormat}; }
+    LayerImage System::Session::AcquireLayer(uint64_t id) { return m_impl->Layers.Acquire(id, m_impl->ColorFormat); }
     void System::Session::MarkLayerRendered(uint64_t id) { m_impl->Layers.MarkRendered(id); }
     void System::Session::RetireLayer(uint64_t id) { m_impl->Layers.Retire(id); }
     void System::Session::SetLayerOrder(std::vector<LayerPlacement> layers) { m_impl->Layers.SetOrder(std::move(layers)); }
@@ -1420,6 +1536,7 @@ namespace xr
     System::Session::Frame::Frame(Session::Impl& sessionImpl)
         : Views{sessionImpl.ActiveFrameViews}
         , ViewerSpace{sessionImpl.HeadPose}
+        , LocalFloorHeight{sessionImpl.LocalFloorHeight}
         , InputSources{sessionImpl.InputSources}
         , FeaturePointCloud{sessionImpl.FeaturePointCloud}
         , EyeTrackerSpace{sessionImpl.EyeTrackerSpace}
@@ -1434,6 +1551,7 @@ namespace xr
         , m_impl{std::make_unique<System::Session::Frame::Impl>(sessionImpl)}
     {
         timespec display{}, now{};
+        if (sessionImpl.Timing) Timing = &sessionImpl.Timing->Callback;
         if (sessionImpl.System.ToMonotonicTime &&
             XR_SUCCEEDED(sessionImpl.System.ToMonotonicTime(sessionImpl.System.Instance, sessionImpl.FrameState.predictedDisplayTime, &display)) &&
             clock_gettime(CLOCK_MONOTONIC, &now) == 0)

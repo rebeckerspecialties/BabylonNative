@@ -6,6 +6,7 @@
 #include <XR.h>
 
 #include "XRGPUSubImage.h"
+#include "GamepadSnapshot.h"
 
 #include <algorithm>
 #include <map>
@@ -97,13 +98,23 @@ namespace Babylon
             float m_depthNear{0.1f};
             float m_depthFar{1000.0f};
             bool m_webGPUFeatureEnabled{};
-            bool m_warpRequested{}, m_warpRequired{}, m_warpEnabled{};
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+            bool m_warpRequested{}, m_warpRequired{};
+#endif
+            bool m_warpEnabled{};
             std::vector<std::string> m_enabledFeatures{};
+            std::shared_ptr<float> m_localFloorHeight;
 
             std::vector<std::pair<std::string, Napi::FunctionReference>> m_eventNamesAndCallbacks{};
 
             Napi::Reference<Napi::Array> m_jsInputSources{};
-            std::map<xr::System::Session::Frame::InputSource::Identifier, Napi::ObjectReference> m_idToInputSource{};
+            struct InputSourceState
+            {
+                Napi::ObjectReference Object;
+                GamepadSnapshot Gamepad;
+                const xr::System::Session::Frame::InputSource* SpaceOwner{};
+            };
+            std::map<xr::System::Session::Frame::InputSource::Identifier, InputSourceState> m_idToInputSource{};
             Napi::ObjectReference m_jsEyeTrackedSource{};
             std::vector<xr::System::Session::Frame::InputSource::Identifier> m_activeSelects{};
             std::vector<xr::System::Session::Frame::InputSource::Identifier> m_activeSqueezes{};
