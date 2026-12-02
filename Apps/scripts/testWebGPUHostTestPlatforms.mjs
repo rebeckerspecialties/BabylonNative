@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
-const source = readFileSync(new URL("../../Plugins/NativeWebGPU/CMakeLists.txt", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../Plugins/NativeWgpu/CMakeLists.txt", import.meta.url), "utf8");
 const condition = source.match(/^if\((BABYLON_NATIVE_BUILD_WEBGPU_TESTS[^\n]+)\)$/m)?.[1];
 assert(condition, "NativeWebGPU host-test platform condition is missing");
 
