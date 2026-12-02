@@ -2648,6 +2648,52 @@ mod upstream_wgpu_native {
         Resolve(crate::xr_eye_resolve::Target),
     }
 
+    #[cfg(target_os = "android")]
+    fn materialize_direct_eye_depth_clear(
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &WebGpuResourceTable,
+        descriptor: &RenderPassDescriptorCommand,
+        depth: Option<&mut wgpu::RenderPassDepthStencilAttachment<'_>>,
+        timestamps: &mut Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let ([Some(color)], Some(depth)) = (descriptor.color_attachments.as_slice(), depth) else { return };
+        let Some(ops) = depth.depth_ops.as_mut() else { return };
+        let wgpu::LoadOp::Clear(value) = ops.load else { return };
+        let tex = depth.view.texture();
+        if descriptor.multiview_mask.is_some() || color.resolve_target.is_some() || color.load != wgpu::LoadOp::Load
+            || tex.format() != wgpu::TextureFormat::Depth32Float || tex.depth_or_array_layers() != 1
+            || tex.sample_count() != 1 || tex.usage().contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT)
+            || !resources.textures.get(&color.output_texture_id).is_some_and(|t|
+                matches!(t.eye_target, EyeTarget::Direct) && t.depth_or_array_layers == 2 && t.sample_count == 1)
+        {
+            return;
+        }
+
+        // Adreno 540 feb9270 loses tiles when loading direct eye color and clearing D32 in
+        // the same pass. Store the requested value first; preserve the caller's final store.
+        let begin = timestamps.as_mut().and_then(|w| {
+            Some(wgpu::RenderPassTimestampWrites {
+                query_set: w.query_set,
+                beginning_of_pass_write_index: Some(w.beginning_of_pass_write_index.take()?),
+                end_of_pass_write_index: None,
+            })
+        });
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("XR direct eye depth clear"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth.view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(value), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: begin,
+            ..Default::default()
+        }));
+        if timestamps.as_ref().is_some_and(|w| w.end_of_pass_write_index.is_none()) {
+            *timestamps = None;
+        }
+        ops.load = wgpu::LoadOp::Load;
+    }
+
     struct TextureResource {
         xr_release: XrReleaseState,
         texture: wgpu::Texture,
@@ -6945,6 +6991,12 @@ mod upstream_wgpu_native {
                             self.eye_timer.pass(target, false, timestamp_writes.is_some())
                         }).or(timestamp_writes)
                     } else { timestamp_writes };
+                    #[cfg(target_os = "android")]
+                    let (mut depth_stencil_attachment, mut timestamp_writes) = (depth_stencil_attachment, timestamp_writes);
+                    #[cfg(target_os = "android")]
+                    if self.needs_layered_depth_clear {
+                        materialize_direct_eye_depth_clear(encoder, &self.resources, descriptor, depth_stencil_attachment.as_mut(), &mut timestamp_writes);
+                    }
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: descriptor.label.as_deref(),
                         color_attachments: &color_attachments,
