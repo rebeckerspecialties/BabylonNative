@@ -68,6 +68,7 @@ set(SCRIPTS
     "Scripts/native_xr_portal_profile_calls.js"
     "Scripts/native_xr_portal_profile_ao.js"
     "Scripts/native_xr_portal_profile_workload.js"
+    "Scripts/native_xr_portal_contact_strength.js"
     "Scripts/native_xr_portal_profile_materials.js"
     "Scripts/native_xr_portal_profile_prepass.js"
     "Scripts/native_xr_portal_registration_validation.js"

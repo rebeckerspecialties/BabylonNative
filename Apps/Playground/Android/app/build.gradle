@@ -2,6 +2,9 @@ plugins {
     id 'com.android.application'
 }
 
+def defaultArgs = providers.gradleProperty("playgroundDefaultArgs").getOrElse("")
+def portalPackage = defaultArgs.tokenize().contains("app:///Scripts/native_xr_babylon_portal_demo.js")
+
 def jsEngine = "V8"
 if (project.hasProperty("jsEngine")) {
     jsEngine = project.property("jsEngine")
@@ -36,7 +39,7 @@ android {
 
     defaultConfig {
         applicationId "com.android.babylonnative.playground"
-        buildConfigField "String", "DEFAULT_PLAYGROUND_ARGS", groovy.json.JsonOutput.toJson(providers.gradleProperty("playgroundDefaultArgs").getOrElse(""))
+        buildConfigField "String", "DEFAULT_PLAYGROUND_ARGS", groovy.json.JsonOutput.toJson(defaultArgs)
         minSdkVersion "${platformVersion}"
         targetSdkVersion 29
         ndkVersion "28.2.13676358"
@@ -271,5 +274,60 @@ tasks.named('preBuild').configure {
     if (enable_sanitizers) {
         dependsOn 'stageSanitizerRuntimeLibs'
         dependsOn 'generateSanitizerWrapScripts'
+    }
+}
+
+abstract class StagePortalReceipt extends DefaultTask {
+    @InputFiles @PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract ConfigurableFileCollection getReceiptFiles()
+    @OutputDirectory abstract DirectoryProperty getAssetsDirectory()
+
+    @TaskAction void stage() {
+        def scripts = assetsDirectory.dir('Scripts').get().asFile
+        scripts.mkdirs()
+        receiptFiles.each { src ->
+            java.nio.file.Files.copy(src.toPath(), new File(scripts, src.name).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}
+
+if (portalPackage) {
+    def metadata = ['babylon.native-build.json', 'babylon.accessor-report.json']
+    androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
+        def name = variant.name.capitalize()
+        def stage = tasks.register("stage${name}PortalReceipt", StagePortalReceipt) {
+            receiptFiles.from(metadata.collect { file("../../../node_modules/babylonjs/${it}") })
+        }
+        variant.sources.assets.addGeneratedSourceDirectory(stage, { it.assetsDirectory })
+        def apks = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK.INSTANCE)
+        def loader = variant.artifacts.getBuiltArtifactsLoader()
+        def check = tasks.register("verify${name}PortalApk") {
+            inputs.dir(apks)
+            doLast {
+                def outputs = loader.load(apks.get())?.elements
+                if (!outputs) throw new GradleException("No packaged Portal APK to verify")
+                outputs.each { apk ->
+                    new java.util.zip.ZipFile(apk.outputFile).withCloseable { zip ->
+                        (metadata + ['babylon.max.js']).each { fileName ->
+                            def entry = zip.getEntry("assets/Scripts/${fileName}")
+                            if (!entry) throw new GradleException("Portal APK missing ${fileName}; build and install the optimized Babylon.js bundle first")
+                            zip.getInputStream(entry).withCloseable { stream ->
+                                new File(temporaryDir, fileName).withOutputStream { it << stream }
+                            }
+                        }
+                    }
+                    def verification = providers.exec {
+                        ignoreExitValue = true
+                        commandLine 'node', file('../../../scripts/verifyBabylonBundle.mjs'), temporaryDir,
+                            providers.gradleProperty('babylonBundleVariant').getOrElse('optimized'), '--packaged', '--portal'
+                    }
+                    if (verification.result.get().exitValue != 0) {
+                        throw new GradleException(verification.standardError.asText.get())
+                    }
+                    logger.lifecycle(verification.standardOutput.asText.get().trim())
+                }
+            }
+        }
+        tasks.matching { it.name == "assemble${name}" }.configureEach { dependsOn check }
     }
 }

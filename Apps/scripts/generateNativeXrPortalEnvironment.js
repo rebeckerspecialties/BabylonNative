@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 
 const childProcess = require("child_process");
+const crypto = require("node:crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
 // Builds the packaged ASTC cubemap used for portal reflections from a loose
-// Hill Valley source-asset tree. The Playground package keeps only the KTX
-// output, so regeneration must be pointed at an unpacked source directory.
+// Hill Valley source-asset tree. ImageMagick decodes the source JPEGs for the
+// diffuse irradiance integral; the renderer samples the KTX for specular light.
 
 function fail(message) {
     console.error(message);
@@ -55,6 +56,28 @@ function run(command, args, options = {}) {
         env: process.env,
         stdio: process.env.BASISU_VERBOSE === "1" ? "inherit" : (options.stdio || "pipe"),
     });
+}
+
+function writeIrradiance(inputFiles, ktxPath) {
+    const B = require("babylonjs");
+    const cube = { type: B.Constants.TEXTURETYPE_FLOAT, format: B.Constants.TEXTUREFORMAT_RGBA, gammaSpace: false };
+    const faceNames = ["right", "left", "up", "down", "front", "back"];
+    for (const [index, file] of inputFiles.entries()) {
+        const [width, height] = childProcess.execFileSync("magick", ["identify", "-format", "%w %h", file], { encoding: "utf8" }).split(" ").map(Number);
+        if (width !== height || (index && width !== cube.size)) throw new Error("Expected six square, equally sized cube faces");
+        cube.size = width;
+        const bytes = childProcess.execFileSync("magick", [file, "-depth", "8", "rgba:-"], { maxBuffer: width * height * 4 + 1024 });
+        if (bytes.length !== width * height * 4) throw new Error("Incomplete cubemap face: " + file);
+        cube[faceNames[index]] = Float32Array.from(bytes, byte => {
+            const value = byte / 255;
+            return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+    }
+    const p = B.CubeMapToSphericalPolynomialTools.ConvertCubeMapToSphericalPolynomial(cube);
+    // SphericalPolynomial.FromArray order (note the three cross terms).
+    const coefficients = ["x", "y", "z", "xx", "yy", "zz", "yz", "zx", "xy"].map(k => p[k].asArray());
+    const sha256 = crypto.createHash("sha256").update(fs.readFileSync(ktxPath)).digest("hex");
+    fs.writeFileSync(ktxPath + ".json", JSON.stringify({ sha256, coefficients }) + "\n");
 }
 
 function generateCubeKtx(args) {
@@ -105,12 +128,17 @@ function generateCubeKtx(args) {
         }
 
         fs.mkdirSync(args.outputDir, { recursive: true });
-        fs.copyFileSync(path.join(tempRoot, candidates[0]), path.join(args.outputDir, "native_xr_portal_environment.ktx"));
+        const output = path.join(args.outputDir, "native_xr_portal_environment.ktx");
+        fs.copyFileSync(path.join(tempRoot, candidates[0]), output);
+        writeIrradiance(inputFiles, output);
     } finally {
         fs.rmSync(tempRoot, { recursive: true, force: true });
     }
 }
 
-const args = parseArgs(process.argv);
-generateCubeKtx(args);
-console.log(`Wrote ${path.join(args.outputDir, "native_xr_portal_environment.ktx")}`);
+module.exports = { writeIrradiance };
+if (require.main === module) {
+    const args = parseArgs(process.argv);
+    generateCubeKtx(args);
+    console.log(`Wrote cubemap and irradiance in ${args.outputDir}`);
+}

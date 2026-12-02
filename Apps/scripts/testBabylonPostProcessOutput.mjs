@@ -4,7 +4,47 @@ import { resolve } from "node:path";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { PostProcessManager, Scene } = require(process.env.BABYLONJS_BUNDLE ? resolve(process.env.BABYLONJS_BUNDLE) : "babylonjs/babylon.max.js");
+const { FreeCamera, NullEngine, PassPostProcess, PostProcessManager, RenderTargetTexture, Scene, Vector3 } =
+    require(process.env.BABYLONJS_BUNDLE ? resolve(process.env.BABYLONJS_BUNDLE) : "babylonjs/babylon.max.js");
+
+test("the first pass tracks changes to the camera output size and falls back to the canvas", () => {
+    const engine = new NullEngine({ renderWidth: 256, renderHeight: 256, textureSize: 256 });
+    try {
+        const scene = new Scene(engine);
+        const camera = new FreeCamera("camera", Vector3.Zero(), scene);
+        const pass = new PassPostProcess("half", 0.5, camera);
+        const target = new RenderTargetTexture("eye", { width: 96, height: 128 }, scene);
+        camera.outputRenderTarget = target;
+        scene.render();
+        assert.deepEqual([pass.width, pass.height], [48, 64]);
+        target.resize({ width: 160, height: 192 });
+        scene.render();
+        assert.deepEqual([pass.width, pass.height], [80, 96]);
+        camera.outputRenderTarget = null;
+        scene.render();
+        assert.deepEqual([pass.width, pass.height], [128, 128]);
+    } finally {
+        engine.dispose();
+    }
+});
+
+test("the packaged pre-pass matches the allocated eye framebuffer rather than the canvas", () => {
+    const engine = new NullEngine({ renderWidth: 640, renderHeight: 360, textureSize: 256 });
+    try {
+        engine.getCaps().drawBuffersExtension = true;
+        const scene = new Scene(engine);
+        const camera = new FreeCamera("camera", Vector3.Zero(), scene);
+        const prePass = scene.enablePrePassRenderer().defaultRT;
+        camera.outputRenderTarget = new RenderTargetTexture("eye", { width: 96, height: 128 }, scene);
+        prePass._checkSize();
+        assert.deepEqual([prePass.getRenderWidth(), prePass.getRenderHeight()], [96, 128]);
+        camera.outputRenderTarget = null;
+        prePass._checkSize();
+        assert.deepEqual([prePass.getRenderWidth(), prePass.getRenderHeight()], [640, 360]);
+    } finally {
+        engine.dispose();
+    }
+});
 
 function fixture() {
     const binds = [];

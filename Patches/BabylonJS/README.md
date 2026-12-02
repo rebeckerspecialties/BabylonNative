@@ -267,6 +267,10 @@ clear. Set `xr.camera.skipUnusedParentFramebufferClear = true` only when there i
 no canvas mirror or readback consumer. The render loop checks the active cameras,
 rig targets, currently bound framebuffer and prepass state at the point of the
 clear; adding a spectator restores normal clearing. Eye clears are unchanged.
+`0017-no-mirror-parent-restore.patch` checks the same conditions again at the
+end of the frame, so WebGPU restores without beginning an empty canvas pass.
+Run `node --test Apps/scripts/testNativeXrPortalParentPass.mjs` against the
+patched bundle for both outputs and spectator transitions.
 
 The pinned-release integration fixture can be run with
 `node Apps/scripts/questMenuLadder/spectator.cjs /path/to/babylonjs-9.37.1.tgz`.
@@ -287,3 +291,93 @@ array slice are independent. Keep the no-mirror spectator policy from 0010.
 For a centered, fixed-pose Quest recording use
 `node Apps/scripts/checkQuestPortalEyes.mjs CAPTURE.mp4 --centered` on the
 release-test branch: checking bright pixel area alone missed a doubled jamb.
+
+`0013-size-camera-postprocess-from-output.patch` backports
+[Babylon.js #19269](https://github.com/BabylonJS/Babylon.js/pull/19269).
+The first post-process uses the camera output dimensions when available.
+On Quest the previous canvas fallback allocated a 2880x1600 scene-color
+target for a 1216x1344 eye. The packaged-bundle test above covers target
+resize and the switch back to the canvas.
+
+`0014-size-prepass-from-output.patch` backports
+[Babylon.js #19271](https://github.com/BabylonJS/Babylon.js/pull/19271).
+This fixes the shared pre-pass MRT itself. The independently allocated geometry
+buffer and the first color post-process have separate sizing paths.
+
+`0015-defer-external-video-pipeline.patch` is the source hunk from
+[Babylon.js #19233](https://github.com/BabylonJS/Babylon.js/pull/19233)
+(`803f86f21e`). The portal has no video, but 9.36 creates a video pipeline
+at startup and reports three unrelated validation errors on Quest. The video
+upload path still compiles and caches its pipeline on demand.
+
+`0016-restore-disabled-scissor.patch` backports
+[Babylon.js #19273](https://github.com/BabylonJS/Babylon.js/pull/19273).
+Run `Apps/scripts/diagnostics/webgpuScissorPixels.js` as a standalone Playground
+script. A clipped draw on an 8x4 attachment writes eight red pixels; after
+disabling scissor the green draw must cover all 32, not the original eight.
+
+`0019-gather-geometry-for-each-rig-eye.patch` backports only the geometry-buffer
+scene component and stage constant from [Babylon.js #19262](https://github.com/BabylonJS/Babylon.js/pull/19262).
+Without it, both GT-VBAO combines run but only the left eye renders geometry.
+Run `node --test Apps/scripts/testNativeXrPortalEyeGeometry.mjs` against the installed bundle.
+
+`0020-pick-existing-utility-layer.patch` backports
+[Babylon.js #19275](https://github.com/BabylonJS/Babylon.js/pull/19275):
+XR pointer picking still considers a custom or existing utility scene without
+creating a new scene just to test an empty ray. Disabling unused near interaction
+is a separate portal setting, not an engine default.
+
+`0021-reuse-compute-binding-groups.patch` backports
+[Babylon.js #19276](https://github.com/BabylonJS/Babylon.js/pull/19276).
+Particle compute alternates buffer bindings. Retain two matching groups per
+compute context, pipeline and group index; never retain an external-texture
+group across invalidation. At the settled Quest portal pose, new bind groups
+fell from 12 per frame to zero at the same 346 draws/frame. Cadence did not improve.
+
+`0022-write-compressed-mips-through-queue.patch` backports
+[Babylon.js #19277](https://github.com/BabylonJS/Babylon.js/pull/19277).
+Use the existing queue-write path for compressed typed arrays, including aligned
+block rows. This avoids one mapped staging buffer and submit per aligned mip;
+the aligned uncompressed path is unchanged. Run `testBabylonSharedUniforms.mjs`
+for the source tests and `Apps/scripts/diagnostics/portalCompressedMipPixels.js`
+as a separate, untimed portal prelude for hardware pixel verification.
+
+`0023-start-frame-timestamps-at-begin-frame.patch` backports
+[Babylon.js #19279](https://github.com/BabylonJS/Babylon.js/pull/19279).
+Timestamp the first upload encoder, not the encoder created by an intermediate
+submit. Skip a frame if a previous readback is still busy at its start. Run
+`testBabylonSharedUniforms.mjs` and, separately on Quest, the diagnostic
+`Apps/scripts/diagnostics/portalFrameTimestampScope.js`.
+
+`0024-omit-unused-effect-layer-blur-depth.patch` backports
+[Babylon.js #19281](https://github.com/BabylonJS/Babylon.js/pull/19281).
+Keep geometry depth but omit depth on the private glow and highlight blur
+destinations. The source tests exercise creation and resize. On Quest run
+`Apps/scripts/diagnostics/portalGlowBlurPixels.js` separately from timing:
+both glow levels in both eyes must match depth-enabled references.
+
+`0025-count-geometry-color-outputs.patch` backports
+[Babylon.js #19282](https://github.com/BabylonJS/Babylon.js/pull/19282).
+The standalone geometry shader counts MRT color attachments, excluding the
+sampleable hardware depth texture. The linked pre-pass layout is unchanged.
+
+`0026-filter-effect-layer-draws-before-batching.patch` backports
+[Babylon.js #19293](https://github.com/BabylonJS/Babylon.js/pull/19293).
+Keep intermediate-mesh cleanup before testing layer membership; don't prepare
+instance batches or face orientation for excluded draws. In the placed Quest
+portal, load `Apps/scripts/diagnostics/portalGlowBatchEligibility.js` before
+the scene and require `portal-glow-batches` with `pass:true` in an untimed run.
+
+`0027-reuse-single-buffer-bind-groups.patch` backports
+[Babylon.js #19298](https://github.com/BabylonJS/Babylon.js/pull/19298).
+A whole-set miss still rebuilds a changed mesh binding without rebuilding an
+identical view binding. Remove this patch when the pinned engine passes the
+packaged same-view/changed-view check without it.
+
+`0028-match-geometry-color-projection.patch` uses the same clip-position
+arithmetic as the PBR and standard color passes. Run
+`Apps/scripts/diagnostics/geometryColorCoverage.js` as a Playground script;
+the 24 nonempty images must have distinct views at each offset and zero
+color-only or depth-only pixels. The original shader produced 5, 61 and 497
+mismatches at X offsets of 64, 512 and 4096 m, respectively, on XS Max
+WebGPU and Chromium WebGL2 on M4 Max. This tests silhouettes, not frame rate.

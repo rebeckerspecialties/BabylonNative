@@ -39,7 +39,7 @@ function install() {
 function sliceCdf(shader) {
     const body = (name) => functionBody(shader, name);
     const toJs = (text) => text.replace(/\blet\b/g, "const").replace(/(\d+\.\d+(?:e-?\d+)?)/g, "$1");
-    const helpers = "const abs = Math.abs, sqrt = Math.sqrt, max = Math.max; const inverseSqrt = (x) => 1 / Math.sqrt(x);" +
+    const helpers = "const abs = Math.abs, sqrt = Math.sqrt, min = Math.min, max = Math.max; const inverseSqrt = (x) => 1 / Math.sqrt(x);" +
         "const clamp = (x, a, b) => Math.min(Math.max(x, a), b); const select = (f, t, c) => (c ? t : f);" +
         "const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];";
     const acos = new Function("x", helpers + toJs(body("portalAcos")));
@@ -48,6 +48,17 @@ function sliceCdf(shader) {
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     return { acos, cdf: (delta, view, tangent, ...slice) => cdf(acos, dot(delta, view), dot(delta, tangent), ...slice) };
 }
+
+test("rounded grazing-angle sine stays at the hemisphere endpoint", () => {
+    const shader = install().BABYLON.ShaderStore.ShadersStoreWGSL.ssao2PixelShader;
+    const { acos } = sliceCdf(shader);
+    const f = Math.fround, tangent = 6893 / 65536, view = f(0.00002);
+    const sine = f(tangent * f(1 / Math.sqrt(f(f(tangent * tangent) + f(view * view)))));
+    assert.equal(sine, 1 + 2 ** -23);
+    assert.equal(acos(sine), acos(1));
+    assert.equal(acos(-sine), acos(-1));
+    assert.ok(acos(1 - 2 ** -24) > 0);
+});
 
 test("installs the geometry, AO, filter and upsample shaders together", () => {
     const c = install();
@@ -59,7 +70,7 @@ test("installs the geometry, AO, filter and upsample shaders together", () => {
     // Sixteen ordered phases need a filter that weights every residue modulo four equally.
     assert.match(store.ssao2PixelShader, /for \(var i = -2; i <= 2; i\+\+\)/);
     assert.match(store.ssao2PixelShader, /select\(2\.0, 1\.0, abs\(i\) == 2\)/);
-    assert.match(store.ssaoCombinePixelShader, /var ssaoColor: vec4f = vec4f\(portalUpsampleAo\(uv\)\);/);
+    assert.match(store.ssaoCombinePixelShader, /textureSample\(originalColor,originalColorSampler,uv\);\s*var ssaoColor = vec4f\(1\.0\);[\s\S]*?if \(any\(sceneColor != vec4f\(0\.0\)\)\) \{\s*ssaoColor = vec4f\(portalUpsampleAo\(uv\)\);/);
     assert.match(store.ssaoCombinePixelShader, /return mix\(portalSurfaceAo\(uv\), 0\.8500, coverage\);/);
     // Texels whose depth belongs to a cutout neither receive nor occlude, and no filter or upsample tap reads them.
     assert.equal(store.ssao2PixelShader.match(/dot\((sampleGeometry|tapGeometry)\.xyz, \1\.xyz\) < 0\.5/g).length, 2);
@@ -407,5 +418,58 @@ for (const retainColorCopy of [true, false]) {
         const geometry = chain.find(p => p.name === "portalAoGeometry");
         assert.ok(geometry);
         assert.deepEqual(chain, [...(retainColorCopy ? [color] : []), geometry, ssao, blurH, blurV, combine]);
+    });
+}
+
+for (const mode of ["stereo", "supersampled", "downstream-pass", "scaled-viewport", "mono", "multisample", "half-float", "shared-mrt", "other-first-pass"]) {
+    test("retain only the matching separate stereo eye color: " + mode, () => {
+        const c = install();
+        c.__nativeArPortalSupersampleTownColor = mode !== "stereo";
+        c.BABYLON.Matrix = B.Matrix;
+        c.BABYLON.PostProcess = class {};
+        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
+        const [color, ao, h, v, combine] = Array.from({ length: 5 }, pass);
+        let fragment;
+        Object.assign(color, {
+            samples: mode === "multisample" ? 4 : 1, _options: 1,
+            adaptScaleToCurrentViewport: mode === "scaled-viewport", renderTargetSamplingMode: B.Constants.TEXTURE_BILINEAR_SAMPLINGMODE,
+            _textureType: mode === "half-float" ? B.Constants.TEXTURETYPE_HALF_FLOAT : B.Constants.TEXTURETYPE_UNSIGNED_BYTE,
+            _textureFormat: B.Constants.TEXTUREFORMAT_RGBA, updateEffect(...args) { fragment = args.at(-1); },
+        });
+        const chain = [color, ao, h, v, combine];
+        const downstream = mode === "downstream-pass" ? [pass()] : [];
+        chain.push(...downstream);
+        if (mode === "other-first-pass") chain.unshift(pass());
+        const camera = { mode: B.Camera.PERSPECTIVE_CAMERA, rigCameras: mode === "mono" ? [] : [{}, {}], _postProcesses: chain,
+            attachPostProcess(p, i) { chain.splice(i, 0, p); } };
+        const thin = { _ssaoCombinePostProcess: {} };
+        const pipeline = { name: "native-xr-portal-ssao2", _thinSSAORenderingPipeline: thin, _originalColorPostProcess: color,
+            _ssaoPostProcess: ao, _blurHPostProcess: h, _blurVPostProcess: v, _ssaoCombinePostProcess: combine,
+            [mode === "shared-mrt" ? "_prePassRenderer" : "_geometryBufferRenderer"]: {} };
+        const scene = { activeCamera: camera, materials: [], getEngine: () => ({}),
+            postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
+            onBeforeRenderObservable: { addOnce: cb => cb() }, onDisposeObservable: new B.Observable() };
+        c.__nativeArPortalStartProfile(scene, () => {});
+        assert.equal(color.renderTargetSamplingMode, mode === "stereo" ? B.Constants.TEXTURE_NEAREST_SAMPLINGMODE : B.Constants.TEXTURE_BILINEAR_SAMPLINGMODE);
+        assert.equal(color._options, mode === "supersampled" ? 1.25 : 1);
+        assert.equal(ao._options, 0.5);
+        if (!["stereo", "supersampled", "downstream-pass", "scaled-viewport"].includes(mode)) {
+            assert.equal(fragment, undefined);
+            assert.equal(combine.onApply, undefined);
+            assert.equal(chain.indexOf(ao), chain.indexOf(color) + 2);
+            return;
+        }
+        assert.equal(fragment, "portalAoGeometry");
+        assert.deepEqual(chain, [color, ao, h, v, combine, ...downstream]);
+        assert.equal(scene.onDisposeObservable.hasObservers(), false, "the pipeline owns the reused pass");
+        for (const eye of [camera.rigCameras[0], camera.rigCameras[1], camera.rigCameras[0]]) {
+            scene.activeCamera = eye;
+            color.inputTexture = { eye };
+            color._outputTexture = { geometry: true };
+            let read;
+            combine.onApply({ setTextureFromPostProcess(name, p) { assert.equal(name, "originalColor"); read = p.inputTexture; } });
+            assert.equal(read, color.inputTexture);
+            assert.equal(thin._ssaoCombinePostProcess.camera, eye);
+        }
     });
 }

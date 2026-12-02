@@ -1,4 +1,6 @@
 globalThis.__babylonUseWebGPU = true;
+// WebGPUEngine filters its requested features against the selected adapter before requesting the device.
+globalThis.__nativePlaygroundRequiredFeatures = Array.from(new Set([...(globalThis.__nativePlaygroundRequiredFeatures || []), "texture-compression-astc"]));
 
 function setNativeArPortalDefault(name, value) {
     if (typeof globalThis[name] === "undefined") {
@@ -6,10 +8,16 @@ function setNativeArPortalDefault(name, value) {
     }
 }
 
+function portalGpuParticleDefinition(definition, engine) {
+    if (!engine.isWebGPU || !engine.getCaps().astc || definition.texture?.name !== "native_xr_portal_particle_flare.png") {
+        return definition;
+    }
+    return { ...definition, texture: { ...definition.texture, name: "native_xr_portal_particle_flare.ktx" } };
+}
+
 setNativeArPortalDefault("__nativeArPortalDebugDisableOccluders", false);
 setNativeArPortalDefault("__nativeArPortalDebugBrightHillValley", false);
 setNativeArPortalDefault("__nativeArPortalUseGpuParticles", true);
-setNativeArPortalDefault("__nativeArPortalParticleCapacity", 1024);
 setNativeArPortalDefault("__nativeArPortalUseWebGPUFastPath", false);
 setNativeArPortalDefault("__nativeArPortalUseSceneStaticFastPath", false);
 setNativeArPortalDefault("__nativeArPortalFreezeMaterials", false);
@@ -48,11 +56,16 @@ setNativeArPortalDefault("__nativeArPortalExitDelayMs", 70000);
 // Plane hit tests may include an infinite extension. Auto-placement must remain
 // inside the observed floor polygon, with only a small edge-noise allowance.
 // Intersect WebXR's -Z target ray with local-floor, then map the result to scene space.
-function portalReferenceFloorPoint(aim, floor, rightHanded) {
+function portalReferenceFloorPoint(aim, floor, rightHanded, useViewerHeading) {
     if (!aim || !floor || aim.emulatedPosition || floor.emulatedPosition) return null;
     var ray = aim.transform.matrix;
     var distance = ray[13] / ray[9];
-    if (!(ray[9] > 0 && distance >= 0.35 && distance <= 6)) return null;
+    if (!(ray[9] > 0 && distance >= 0.35 && distance <= 6)) {
+        // A level viewer has no ray/floor intersection. Use its horizontal
+        // heading on the runtime's calibrated floor, never a guessed eye height.
+        if (!useViewerHeading || Math.abs(ray[9]) > 0.25 || !(ray[13] > 0)) return null;
+        distance = 1.8 / Math.hypot(ray[8], ray[10]);
+    }
     var x = ray[12] - ray[8] * distance, z = ray[14] - ray[10] * distance;
     var m = floor.transform.matrix;
     var result = new BABYLON.Vector3(x * m[0] + z * m[8] + m[12],
@@ -61,12 +74,384 @@ function portalReferenceFloorPoint(aim, floor, rightHanded) {
     return Number.isFinite(result.x) && Number.isFinite(result.y) && Number.isFinite(result.z) ? result : null;
 }
 
-function portalTrackedFloorPoint(frame, ray, floor, space, rightHanded, floorSnapshot) {
+function portalTrackedFloorPoint(frame, ray, floor, space, rightHanded, floorSnapshot, useViewerHeading) {
     var origin = frame.getPose(floor, space);
     if (!origin || origin.emulatedPosition) return null;
     // Some native XR frame adapters reuse one pose for every getPose call.
     floorSnapshot.transform.matrix.set(origin.transform.matrix);
-    return portalReferenceFloorPoint(frame.getPose(ray, floor), floorSnapshot, rightHanded);
+    return portalReferenceFloorPoint(frame.getPose(ray, floor), floorSnapshot, rightHanded, useViewerHeading);
+}
+
+// A held aim can jitter, but slow continuous motion must not count as settling.
+function updatePortalFloorAim(state, source, point, now, floorId) {
+    if (!point) {
+        state.source = null;
+        return false;
+    }
+    if (source !== state.source || floorId !== state.floorId || now <= state.last || now - state.last > 100 ||
+        BABYLON.Vector3.DistanceSquared(point, state.origin) > 0.03 * 0.03) {
+        state.source = source;
+        state.floorId = floorId;
+        state.origin.copyFrom(point);
+        state.since = now;
+    }
+    state.last = now;
+    return now - state.since >= 350;
+}
+
+async function preferPortalArFrameRate(session, reportStatus) {
+    if (session.frameRate === 60 || !session.supportedFrameRates || !session.supportedFrameRates.includes(60) ||
+        typeof session.updateTargetFrameRate !== "function") return;
+    try {
+        await session.updateTargetFrameRate(60);
+    } catch (error) {
+        reportStatus("native-xr-portal:frame-rate-request-failed:" + error);
+    }
+}
+
+function portalFloorAimMode(features) {
+    if (!features) return null;
+    if (features.includes("plane-detection")) return features.includes("hit-test") ? null : "detected";
+    return features.includes("local-floor") ? "reference" : null;
+}
+
+// The calibrated-floor reticle covers only a few pixels. Draw its soft edge
+// in floor space instead of blurring and compositing two full eye targets.
+function createPortalFloorHalo(marker, radius, tube, color) {
+    var scene = marker.getScene();
+    var mesh = new BABYLON.Mesh("floor marker halo", scene);
+    var data = new BABYLON.VertexData();
+    var positions = [], normals = [], colors = [], indices = [];
+    var segments = 32;
+    var offsets = [-3, -2, -1, 0, 1, 1.65, 2.3, 3.3];
+    var opacity = [0, 0.30, 0.69, 0.93, 0.69, 0.42, 0.22, 0];
+    for (var j = 0; j < offsets.length; j++) {
+        var r = Math.max(0, radius + tube * offsets[j]);
+        for (var i = 0; i < segments; i++) {
+            var a = i * (2 * Math.PI / segments);
+            positions.push(r * Math.cos(a), 0, r * Math.sin(a));
+            normals.push(0, 1, 0);
+            colors.push(1, 1, 1, opacity[j]);
+            if (j > 0) {
+                var b = (j - 1) * segments + i, c = (j - 1) * segments + (i + 1) % segments;
+                indices.push(b, c, b + segments, c, c + segments, b + segments);
+            }
+        }
+    }
+    data.positions = positions;
+    data.colors = colors;
+    data.normals = normals;
+    data.indices = indices;
+    data.applyToMesh(mesh);
+    var material = new BABYLON.StandardMaterial("floor marker halo", scene);
+    material.emissiveColor = color;
+    material.diffuseColor = BABYLON.Color3.Black();
+    material.disableLighting = true;
+    material.backFaceCulling = false;
+    material.disableDepthWrite = true;
+    mesh.material = material;
+    mesh.parent = marker;
+    mesh.hasVertexAlpha = true;
+    mesh.isPickable = false;
+    mesh.isVisible = marker.isVisible;
+    return mesh;
+}
+
+function createPortalEncodedBitmapDecoder(nativeDecode, legacyDecode) {
+    return async function (source, mimeType) {
+        var isBlob = source && typeof source.arrayBuffer === "function";
+        if (!isBlob && !(source instanceof ArrayBuffer || ArrayBuffer.isView(source))) {
+            throw new TypeError("Expected encoded image bytes or a Blob.");
+        }
+        if (nativeDecode && (isBlob || typeof Blob === "function")) {
+            return nativeDecode(isBlob ? source : new Blob([source], { type: mimeType || "" }));
+        }
+        return legacyDecode(isBlob ? await source.arrayBuffer() : source, isBlob ? source.type : mimeType);
+    };
+}
+
+function overlapPortalStereoEyes(scene, xrCamera) {
+    var engine = scene.getEngine();
+    if (!engine.isWebGPU || !xrCamera.skipUnusedParentFramebufferClear) return;
+    var submittedFrame = -1;
+    scene.onAfterCameraRenderObservable.add(function (camera) {
+        var eyes = xrCamera.rigCameras;
+        if (engine.snapshotRendering || eyes.length !== 2 || camera !== eyes[0] || camera === eyes[1] ||
+            !camera.outputRenderTarget || !eyes[1].outputRenderTarget) return;
+        var frame = scene.getFrameId();
+        if (frame === submittedFrame) return;
+        submittedFrame = frame;
+        // Start executing the completed eye while encoding its peer. OpenXR still releases both together.
+        engine.flushFramebuffer();
+    });
+}
+
+function createPortalWorldScheduler(scene, load, onError) {
+    var scheduled = false;
+    return function () {
+        if (scheduled || scene.isDisposed) return;
+        scheduled = true;
+        scene.onAfterRenderObservable.addOnce(function () {
+            setTimeout(function () {
+                if (!scene.isDisposed) load().catch(onError);
+            }, 0);
+        });
+    };
+}
+
+function includeOnlyPortalMeshes(light, meshes) {
+    if (!light || !meshes || !("includedOnlyMeshes" in light)) return;
+    // Babylon resynchronizes scene lighting on assignment and on every subsequent push.
+    light.includedOnlyMeshes = meshes.filter(function (mesh) {
+        return mesh && mesh.getTotalVertices && mesh.getTotalVertices() > 0;
+    });
+}
+
+function trackedPortalHeadPosition(camera) {
+    // Babylon retains camera coordinates when the pose disappears or only orientation is tracked.
+    return camera && camera.trackingState === BABYLON.WebXRTrackingState.TRACKING ? camera.globalPosition || camera.position : null;
+}
+
+function createPortalCrossingTracker(halfWidth, halfHeight, hysteresis) {
+    var previous = new BABYLON.Vector3();
+    var stableSide = 0;
+    var crossedOpening = false;
+    return {
+        inside: false,
+        frontSign: 0,
+        update: function (point) {
+            if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.z)) {
+                stableSide = 0;
+                crossedOpening = false;
+                return this.inside;
+            }
+            // Record where the head crossed the plane, then wait until it leaves the jitter band.
+            if (stableSide && stableSide * previous.z >= 0 && stableSide * point.z < 0) {
+                var t = previous.z / (previous.z - point.z);
+                var x = previous.x + (point.x - previous.x) * t;
+                var y = previous.y + (point.y - previous.y) * t;
+                crossedOpening = Math.abs(x) <= halfWidth && Math.abs(y) <= halfHeight;
+            }
+            if (Math.abs(point.z) > hysteresis) {
+                var side = Math.sign(point.z);
+                if (!this.frontSign) this.frontSign = side;
+                if (stableSide && side !== stableSide && crossedOpening) this.inside = side !== this.frontSign;
+                stableSide = side;
+                crossedOpening = false;
+            }
+            previous.set(point.x, point.y, point.z);
+            return this.inside;
+        }
+    };
+}
+
+function createPortalDoorway(scene, parent) {
+    var left = new BABYLON.Mesh("pilar1", scene);
+    var right = new BABYLON.Mesh("pilar2", scene);
+    var top = new BABYLON.Mesh("pilar3", scene);
+    right.position.x = 1;
+    top.position.set(0.5, 1, 0);
+    top.rotation.z = Math.PI / 2;
+
+    // One opaque emissive draw. The particle systems still have three independent mesh origins.
+    var side = { height: 2, width: 0.1, depth: 0.1 };
+    var bars = BABYLON.VertexData.CreateBox(side);
+    bars.merge([
+        BABYLON.VertexData.CreateBox(side).transform(right.computeWorldMatrix(true)),
+        BABYLON.VertexData.CreateBox({ height: 1.1, width: 0.1, depth: 0.1 }).transform(top.computeWorldMatrix(true))
+    ]);
+    bars.applyToMesh(left);
+    left.parent = right.parent = top.parent = parent;
+    left.isPickable = right.isPickable = top.isPickable = false;
+    return { left: left, right: right, top: top };
+}
+
+function routePortalMaskToGeometryDepth(target, mask) {
+    var render = target.customRenderFunction;
+    var surfaces = new BABYLON.SmartArray(8);
+    var depth = new BABYLON.SmartArray(8);
+    // A transparent draw in the geometry pass normally publishes a normal and
+    // linear depth without writing hardware depth. The doorway mask needs the
+    // opposite: hide the town outside the doorway, but never shade the mask.
+    target.customRenderFunction = function (opaque, cutouts, transparent, depthOnly) {
+        if (mask.disableColorWrite && mask.forceDepthWrite) {
+            for (var i = 0; i < transparent.length; i++) {
+                if (transparent.data[i].getMaterial() !== mask) continue;
+                depth.reset();
+                depth.concat(depthOnly);
+                surfaces.reset();
+                for (var j = 0; j < transparent.length; j++) {
+                    var sub = transparent.data[j];
+                    if (j < i || sub.getMaterial() !== mask) surfaces.push(sub);
+                    else if (depth.indexOf(sub) < 0) depth.push(sub);
+                }
+                return render.call(this, opaque, cutouts, surfaces, depth);
+            }
+        }
+        return render.call(this, opaque, cutouts, transparent, depthOnly);
+    };
+}
+
+function createPortalAoGeometryRenderer(scene, camera, aoRatio) {
+    if (scene.geometryBufferRenderer) return scene.geometryBufferRenderer;
+    if (typeof scene.enableGeometryBufferRenderer !== "function") return null;
+
+    // The stereo cameras share AO storage, not the Android spectator window.
+    var size = { width: 0, height: 0 };
+    function updateSize() {
+        var width = 0, height = 0;
+        var eyes = camera && camera.rigCameras;
+        if (!eyes || !eyes.length) return false;
+        for (var i = 0; i < eyes.length; i++) {
+            var target = eyes[i].outputRenderTarget;
+            if (!target) return false;
+            var w = target.getRenderWidth(), h = target.getRenderHeight();
+            if (!(w > 0 && h > 0)) return false;
+            width = Math.max(width, w);
+            height = Math.max(height, h);
+        }
+        if (eyes.length === 2 && aoRatio > 0 && aoRatio < 0.5) {
+            // The GT-VBAO reduction samples the four quadrants of an AO texel.
+            // Keep them distinct without rendering a full eye of auxiliary geometry.
+            width = Math.min(width, 2 * Math.max(1, Math.floor(width * aoRatio)));
+            height = Math.min(height, 2 * Math.max(1, Math.floor(height * aoRatio)));
+        }
+        if (size.width === width && size.height === height) return false;
+        size.width = width;
+        size.height = height;
+        return true;
+    }
+    if (!updateSize()) return scene.enableGeometryBufferRenderer();
+
+    // Preserve GeometryBufferRenderer's floating-point precision. AO only reads
+    // the red component of linear depth; storing three extra channels wastes bandwidth.
+    var engine = scene.getEngine();
+    var caps = engine.getCaps();
+    var type = caps.textureFloat && caps.textureFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_FLOAT :
+        caps.textureHalfFloat && caps.textureHalfFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_HALF_FLOAT : null;
+    var formats;
+    if (engine.isWebGPU && type !== null) {
+        formats = {};
+        formats[BABYLON.GeometryBufferRenderer.DEPTH_TEXTURE_TYPE] = { textureFormat: BABYLON.Constants.TEXTUREFORMAT_R, textureType: type };
+    }
+    var renderer = scene.enableGeometryBufferRenderer(size, undefined, formats);
+    if (renderer) {
+        var observer = scene.onBeforeRenderObservable.add(function () {
+            if (scene.geometryBufferRenderer !== renderer) scene.onBeforeRenderObservable.remove(observer);
+            else if (updateSize()) renderer.getGBuffer().resize(size);
+        });
+    }
+    return renderer;
+}
+
+function updatePortalFloorFootprint(points, transform, footprint) {
+    if (!points || points.length < 3 || !transform) return null;
+    footprint = footprint || { polygon: [], slopeX: 0, slopeZ: 0 };
+    var polygon = footprint.polygon;
+    polygon.length = points.length;
+    var nx = 0, ny = 0, nz = 0;
+    for (var i = 0; i < points.length; ++i) {
+        if (!points[i]) return null;
+        var p = polygon[i] || (polygon[i] = new BABYLON.Vector3());
+        BABYLON.Vector3.TransformCoordinatesToRef(points[i], transform, p);
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) return null;
+        if (i >= 2) {
+            // Sum signed triangles relative to the first vertex; concavities and either winding are valid.
+            var a = polygon[i - 1], origin = polygon[0];
+            var ax = a.x - origin.x, ay = a.y - origin.y, az = a.z - origin.z;
+            var bx = p.x - origin.x, by = p.y - origin.y, bz = p.z - origin.z;
+            nx += ay * bz - az * by;
+            ny += az * bx - ax * bz;
+            nz += ax * by - ay * bx;
+        }
+    }
+    if (Math.abs(ny) <= 1e-8) return null;
+    footprint.slopeX = -nx / ny;
+    footprint.slopeZ = -nz / ny;
+    footprint.located = true;
+    return footprint;
+}
+
+// A polygon update describes shape, not tracking. Locate once per plane for the entire hit list.
+function refreshPortalHitFootprints(floors, frame, referenceSpace, rightHanded, scratch) {
+    for (var id in floors) {
+        if (!Object.prototype.hasOwnProperty.call(floors, id)) continue;
+        var floor = floors[id];
+        var pose = floor.space && frame && referenceSpace && frame.getPose(floor.space, referenceSpace);
+        if (!pose || pose.emulatedPosition) {
+            floor.located = false;
+            continue;
+        }
+        BABYLON.Matrix.FromArrayToRef(pose.transform.matrix, 0, scratch);
+        if (!rightHanded) scratch.toggleModelMatrixHandInPlace();
+        if (!floor.located || !scratch.equals(floor.hitMatrix)) {
+            floor.located = !!updatePortalFloorFootprint(floor.localPolygon, scratch, floor);
+            floor.hitMatrix.copyFrom(scratch);
+        }
+    }
+}
+
+function updatePortalMarkerDwell(state, floorId, position, radius) {
+    if (floorId === null || floorId !== state.floorId ||
+        BABYLON.Vector3.DistanceSquared(position, state.origin) > radius * radius) {
+        state.floorId = floorId;
+        state.frames = 0;
+        if (floorId !== null) state.origin.copyFrom(position);
+    } else {
+        ++state.frames;
+    }
+}
+
+function portalFloorEdgeDistanceSquared(polygon, x, z) {
+    var inside = false;
+    var closest = Infinity;
+    for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+        var a = polygon[j], b = polygon[i];
+        var dx = b.x - a.x, dz = b.z - a.z;
+        if ((a.z > z) !== (b.z > z) && x < dx * (z - a.z) / dz + a.x) inside = !inside;
+        var lengthSquared = dx * dx + dz * dz;
+        var t = lengthSquared > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSquared)) : 0;
+        var ex = x - (a.x + t * dx), ez = z - (a.z + t * dz);
+        closest = Math.min(closest, ex * ex + ez * ez);
+    }
+    return inside ? 0 : closest;
+}
+
+// WebXR defines a detected polygon on the XZ plane of its own planeSpace.
+// Locate each candidate this frame: a cached pose is not proof it is still tracked.
+function portalDetectedFloorPoint(frame, raySpace, referenceSpace, floors, rightHanded, out) {
+    out.floorPlaneId = null;
+    var aim = frame.getPose(raySpace, referenceSpace);
+    if (!aim || aim.emulatedPosition) return null;
+    var m = aim.transform.matrix;
+    // Some adapters reuse one pose object; preserve the ray before the next getPose.
+    var x = m[12], y = m[13], z = m[14], dx = -m[8], dy = -m[9], dz = -m[10];
+    var sign = rightHanded ? 1 : -1;
+    var nearest = Infinity;
+    for (var id in floors) {
+        if (!Object.prototype.hasOwnProperty.call(floors, id)) continue;
+        var floor = floors[id];
+        if (!floor.space) continue;
+        var floorPose = frame.getPose(floor.space, referenceSpace);
+        if (!floorPose || floorPose.emulatedPosition) continue;
+        var r = floorPose.transform.matrix;
+        var ox = x - r[12], oy = y - r[13], oz = z - r[14];
+        // The columns of the rigid pose are the local polygon axes in reference space.
+        var up = Math.sign(r[5]);
+        var down = -up * (dx * r[4] + dy * r[5] + dz * r[6]);
+        if (!(down > 1e-6)) continue;
+        var t = up * (ox * r[4] + oy * r[5] + oz * r[6]) / down;
+        if (!(t >= 0.35 && t <= 6 && t < nearest)) continue;
+        var hx = ox + dx * t, hy = oy + dy * t, hz = oz + dz * t;
+        var px = hx * r[0] + hy * r[1] + hz * r[2];
+        var pz = (hx * r[8] + hy * r[9] + hz * r[10]) * sign;
+        if (!(portalFloorEdgeDistanceSquared(floor.localPolygon, px, pz) <= 1e-12)) continue;
+        nearest = t;
+        out.floorPlaneId = id;
+    }
+    if (out.floorPlaneId === null) return null;
+    out.position.set(x + nearest * dx, y + nearest * dy, (z + nearest * dz) * sign);
+    return out.position;
 }
 
 function findNativeArPortalFloorForPosition(position, floorPlanes) {
@@ -82,43 +467,38 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             continue;
         }
         var plane = floorPlanes[key];
-        if (!plane || !plane.transformationMatrix || !plane.polygonDefinition || plane.polygonDefinition.length < 3) {
-            continue;
-        }
-        var polygon = plane.polygonDefinition.map(function (point) {
-            return BABYLON.Vector3.TransformCoordinates(point, plane.transformationMatrix);
-        });
-        var averageY = 0;
-        var area = 0;
-        var inside = false;
-        var edgeDistanceSquared = Number.POSITIVE_INFINITY;
-        for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-            var a = polygon[j];
-            var b = polygon[i];
-            averageY += b.y;
-            area += a.x * b.z - b.x * a.z;
-            if ((a.z > position.z) !== (b.z > position.z) &&
-                position.x < (b.x - a.x) * (position.z - a.z) / (b.z - a.z) + a.x) {
-                inside = !inside;
-            }
-            var dx = b.x - a.x;
-            var dz = b.z - a.z;
-            var lengthSquared = dx * dx + dz * dz;
-            var t = lengthSquared > 0 ? Math.max(0, Math.min(1, ((position.x - a.x) * dx + (position.z - a.z) * dz) / lengthSquared)) : 0;
-            var distanceX = position.x - (a.x + t * dx);
-            var distanceZ = position.z - (a.z + t * dz);
-            edgeDistanceSquared = Math.min(edgeDistanceSquared, distanceX * distanceX + distanceZ * distanceZ);
-        }
-        var verticalDistance = Math.abs(position.y - averageY / polygon.length);
-        var horizontalDistance = inside ? 0 : Math.sqrt(edgeDistanceSquared);
+        if (!plane || !plane.located) continue;
+        var polygon = plane.polygon;
+        var origin = polygon[0];
+        var floorY = origin.y + plane.slopeX * (position.x - origin.x) + plane.slopeZ * (position.z - origin.z);
+        var verticalDistance = Math.abs(position.y - floorY);
+        if (!(verticalDistance <= verticalTolerance)) continue;
+        var horizontalDistance = Math.sqrt(portalFloorEdgeDistanceSquared(polygon, position.x, position.z));
         var score = verticalDistance + horizontalDistance * 0.01;
-        if (Number.isFinite(area) && Math.abs(area) > 1e-8 && verticalDistance <= verticalTolerance &&
-            horizontalDistance <= edgeTolerance && score < bestScore) {
+        if (horizontalDistance <= edgeTolerance && score < bestScore) {
             bestFloor = { id: key, verticalDistance: verticalDistance, horizontalDistance: horizontalDistance };
             bestScore = score;
         }
     }
     return bestFloor;
+}
+
+function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHanded, matrix, position) {
+    if (!results || !results.length) return null;
+    refreshPortalHitFootprints(floors, frame, referenceSpace, rightHanded, matrix);
+    for (var i = 0; i < results.length; ++i) {
+        var result = results[i];
+        if (!result || !result.transformationMatrix) continue;
+        result.transformationMatrix.getTranslationToRef(position);
+        var floor = findNativeArPortalFloorForPosition(position, floors);
+        if (floor) {
+            result.__nativeFloorPlaneId = floor.id;
+            result.__nativeFloorPlaneDistance = floor.verticalDistance;
+            result.__nativeFloorHorizontalDistance = floor.horizontalDistance;
+            return result;
+        }
+    }
+    return null;
 }
 
 (function () {
@@ -276,12 +656,15 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
     async function loadLocalParticleSystemAsync(url, scene, emitter) {
         var responseText = await loadTextAsync(url);
         var serializationObject = JSON.parse(responseText);
+        var rootUrl = url.slice(0, url.lastIndexOf("/") + 1);
         var capacity = Math.max(256, Number(globalThis.__nativeArPortalParticleCapacity || serializationObject.capacity || 2048));
         var system = null;
         if (globalThis.__nativeArPortalUseGpuParticles !== false && BABYLON.GPUParticleSystem && BABYLON.GPUParticleSystem.IsSupported) {
             try {
                 serializationObject.emitRateControl = true;
-                system = BABYLON.GPUParticleSystem.Parse(serializationObject, scene, "", true, capacity);
+                system = BABYLON.GPUParticleSystem.Parse(portalGpuParticleDefinition(serializationObject, scene.getEngine()), scene, rootUrl, true, capacity);
+                // Dispatch compute before drawing so particle updates do not split the eye color pass.
+                system.updateInAnimate = true;
                 reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + String(capacity));
             } catch (error) {
                 reportStatus("native-xr-portal:particle-gpu-fallback:" + String(error && error.message ? error.message : error));
@@ -289,7 +672,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             }
         }
         if (!system) {
-            system = BABYLON.ParticleSystem.Parse(serializationObject, scene, "", true, capacity);
+            system = BABYLON.ParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
             reportStatus("native-xr-portal:particle-mode:cpu:capacity=" + String(capacity));
         }
         system.emitter = emitter;
@@ -606,9 +989,12 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             }
         }
 
+        var nativeBitmap = globalThis.createImageBitmap;
+        var decodeBitmap = createPortalEncodedBitmapDecoder(
+            typeof nativeBitmap === "function" ? nativeBitmap.bind(globalThis) : null, imageFromArrayBuffer);
         function decodeBuffer(buffer, mimeType, onLoad, onError) {
             enqueueNativeImageLoad(function (done) {
-                imageFromArrayBuffer(buffer, mimeType).then(function (image) {
+                decodeBitmap(buffer, mimeType).then(function (image) {
                     onLoad(image);
                     releaseNativeImageAfterUpload(image);
                     done();
@@ -619,18 +1005,6 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             });
         }
 
-        function loadBlob(blob, onLoad, onError) {
-            if (blob && typeof blob.arrayBuffer === "function") {
-                blob.arrayBuffer().then(function (buffer) {
-                    decodeBuffer(buffer, blob.type, onLoad, onError);
-                }).catch(function (error) {
-                    reportImageError(onError, "blob", error);
-                });
-                return true;
-            }
-            return false;
-        }
-
         function loadImageWithNativeCanvas(source, onLoad, onError, offlineProvider, mimeType) {
             void offlineProvider;
 
@@ -639,12 +1013,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 return source;
             }
 
-            if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
+            if (source instanceof ArrayBuffer || ArrayBuffer.isView(source) || (source && typeof source.arrayBuffer === "function")) {
                 decodeBuffer(source, mimeType, onLoad, onError);
-                return null;
-            }
-
-            if (loadBlob(source, onLoad, onError)) {
                 return null;
             }
 
@@ -666,20 +1036,12 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             return null;
         }
 
-        globalThis.createImageBitmap = function (source) {
-            if (source && typeof source._getNativeImageData === "function") {
-                return Promise.resolve(markNativeImageAsBitmap(source));
-            }
-            if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
-                return imageFromArrayBuffer(source);
-            }
-            if (loadBlob(source, function () { }, function () { })) {
-                return source.arrayBuffer().then(function (buffer) {
-                    return imageFromArrayBuffer(buffer, source.type);
-                });
-            }
-            return Promise.reject(new Error("Unsupported createImageBitmap source for native portal."));
-        };
+        if (typeof nativeBitmap !== "function") {
+            globalThis.createImageBitmap = function (source) {
+                return source && typeof source._getNativeImageData === "function" ?
+                    Promise.resolve(markNativeImageAsBitmap(source)) : decodeBitmap(source);
+            };
+        }
 
         BABYLON.Tools.LoadImage = loadImageWithNativeCanvas;
         if (BABYLON.FileTools) {
@@ -933,20 +1295,6 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
     }
 
-    function includeOnlyPortalMeshes(light, meshes) {
-        if (!light || !meshes || !("includedOnlyMeshes" in light)) {
-            return;
-        }
-
-        light.includedOnlyMeshes = [];
-        for (var meshIndex = 0; meshIndex < meshes.length; meshIndex++) {
-            var mesh = meshes[meshIndex];
-            if (mesh && mesh.getTotalVertices && mesh.getTotalVertices() > 0) {
-                light.includedOnlyMeshes.push(mesh);
-            }
-        }
-    }
-
     function configurePortalRealtimeLights(scene, meshes) {
         if (globalThis.__nativeArPortalUseRealtimeLighting === false) {
             return;
@@ -1070,13 +1418,19 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
     }
 
-    function createPortalEnvironmentTexture(scene) {
+    async function createPortalEnvironmentTexture(scene) {
         if (globalThis.__nativeArPortalUseRealtimeLighting === false || !BABYLON.CubeTexture) {
             return null;
         }
 
         try {
             var environmentUrl = ASSET_ROOT_URL + ENVIRONMENT_CUBE_FILE;
+            var irradiance = JSON.parse(await BABYLON.Tools.LoadFileAsync(environmentUrl + ".json", false));
+            if (scene.isDisposed) return null;
+            if (!Array.isArray(irradiance.coefficients) || irradiance.coefficients.length !== 9 ||
+                !irradiance.coefficients.every(function (row) { return Array.isArray(row) && row.length === 3 && row.every(Number.isFinite); })) {
+                throw new Error("Invalid diffuse irradiance in " + environmentUrl + ".json");
+            }
             var environmentTexture = new BABYLON.CubeTexture(
                 environmentUrl,
                 scene,
@@ -1086,7 +1440,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                     files: [],
                     noMipmap: false,
                     forcedExtension: ".ktx",
-                    createPolynomials: true,
+                    createPolynomials: false,
                     lodScale: 0.8,
                     lodOffset: 0,
                     useSRGBBuffer: true,
@@ -1099,6 +1453,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                     }
                 });
             environmentTexture.name = "native-xr-portal-environment";
+            environmentTexture.sphericalPolynomial = BABYLON.SphericalPolynomial.FromArray(irradiance.coefficients);
             environmentTexture.coordinatesMode = BABYLON.Texture.CUBIC_MODE;
             environmentTexture.level = 1.0;
             scene.environmentTexture = environmentTexture;
@@ -1111,7 +1466,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
     }
 
-    function enablePortalSSAO2(scene, camera) {
+    function enablePortalSSAO2(scene, camera, mask) {
         if (globalThis.__nativeArPortalUseSSAO2 === false || !BABYLON.SSAO2RenderingPipeline) {
             reportStatus("native-xr-portal:ssao2=disabled");
             return null;
@@ -1125,7 +1480,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             var usePrePass = globalThis.__nativeArPortalSSAOUsePrePass === true;
             var renderer = usePrePass
                 ? (scene.prePassRenderer || (typeof scene.enablePrePassRenderer === "function" ? scene.enablePrePassRenderer() : null))
-                : (scene.geometryBufferRenderer || (typeof scene.enableGeometryBufferRenderer === "function" ? scene.enableGeometryBufferRenderer() : null));
+                : createPortalAoGeometryRenderer(scene, camera, globalThis.__nativeArPortalTwoByTwoAoGeometry ? ratio.ssaoRatio : undefined);
             if (!renderer) {
                 reportStatus("native-xr-portal:ssao2=disabled:" + (usePrePass ? "no-pre-pass" : "no-geometry-buffer"));
                 return null;
@@ -1134,6 +1489,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 renderer.generateNormalsInWorldSpace = true;
             }
             var pipeline = new BABYLON.SSAO2RenderingPipeline("native-xr-portal-ssao2", scene, ratio, [camera], usePrePass ? false : renderer);
+            if (!usePrePass && mask) routePortalMaskToGeometryDepth(renderer.getGBuffer(), mask);
             pipeline.samples = Math.max(4, Math.min(16, Number(globalThis.__nativeArPortalSSAOSamples || 8)));
             pipeline.textureSamples = 1;
             pipeline.radius = Math.max(0.05, Number(globalThis.__nativeArPortalSSAORadius || 0.85));
@@ -1306,6 +1662,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
 
         var xr = await scene.createDefaultXRExperienceAsync({
             disableDefaultUI: true,
+            // Placement uses a target ray or floor hit; the scene has no touch/grab targets.
+            disableNearInteraction: true,
             disableTeleportation: true,
             optionalFeatures: true
         });
@@ -1321,15 +1679,19 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             entityTypes: nativeHitTestEntityTypes
         }, true, false);
         var xrCamera = xr.baseExperience.camera;
-        createPortalEnvironmentTexture(scene);
+        if (globalThis._playgroundOptions && globalThis._playgroundOptions.xrOnly === true) {
+            xrCamera.skipUnusedParentFramebufferClear = true;
+        }
+        await createPortalEnvironmentTexture(scene);
         var nativePlaneDetector = null;
         var nativeAnchorSystem = null;
         var nativePortalAnchor = null;
         var nativePlaneUpdateLogTime = 0;
-        var nativeFloorPlanes = {};
+        var nativeFloorPlanes = Object.create(null);
         var nativeFloorPlaneCount = 0;
         var nativeFloorHitWaitLogTime = 0;
         var nativeHitPositionScratch = new BABYLON.Vector3();
+        var hitFloorMatrix = new BABYLON.Matrix();
 
         function getPlaneSemanticType(plane) {
             try {
@@ -1342,18 +1704,22 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
 
         function trackSemanticFloorPlane(plane) {
-            if (!plane || plane.id === undefined || plane.id === null) {
+            if (portalAppearded || !plane || plane.id === undefined || plane.id === null) {
                 return;
             }
 
             var key = String(plane.id);
             var isSemanticFloor = getPlaneSemanticType(plane) === "floor";
-            var hasUsablePolygon = !!plane.transformationMatrix && !!plane.polygonDefinition && plane.polygonDefinition.length >= 3;
-            if (isSemanticFloor && hasUsablePolygon) {
+            var footprint = isSemanticFloor && updatePortalFloorFootprint(plane.polygonDefinition, BABYLON.Matrix.IdentityReadOnly, nativeFloorPlanes[key]);
+            if (footprint) {
+                footprint.space = plane.xrPlane && plane.xrPlane.planeSpace;
+                footprint.localPolygon = plane.polygonDefinition;
+                footprint.hitMatrix = footprint.hitMatrix || new BABYLON.Matrix();
+                footprint.located = false;
                 if (!nativeFloorPlanes[key]) {
                     nativeFloorPlaneCount++;
                 }
-                nativeFloorPlanes[key] = plane;
+                nativeFloorPlanes[key] = footprint;
             } else if (nativeFloorPlanes[key]) {
                 delete nativeFloorPlanes[key];
                 nativeFloorPlaneCount = Math.max(0, nativeFloorPlaneCount - 1);
@@ -1370,45 +1736,6 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 delete nativeFloorPlanes[key];
                 nativeFloorPlaneCount = Math.max(0, nativeFloorPlaneCount - 1);
             }
-        }
-
-        function positionFromHitResult(result, out) {
-            if (result && result.position) {
-                out.copyFrom(result.position);
-                return out;
-            }
-
-            if (result && result.transformationMatrix) {
-                result.transformationMatrix.decompose(undefined, undefined, out);
-                return out;
-            }
-
-            out.set(0, 0, 0);
-            return out;
-        }
-
-        function findSemanticFloorForPosition(position) {
-            return findNativeArPortalFloorForPosition(position, nativeFloorPlanes);
-        }
-
-        function selectSemanticFloorHitResult(results) {
-            if (!results || !results.length || nativeFloorPlaneCount === 0) {
-                return null;
-            }
-
-            for (var resultIndex = 0; resultIndex < results.length; resultIndex++) {
-                var result = results[resultIndex];
-                var position = positionFromHitResult(result, nativeHitPositionScratch);
-                var floor = findSemanticFloorForPosition(position);
-                if (floor) {
-                    result.__nativeFloorPlaneId = floor.id;
-                    result.__nativeFloorPlaneDistance = floor.verticalDistance;
-                    result.__nativeFloorHorizontalDistance = floor.horizontalDistance;
-                    return result;
-                }
-            }
-
-            return null;
         }
 
         function logFloorHitWaiting(results) {
@@ -1488,15 +1815,18 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             blurKernelSize: 64
         });
         gl.neutralColor = new BABYLON.Color4(0, 0, 0, 0);
+        gl.isEnabled = false;
         gl.intensity = 2.2;
+        var glowTint = new BABYLON.Color3(0.04, 0.65, 1.0);
+        var glowMeshIntensity = 2.35;
         gl.customEmissiveColorSelector = function (_mesh, _subMesh, _material, result) {
-            result.set(0.04, 0.65, 1.0, 1.0);
+            result.set(glowTint.r, glowTint.g, glowTint.b, 1.0);
         };
 
         function registerGlowMesh(mesh) {
             gl.addIncludedOnlyMesh(mesh);
             if (typeof gl.setEffectIntensity === "function") {
-                gl.setEffectIntensity(mesh, 2.35);
+                gl.setEffectIntensity(mesh, glowMeshIntensity);
             }
         }
 
@@ -1513,14 +1843,16 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         marker.rotationQuaternion = new BABYLON.Quaternion();
         registerGlowMesh(marker);
         marker.material = neonMaterial;
+        var floorHalo = null;
+        var floorMarkerMaterial = null;
 
         var hitTest;
-        var markerSettlePosition = new BABYLON.Vector3();
-        var markerSettleRotation = new BABYLON.Quaternion();
-        var markerSettleFrames = 0;
-        var markerSettleHasCandidate = false;
+        var markerDwell = { origin: new BABYLON.Vector3(), frames: 0, floorId: null };
+        var markerHit = {
+            position: new BABYLON.Vector3(), rotationQuaternion: new BABYLON.Quaternion(),
+            transformationMatrix: BABYLON.Matrix.Identity(), xrHitResult: null, floorPlaneId: null
+        };
         var markerSettleLogged = false;
-        var markerSettleFloorPlaneId = null;
         var nativeHitTestLogged = false;
         var nativeNearHitSkipLogged = false;
         xrTest.onHitTestResultObservable.add(function (results) {
@@ -1529,7 +1861,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 return;
             }
 
-            var floorHit = selectSemanticFloorHitResult(results);
+            var manager = xr.baseExperience.sessionManager;
+            var floorHit = nativeFloorPlaneCount && selectPortalFloorHit(results, nativeFloorPlanes, manager.currentFrame,
+                manager.referenceSpace, scene.useRightHandedSystem, hitFloorMatrix, nativeHitPositionScratch);
             if (floorHit) {
                 applyMarkerVisibility(true);
                 updateMarkerPlacementCandidate(floorHit);
@@ -1545,9 +1879,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 }
             } else {
                 applyMarkerVisibility(false);
-                markerSettleHasCandidate = false;
-                markerSettleFrames = 0;
-                markerSettleFloorPlaneId = null;
+                updatePortalMarkerDwell(markerDwell, null, null, markerSettleDistanceMeters);
+                markerHit.xrHitResult = null;
                 hitTest = undefined;
                 logFloorHitWaiting(results);
             }
@@ -1601,67 +1934,95 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         prepareStaticMeshForFastPath(occluderLeft);
         prepareStaticMeshForFastPath(occluderback);
 
-        var virtualWorldResult = await BABYLON.SceneLoader.ImportMeshAsync("", ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
-        scene.clearColor = new BABYLON.Color4(0, 0, 0, 0);
-        configurePortalRealtimeLights(scene, virtualWorldResult.meshes);
-        applyRealtimeMaterialOverrides(scene);
-        logPortalMaterialParity(scene);
-        var nativePortalIblShadows = enablePortalIblShadows(scene, xrCamera, virtualWorldResult.meshes);
-        // The world is disabled until placement; AO has no visible geometry to shade yet.
-        reportStatus("native-xr-portal:ssao2=deferred-until-placement");
-
-        var nativeHillDebugMaterial = new BABYLON.StandardMaterial("nativeHillDebugMaterial", scene);
-        nativeHillDebugMaterial.disableLighting = true;
-        nativeHillDebugMaterial.diffuseColor = new BABYLON.Color3(0.1, 1, 0.25);
-        nativeHillDebugMaterial.emissiveColor = new BABYLON.Color3(0.1, 1, 0.25);
-
-        var importedNodes = [];
-        for (var importedMeshIndex = 0; importedMeshIndex < virtualWorldResult.meshes.length; importedMeshIndex++) {
-            importedNodes.push(virtualWorldResult.meshes[importedMeshIndex]);
-        }
-        if (virtualWorldResult.transformNodes) {
-            for (var importedTransformIndex = 0; importedTransformIndex < virtualWorldResult.transformNodes.length; importedTransformIndex++) {
-                importedNodes.push(virtualWorldResult.transformNodes[importedTransformIndex]);
+        var world = null;
+        var placedWorldVisible = false;
+        var nativePortalIblShadows = null;
+        var schedulePortalWorld = createPortalWorldScheduler(scene, loadPortalWorld, function (error) {
+            reportStatus("native-xr-portal:world-load-error:" + String(error && error.stack || error));
+        });
+        function showPlacedWorld() {
+            if (!world || !portalAppearded || placedWorldVisible) return;
+            placedWorldVisible = true;
+            overlapPortalStereoEyes(scene, xrCamera);
+            rootScene.setEnabled(true);
+            enablePortalSSAO2(scene, xrCamera, occluderMaterial);
+            createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position);
+            updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);
+            freezeStaticPortalMeshes();
+            if (typeof globalThis.__nativeArPortalStartProfile === "function") {
+                globalThis.__nativeArPortalStartProfile(scene, reportStatus);
             }
         }
 
-        function isImportedNode(node) {
-            for (var importedNodeIndex = 0; importedNodeIndex < importedNodes.length; importedNodeIndex++) {
-                if (importedNodes[importedNodeIndex] === node) {
-                    return true;
+        async function loadPortalWorld() {
+            var container = await BABYLON.SceneLoader.LoadAssetContainerAsync(ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
+            if (scene.isDisposed) {
+                container.dispose();
+                return;
+            }
+            container.addAllToScene();
+            configurePortalRealtimeLights(scene, container.meshes);
+            applyRealtimeMaterialOverrides(scene);
+            logPortalMaterialParity(scene);
+            nativePortalIblShadows = enablePortalIblShadows(scene, xrCamera, container.meshes);
+            // The world is disabled until placement; AO has no visible geometry to shade yet.
+            reportStatus("native-xr-portal:ssao2=deferred-until-placement");
+
+            var nativeHillDebugMaterial = new BABYLON.StandardMaterial("nativeHillDebugMaterial", scene);
+            nativeHillDebugMaterial.disableLighting = true;
+            nativeHillDebugMaterial.diffuseColor = new BABYLON.Color3(0.1, 1, 0.25);
+            nativeHillDebugMaterial.emissiveColor = new BABYLON.Color3(0.1, 1, 0.25);
+
+            var importedNodes = [];
+            for (var importedMeshIndex = 0; importedMeshIndex < container.meshes.length; importedMeshIndex++) {
+                importedNodes.push(container.meshes[importedMeshIndex]);
+            }
+            if (container.transformNodes) {
+                for (var importedTransformIndex = 0; importedTransformIndex < container.transformNodes.length; importedTransformIndex++) {
+                    importedNodes.push(container.transformNodes[importedTransformIndex]);
                 }
             }
-            return false;
-        }
 
-        for (var childIndex = 0; childIndex < virtualWorldResult.meshes.length; childIndex++) {
-            var child = virtualWorldResult.meshes[childIndex];
-            child.renderingGroupId = 1;
-            if (globalThis.__nativeArPortalDebugBrightHillValley === true && child.getTotalVertices && child.getTotalVertices() > 0) {
-                child.material = nativeHillDebugMaterial;
+            function isImportedNode(node) {
+                for (var importedNodeIndex = 0; importedNodeIndex < importedNodes.length; importedNodeIndex++) {
+                    if (importedNodes[importedNodeIndex] === node) {
+                        return true;
+                    }
+                }
+                return false;
             }
-            prepareStaticMeshForFastPath(child);
-            if (!isImportedNode(child.parent)) {
-                child.parent = rootScene;
-            }
-        }
-        for (var nodeIndex = 0; nodeIndex < importedNodes.length; nodeIndex++) {
-            var importedNode = importedNodes[nodeIndex];
-            if (importedNode && !isImportedNode(importedNode.parent)) {
-                importedNode.parent = rootScene;
-            }
-        }
 
-        var nativeTextureCount = scene.textures ? scene.textures.length : 0;
-        reportStatus("native-xr-portal:virtual-world:meshes=" + String(virtualWorldResult.meshes.length) +
-            ":sceneMaterials=" + String(scene.materials.length) +
-            ":textures=" + String(nativeTextureCount));
-        setTimeout(function () {
-            logTextureReadiness(scene, nativeTextureCount, "4s");
-        }, 4000);
-        setTimeout(function () {
-            logTextureReadiness(scene, nativeTextureCount, "12s");
-        }, 12000);
+            for (var childIndex = 0; childIndex < container.meshes.length; childIndex++) {
+                var child = container.meshes[childIndex];
+                child.renderingGroupId = 1;
+                if (globalThis.__nativeArPortalDebugBrightHillValley === true && child.getTotalVertices && child.getTotalVertices() > 0) {
+                    child.material = nativeHillDebugMaterial;
+                }
+                prepareStaticMeshForFastPath(child);
+                if (!isImportedNode(child.parent)) {
+                    child.parent = rootScene;
+                }
+            }
+            for (var nodeIndex = 0; nodeIndex < importedNodes.length; nodeIndex++) {
+                var importedNode = importedNodes[nodeIndex];
+                if (importedNode && !isImportedNode(importedNode.parent)) {
+                    importedNode.parent = rootScene;
+                }
+            }
+
+            var nativeTextureCount = scene.textures ? scene.textures.length : 0;
+            reportStatus("native-xr-portal:virtual-world:meshes=" + String(container.meshes.length) +
+                ":sceneMaterials=" + String(scene.materials.length) +
+                ":textures=" + String(nativeTextureCount));
+            setTimeout(function () {
+                logTextureReadiness(scene, nativeTextureCount, "4s");
+            }, 4000);
+            setTimeout(function () {
+                logTextureReadiness(scene, nativeTextureCount, "12s");
+            }, 12000);
+            world = container;
+            showPlacedWorld();
+        }
 
         occluder.renderingGroupId = 0;
         occluderR.renderingGroupId = 0;
@@ -1707,11 +2068,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         var nativePoseLogTime = 0;
         var nativeOccluderMode = "";
         var nativeMarkerVisible = false;
-        var portalInside = false;
-        var portalFrontSideSign = 1;
-        var portalLastSignedDistance = null;
-        var portalLastLocalCoordinates = { x: 0, y: 0, z: 0 };
-        var portalLastInAperture = false;
+        var portalLastLocalCoordinates = new BABYLON.Vector3();
         var portalMeshDiagnosticLogged = false;
         var portalMeshDiagnosticFrames = 0;
         var portalPlaneCenter = new BABYLON.Vector3();
@@ -1725,12 +2082,14 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         var portalYaw = 0;
         var portalHalfWidth = 0.62;
         var portalHalfHeight = 1.08;
-        var portalCrossingHysteresis = 0.05;
+        var crossing = createPortalCrossingTracker(portalHalfWidth, portalHalfHeight, 0.05);
         var markerSettleFrameTarget = Number(globalThis.__nativeArPortalMarkerSettleFrames || 24);
         var markerSettleDistanceMeters = Number(globalThis.__nativeArPortalMarkerSettleDistanceMeters || 0.018);
         var nativeInvertOccluderSide = globalThis.__nativeArPortalInvertOccluderSide !== false;
 
         function applyMarkerVisibility(visible) {
+            gl.isEnabled = (visible && !floorHalo) || portalAppearded;
+            if (floorHalo) floorHalo.isVisible = visible;
             if (nativeMarkerVisible === visible) {
                 return;
             }
@@ -1794,54 +2153,14 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             portalPlaneCenter.z += (portalUp.z * 1.0) + (portalNormal.z * 0.05);
         }
 
-        function portalLocalCoordinates(position) {
+        function updatePortalInsideState(position) {
+            if (!position) return crossing.update(null);
             updatePortalPlaneFrame();
-            if (!position) {
-                return { x: 0, y: 0, z: 0 };
-            }
-
-            return {
-                x: ((Number(position.x || 0) - portalPlaneCenter.x) * portalRight.x) +
-                    ((Number(position.y || 0) - portalPlaneCenter.y) * portalRight.y) +
-                    ((Number(position.z || 0) - portalPlaneCenter.z) * portalRight.z),
-                y: ((Number(position.x || 0) - portalPlaneCenter.x) * portalUp.x) +
-                    ((Number(position.y || 0) - portalPlaneCenter.y) * portalUp.y) +
-                    ((Number(position.z || 0) - portalPlaneCenter.z) * portalUp.z),
-                z: ((Number(position.x || 0) - portalPlaneCenter.x) * portalNormal.x) +
-                    ((Number(position.y || 0) - portalPlaneCenter.y) * portalNormal.y) +
-                    ((Number(position.z || 0) - portalPlaneCenter.z) * portalNormal.z)
-            };
-        }
-
-        function resetPortalCrossingState(cameraPosition) {
-            var local = portalLocalCoordinates(cameraPosition);
-            portalInside = false;
-            portalFrontSideSign = local.z >= 0 ? 1 : -1;
-            portalLastSignedDistance = local.z;
-            portalLastLocalCoordinates = local;
-            portalLastInAperture = Math.abs(local.x) <= portalHalfWidth && Math.abs(local.y) <= portalHalfHeight;
-            reportStatus("native-xr-portal:crossing-reset:local=" + formatVector3(local) +
-                ":frontSign=" + String(portalFrontSideSign) +
-                ":invertOccluder=" + String(nativeInvertOccluderSide));
-        }
-
-        function updatePortalInsideState(cameraPosition) {
-            var local = portalLocalCoordinates(cameraPosition);
-            var inAperture = Math.abs(local.x) <= portalHalfWidth && Math.abs(local.y) <= portalHalfHeight;
-            if (portalLastSignedDistance !== null && inAperture) {
-                var previousRelativeSide = portalFrontSideSign * portalLastSignedDistance;
-                var currentRelativeSide = portalFrontSideSign * local.z;
-                if (!portalInside && previousRelativeSide > portalCrossingHysteresis && currentRelativeSide < -portalCrossingHysteresis) {
-                    portalInside = true;
-                } else if (portalInside && previousRelativeSide < -portalCrossingHysteresis && currentRelativeSide > portalCrossingHysteresis) {
-                    portalInside = false;
-                }
-            }
-
-            portalLastSignedDistance = local.z;
-            portalLastLocalCoordinates = local;
-            portalLastInAperture = inAperture;
-            return portalInside;
+            var dx = position.x - portalPlaneCenter.x, dz = position.z - portalPlaneCenter.z;
+            // Portal orientation is yaw-only, so its up axis remains world +Y.
+            portalLastLocalCoordinates.set(dx * portalRight.x + dz * portalRight.z, position.y - portalPlaneCenter.y,
+                dx * portalNormal.x + dz * portalNormal.z);
+            return crossing.update(portalLastLocalCoordinates);
         }
 
         function tryCreatePortalAnchor(hitResult) {
@@ -1962,45 +2281,27 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
 
         function updateMarkerPlacementCandidate(result) {
-            var candidatePosition = new BABYLON.Vector3();
-            var candidateRotation = new BABYLON.Quaternion();
-            result.transformationMatrix.decompose(undefined, candidateRotation, candidatePosition);
-            marker.position.copyFrom(candidatePosition);
-            marker.rotationQuaternion.copyFrom(candidateRotation);
-
-            if (!markerSettleHasCandidate || vectorDistance(candidatePosition, markerSettlePosition) > markerSettleDistanceMeters) {
-                markerSettleHasCandidate = true;
-                markerSettleFrames = 0;
-                markerSettleLogged = false;
-                markerSettleFloorPlaneId = result.__nativeFloorPlaneId || null;
-                markerSettlePosition.copyFrom(candidatePosition);
-                markerSettleRotation.copyFrom(candidateRotation);
-            } else {
-                markerSettleFrames++;
-                markerSettleFloorPlaneId = result.__nativeFloorPlaneId || markerSettleFloorPlaneId;
-                markerSettlePosition.copyFrom(candidatePosition);
-                markerSettleRotation.copyFrom(candidateRotation);
-            }
-
-            hitTest = {
-                position: markerSettlePosition.clone(),
-                rotationQuaternion: markerSettleRotation.clone(),
-                transformationMatrix: result.transformationMatrix.clone(),
-                xrHitResult: result.xrHitResult,
-                floorPlaneId: markerSettleFloorPlaneId
-            };
+            markerHit.transformationMatrix.copyFrom(result.transformationMatrix);
+            markerHit.transformationMatrix.decompose(undefined, markerHit.rotationQuaternion, markerHit.position);
+            markerHit.xrHitResult = result.xrHitResult;
+            markerHit.floorPlaneId = result.__nativeFloorPlaneId;
+            marker.position.copyFrom(markerHit.position);
+            marker.rotationQuaternion.copyFrom(markerHit.rotationQuaternion);
+            updatePortalMarkerDwell(markerDwell, markerHit.floorPlaneId, markerHit.position, markerSettleDistanceMeters);
+            if (markerDwell.frames === 0) markerSettleLogged = false;
+            hitTest = markerHit;
         }
 
         function isMarkerPlacementSettled() {
-            if (!markerSettleHasCandidate || markerSettleFrames < markerSettleFrameTarget) {
+            if (markerDwell.floorId === null || markerDwell.frames < markerSettleFrameTarget) {
                 return false;
             }
 
             if (!markerSettleLogged) {
                 markerSettleLogged = true;
-                reportStatus("native-xr-portal:marker-settled:frames=" + String(markerSettleFrames) +
-                    ":position=" + formatVector3(markerSettlePosition) +
-                    ":floorPlane=" + String(markerSettleFloorPlaneId));
+                reportStatus("native-xr-portal:marker-settled:frames=" + String(markerDwell.frames) +
+                    ":position=" + formatVector3(markerHit.position) +
+                    ":floorPlane=" + String(markerDwell.floorId));
             }
             return true;
         }
@@ -2059,13 +2360,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             if (hitTest && xr.baseExperience.state === BABYLON.WebXRState.IN_XR && !portalAppearded) {
                 portalAppearded = true;
 
-                rootScene.setEnabled(true);
                 rootOccluder.setEnabled(true);
-                enablePortalSSAO2(scene, xrCamera);
-                // Start after AO creates its geometry renderer so its CPU work is included.
-                if (typeof globalThis.__nativeArPortalStartProfile === "function") {
-                    globalThis.__nativeArPortalStartProfile(scene, reportStatus);
-                }
                 applyMarkerVisibility(false);
                 if (xrTest) {
                     xrTest.paused = true;
@@ -2109,45 +2404,27 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 occluderLeft.translate(BABYLON.Axis.Y, 3.4);
                 occluderLeft.translate(BABYLON.Axis.X, 3.5);
 
-                var pilar1 = BABYLON.MeshBuilder.CreateBox("pilar1", { height: 2, width: 0.1, depth: 0.1 }, scene);
-                var pilar2 = BABYLON.MeshBuilder.CreateBox("pilar2", { height: 2, width: 0.1, depth: 0.1 }, scene);
-                var pilar3 = BABYLON.MeshBuilder.CreateBox("pilar3", { height: 1.1, width: 0.1, depth: 0.1 }, scene);
-
-                pilar2.translate(BABYLON.Axis.X, 1, BABYLON.Space.LOCAL);
-                pilar3.addRotation(0, 0, Math.PI / 2);
-                pilar3.translate(BABYLON.Axis.Y, 1, BABYLON.Space.LOCAL);
-                pilar3.translate(BABYLON.Axis.Y, -0.5, BABYLON.Space.LOCAL);
-
-                pilar1.parent = rootPilar;
-                pilar2.parent = rootPilar;
-                pilar3.parent = rootPilar;
+                var doorway = createPortalDoorway(scene, rootPilar);
 
                 rootPilar.translate(BABYLON.Axis.Y, 1);
                 rootPilar.translate(BABYLON.Axis.X, -0.5);
                 rootPilar.translate(BABYLON.Axis.Z, 0.05);
-                createSceneReflectionProbeForPortal(scene, virtualWorldResult.meshes, rootPortal.position);
-                resetPortalCrossingState(currentCameraPosition());
+                updatePortalInsideState(trackedPortalHeadPosition(xrCamera));
+                reportStatus("native-xr-portal:crossing-reset:local=" + formatVector3(portalLastLocalCoordinates) +
+                    ":frontSign=" + String(crossing.frontSign) + ":invertOccluder=" + String(nativeInvertOccluderSide));
                 tryCreatePortalAnchor(hitTest);
-                updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);
 
-                registerGlowMesh(pilar1);
-                registerGlowMesh(pilar2);
-                registerGlowMesh(pilar3);
-                pilar1.material = neonMaterial;
-                pilar2.material = neonMaterial;
-                pilar3.material = neonMaterial;
-                prepareStaticMeshForFastPath(pilar1);
-                prepareStaticMeshForFastPath(pilar2);
-                prepareStaticMeshForFastPath(pilar3);
+                registerGlowMesh(doorway.left);
+                doorway.left.material = neonMaterial;
 
                 var particleLoads = [];
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_TOP_FILE, scene, pilar3).catch(function (error) {
+                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_TOP_FILE, scene, doorway.top).catch(function (error) {
                     reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
                 }));
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, pilar1).catch(function (error) {
+                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, doorway.left).catch(function (error) {
                     reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
                 }));
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, pilar2).catch(function (error) {
+                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, doorway.right).catch(function (error) {
                     reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
                 }));
 
@@ -2157,7 +2434,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 }
 
                 applyMarkerVisibility(false);
-                applyPortalOcclusionForInsideState(portalInside);
+                applyPortalOcclusionForInsideState(crossing.inside);
+                showPlacedWorld();
+                schedulePortalWorld();
                 Promise.all(particleLoads).then(function () {
                     freezeStaticPortalMeshes();
                 });
@@ -2165,39 +2444,79 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         };
 
         var referenceFloor = null;
+        var detectedFloorAim = false;
+        var boundedHit = { position: new BABYLON.Vector3(), floorPlaneId: null };
+        var floorAim = { source: null, origin: new BABYLON.Vector3(), last: 0, since: 0 };
         var floorSnapshot = { transform: { matrix: new Float32Array(16) } };
         var sessionManager = xr.baseExperience.sessionManager;
-        function controllerFloorPoint(frame, source) {
-            if (!referenceFloor || !source || source.targetRayMode !== "tracked-pointer" || !sessionManager.referenceSpace) return null;
-            return portalTrackedFloorPoint(frame, source.targetRaySpace, referenceFloor, sessionManager.referenceSpace,
-                scene.useRightHandedSystem, floorSnapshot);
+        function aimFloorPoint(frame, raySpace, useViewerHeading) {
+            if (!raySpace || !sessionManager.referenceSpace) return null;
+            if (detectedFloorAim) {
+                return nativeFloorPlaneCount ? portalDetectedFloorPoint(frame, raySpace, sessionManager.referenceSpace,
+                    nativeFloorPlanes, scene.useRightHandedSystem, boundedHit) : null;
+            }
+            return referenceFloor ? portalTrackedFloorPoint(frame, raySpace, referenceFloor, sessionManager.referenceSpace,
+                scene.useRightHandedSystem, floorSnapshot, useViewerHeading) : null;
         }
-        function selectReferenceFloor(event) {
+        function controllerFloorPoint(frame, source) {
+            return source && source.targetRayMode === "tracked-pointer" ? aimFloorPoint(frame, source.targetRaySpace, false) : null;
+        }
+        function selectTrackedFloor(event) {
             if (portalAppearded) return;
             var point = controllerFloorPoint(event.frame, event.inputSource);
             if (!point) return;
-            hitTest = { position: point };
-            reportStatus("native-xr-portal:user-selected-reference-floor");
+            hitTest = detectedFloorAim ? boundedHit : { position: point };
+            reportStatus(detectedFloorAim ? "native-xr-portal:user-selected-detected-floor" : "native-xr-portal:user-selected-reference-floor");
             scene.onPointerDown();
         }
         xr.baseExperience.sessionManager.onXRSessionInit.add(function () {
             rectangle.isVisible = false;
             requestNativePlaneDetection("session-init");
             var session = sessionManager.session;
-            var features = session.enabledFeatures;
-            if (features && features.includes("local-floor") &&
-                !(features.includes("plane-detection") && features.includes("hit-test"))) {
+            preferPortalArFrameRate(session, reportStatus);
+            var aimMode = portalFloorAimMode(session.enabledFeatures);
+            detectedFloorAim = aimMode === "detected";
+            if (detectedFloorAim) {
+                session.addEventListener("select", selectTrackedFloor);
+                reportStatus("native-xr-portal:aim-at-detected-floor");
+            } else if (aimMode === "reference") {
                 session.requestReferenceSpace("local-floor").then(function (floor) {
                     if (sessionManager.session !== session) return;
                     referenceFloor = floor;
-                    session.addEventListener("select", selectReferenceFloor);
-                    reportStatus("native-xr-portal:aim-at-floor-and-select");
-                }).catch(function (error) { reportStatus("native-xr-portal:reference-floor-error:" + error); });
+                    if (!floorHalo) {
+                        var coreColor = neonColor.add(glowTint.scale(gl.intensity * glowMeshIntensity));
+                        coreColor.clampToRef(0, 1, coreColor);
+                        floorMarkerMaterial = neonMaterial.clone("floor marker core");
+                        floorMarkerMaterial.emissiveColor = coreColor;
+                        floorMarkerMaterial.diffuseColor = coreColor;
+                        floorHalo = createPortalFloorHalo(marker, 0.075, 0.025, coreColor);
+                    }
+                    marker.material = floorMarkerMaterial;
+                    session.addEventListener("select", selectTrackedFloor);
+                    reportStatus("native-xr-portal:aim-at-reference-floor");
+                }).catch(function (error) {
+                    if (sessionManager.session !== session) return;
+                    reportStatus("native-xr-portal:reference-floor-error:" + error);
+                    schedulePortalWorld();
+                });
             }
         });
         xr.baseExperience.sessionManager.onXRSessionEnded.add(function () {
             rectangle.isVisible = true;
+            crossing.update(null);
             referenceFloor = null;
+            detectedFloorAim = false;
+            nativeFloorPlanes = Object.create(null);
+            nativeFloorPlaneCount = 0;
+            marker.material = neonMaterial;
+            if (floorHalo) {
+                floorHalo.material.dispose();
+                floorHalo.dispose();
+                floorHalo = null;
+                floorMarkerMaterial.dispose();
+                floorMarkerMaterial = null;
+            }
+            floorAim.source = null;
         });
         xr.baseExperience.onStateChangedObservable.add(function (state) {
             reportStatus("native-xr-portal:xr-state=" + String(state));
@@ -2209,6 +2528,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 optionalFeatures: ["hit-test", "plane-detection", "anchors", "local-floor"]
             }).then(function () {
                 reportStatus("native-xr-portal:xr-entered");
+                // Tracked local-floor placement needs consecutive poses, not a GLB.
+                // Plane detection can take longer; prepare content while it scans.
+                if (portalFloorAimMode(sessionManager.session.enabledFeatures) !== "reference") schedulePortalWorld();
                 requestNativePlaneDetection("xr-entered");
             }).catch(function (error) {
                 reportStatus("native-xr-portal:xr-error:" + String(error && error.message ? error.message : error));
@@ -2216,7 +2538,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                     console.error(error);
                 }
             });
-        }, 250);
+        }, 0);
 
         setTimeout(function () {
             if (globalThis.__nativeArPortalAllowFallbackPlacement === true && !portalAppearded && xr.baseExperience.state === BABYLON.WebXRState.IN_XR && nativeFallbackHitTestFromCamera()) {
@@ -2227,15 +2549,28 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }, 6500);
 
         scene.onBeforeRenderObservable.add(function () {
-            var showMarker = !portalAppearded && markerSettleHasCandidate;
-            if (!portalAppearded && referenceFloor && sessionManager.currentFrame) {
+            var showMarker = !portalAppearded && markerDwell.floorId !== null;
+            if (!portalAppearded && (detectedFloorAim || referenceFloor) && sessionManager.currentFrame) {
+                var aimSpace = null;
+                var aimPoint = null;
                 for (var source of sessionManager.session.inputSources) {
-                    var point = controllerFloorPoint(sessionManager.currentFrame, source);
-                    if (point) {
-                        marker.position.copyFrom(point);
-                        showMarker = true;
+                    aimPoint = controllerFloorPoint(sessionManager.currentFrame, source);
+                    if (aimPoint) {
+                        aimSpace = source.targetRaySpace;
                         break;
                     }
+                }
+                if (!aimPoint && sessionManager.viewerReferenceSpace && sessionManager.referenceSpace) {
+                    aimSpace = sessionManager.viewerReferenceSpace;
+                    aimPoint = aimFloorPoint(sessionManager.currentFrame, aimSpace, true);
+                }
+                showMarker = !!aimPoint;
+                if (aimPoint) marker.position.copyFrom(aimPoint);
+                if (updatePortalFloorAim(floorAim, aimSpace, aimPoint, performance.now(), detectedFloorAim ? boundedHit.floorPlaneId : null)) {
+                    hitTest = detectedFloorAim ? boundedHit : { position: aimPoint };
+                    reportStatus(detectedFloorAim ? "native-xr-portal:auto-place:bounded-floor-ray" : "native-xr-portal:auto-place:tracked-reference-floor");
+                    scene.onPointerDown();
+                    showMarker = false;
                 }
             }
             applyMarkerVisibility(showMarker);
@@ -2257,14 +2592,14 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                         ":viewer=" + formatVector3(nativeViewerPosePosition) +
                         ":portal=" + formatVector3(portalPosition) +
                         ":portalLocal=" + formatVector3(portalLastLocalCoordinates) +
-                        ":inAperture=" + String(portalLastInAperture) +
-                        ":portalInside=" + String(portalInside));
+                        ":inAperture=" + String(Math.abs(portalLastLocalCoordinates.x) <= portalHalfWidth && Math.abs(portalLastLocalCoordinates.y) <= portalHalfHeight) +
+                        ":portalInside=" + String(crossing.inside));
                 }
             }
 
             if (xrCamera !== undefined && portalPosition !== undefined) {
                 if (portalAppearded && globalThis.__nativeArPortalUseOfficialCrossingTest === true) {
-                    applyPortalOcclusionForInsideState(updatePortalInsideState(currentCameraPosition()));
+                    applyPortalOcclusionForInsideState(updatePortalInsideState(trackedPortalHeadPosition(xrCamera)));
                 }
             }
 
@@ -2316,7 +2651,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
         scene.activeCamera = camera;
 
-        createPortalEnvironmentTexture(scene);
+        await createPortalEnvironmentTexture(scene);
         var virtualWorldResult = await BABYLON.SceneLoader.ImportMeshAsync("", ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
         configurePortalRealtimeLights(scene, virtualWorldResult.meshes);
         applyRealtimeMaterialOverrides(scene);

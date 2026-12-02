@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import vm from "node:vm";
+
+const require = createRequire(new URL("../package.json", import.meta.url));
+const BABYLON = require("babylonjs");
+const context = vm.createContext({ BABYLON });
+vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_babylon_portal_demo.js", import.meta.url), "utf8"), context);
+const eye = (w, h) => ({ outputRenderTarget: { getRenderWidth: () => w, getRenderHeight: () => h } });
+
+test("the invisible aperture occludes AO without becoming an AO surface in either eye", () => {
+    const mask = { disableColorWrite: true, forceDepthWrite: true };
+    const sub = material => ({ getMaterial: () => material });
+    const list = (...items) => {
+        const array = new BABYLON.SmartArray(items.length);
+        array.concat(items);
+        return array;
+    };
+    const plate = sub(mask), floor = sub(mask), glass = sub({ ...mask }), opaque = list(), cutouts = list();
+    let callback;
+    const target = { customRenderFunction(...args) { callback(...args); } };
+    context.routePortalMaskToGeometryDepth(target, mask);
+    for (const [input, existing, expected, depth] of [
+        [[glass, plate, floor], [glass], [glass], [glass, plate, floor]],
+        [[floor], [floor], [], [floor]],
+        [[glass], [], [glass], []],
+        [[], [], [], []],
+    ]) {
+        const transparent = list(...input), depthOnly = list(...existing);
+        callback = (o, a, t, d) => {
+            assert.equal(o, opaque);
+            assert.equal(a, cutouts);
+            assert.deepEqual(t.data.slice(0, t.length), expected);
+            assert.deepEqual(d.data.slice(0, d.length), depth);
+            if (!input.some(s => s.getMaterial() === mask)) {
+                assert.equal(t, transparent);
+                assert.equal(d, depthOnly);
+            }
+        };
+        target.customRenderFunction(opaque, cutouts, transparent, depthOnly);
+        assert.deepEqual(transparent.data.slice(0, transparent.length), input);
+        assert.deepEqual(depthOnly.data.slice(0, depthOnly.length), existing);
+    }
+    mask.disableColorWrite = false;
+    const visible = list(plate);
+    callback = (_o, _a, t) => assert.equal(t, visible);
+    target.customRenderFunction(opaque, cutouts, visible, list());
+});
+
+function fixture(caps = {}) {
+    const calls = [], sizes = [];
+    const scene = {
+        getEngine: () => ({ isWebGPU: true, getCaps: () => caps }),
+        onBeforeRenderObservable: new BABYLON.Observable(),
+        enableGeometryBufferRenderer(...args) {
+            calls.push(args);
+            return this.geometryBufferRenderer = { getGBuffer: () => ({ resize: s => sizes.push([s.width, s.height]) }) };
+        },
+    };
+    return { scene, calls, sizes };
+}
+
+test("use canvas policy without a complete projection and do not replace borrowed buffers", () => {
+    for (const eyes of [[], [eye(0, 10)], [eye(10, 12), { outputRenderTarget: null }]]) {
+        const { scene, calls } = fixture();
+        const first = context.createPortalAoGeometryRenderer(scene, { rigCameras: eyes });
+        assert.deepEqual(calls, [[]]);
+        assert.equal(context.createPortalAoGeometryRenderer(scene, { rigCameras: [eye(200, 160)] }), first);
+        assert.equal(calls.length, 1);
+        assert.equal(scene.onBeforeRenderObservable.hasObservers(), false);
+    }
+});
+
+test("a shared stereo target uses the larger extent per axis and resizes only when needed", () => {
+    const { scene, calls, sizes } = fixture();
+    const camera = { rigCameras: [eye(1024, 1100), eye(1000, 1200)] };
+    context.createPortalAoGeometryRenderer(scene, camera);
+    const [size] = calls[0];
+    assert.deepEqual([size.width, size.height], [1024, 1200]);
+    for (const eyes of [[eye(1024, 1200)], [eye(2000, 2000), { outputRenderTarget: null }], [eye(1536, 1344)], [eye(1536, 1344)]]) {
+        camera.rigCameras = eyes;
+        scene.onBeforeRenderObservable.notifyObservers(scene);
+    }
+    assert.deepEqual(sizes, [[1536, 1344]]);
+});
+
+test("stereo GT-VBAO retains a two-by-two geometry footprint without resizing color or borrowed targets", () => {
+    const { scene, calls, sizes } = fixture();
+    const camera = { rigCameras: [eye(1215, 1344), eye(1216, 1343)] };
+    const renderer = context.createPortalAoGeometryRenderer(scene, camera, 0.3);
+    const [size] = calls[0];
+    assert.deepEqual([size.width, size.height], [728, 806]);
+    assert.equal(camera.rigCameras[1].outputRenderTarget.getRenderWidth(), 1216);
+    assert.equal(context.createPortalAoGeometryRenderer(scene, camera, 1), renderer);
+    for (const dims of [[1216, 1344], [1000, 1000], [1000, 1000], [1, 1]]) {
+        camera.rigCameras = [eye(...dims), eye(...dims)];
+        scene.onBeforeRenderObservable.notifyObservers(scene);
+    }
+    assert.deepEqual(sizes, [[600, 600], [1, 1]]);
+});
+
+test("one view and denser AO grids retain the original geometry detail", () => {
+    for (const [views, ratio] of [[1, 0.3], [2, 0.5], [2, 1], [2, undefined]]) {
+        const { scene, calls } = fixture();
+        context.createPortalAoGeometryRenderer(scene, { rigCameras: Array(views).fill(eye(101, 99)) }, ratio);
+        const [size] = calls[0];
+        assert.deepEqual([size.width, size.height], [101, 99]);
+    }
+});
+
+test("linear depth loses unused channels but never its default floating-point precision", () => {
+    const C = BABYLON.Constants;
+    const depth = BABYLON.GeometryBufferRenderer.DEPTH_TEXTURE_TYPE;
+    for (const [caps, expected] of [
+        [{ textureFloat: true, textureFloatLinearFiltering: true }, C.TEXTURETYPE_FLOAT],
+        [{ textureHalfFloat: true, textureHalfFloatLinearFiltering: true }, C.TEXTURETYPE_HALF_FLOAT],
+        [{ textureFloat: true }, undefined],
+    ]) {
+        const { scene, calls } = fixture(caps);
+        context.createPortalAoGeometryRenderer(scene, { rigCameras: [eye(1216, 1344)] });
+        const formats = calls[0][2];
+        assert.equal(formats?.[depth].textureType, expected);
+        if (expected !== undefined) {
+            assert.equal(formats[depth].textureFormat, C.TEXTUREFORMAT_R);
+            assert.deepEqual(Object.keys(formats), [String(depth)]);
+        }
+    }
+});

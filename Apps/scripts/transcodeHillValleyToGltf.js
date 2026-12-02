@@ -4,6 +4,8 @@ const childProcess = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { compactPortalVertices } = require("./compactPortalVertices");
+const { interleavePortalVertices } = require("./interleavePortalVertices");
 
 const BABYLON = require("../node_modules/babylonjs");
 require("../node_modules/babylonjs-loaders");
@@ -191,10 +193,10 @@ function componentCount(type) {
 }
 
 function addAccessor(state, typedArray, componentType, type, target, options = {}) {
-    const bufferView = addBinaryData(state, typedArray, target, options.byteStride);
+    const bufferView = options.bufferView ?? addBinaryData(state, typedArray, target, options.byteStride);
     const accessor = {
         bufferView,
-        byteOffset: 0,
+        byteOffset: options.byteOffset ?? 0,
         componentType,
         count: options.count ?? typedArray.length / componentCount(type),
         type,
@@ -582,7 +584,7 @@ function addMesh(state, mesh) {
 
     const normals = mesh.getVerticesData(BABYLON.VertexBuffer.NormalKind);
     const uvs = mesh.getVerticesData(BABYLON.VertexBuffer.UVKind);
-    const sourceIndices = mesh.getIndices();
+    let sourceIndices = mesh.getIndices();
     if (!sourceIndices || sourceIndices.length === 0) {
         return;
     }
@@ -590,23 +592,31 @@ function addMesh(state, mesh) {
 
     const transformedPositions = transformPositions(mesh, positions);
     const quantizedPositions = quantizePositions(transformedPositions);
+    const streams = [{ data: quantizedPositions.data, width: 4 }];
+    const normalIndex = normals && normals.length === positions.length ? streams.push({ data: quantizeNormals(transformNormals(mesh, normals)), width: 4 }) - 1 : -1;
+    const uvIndex = uvs ? streams.push({ data: new Float32Array(uvs), width: 2 }) - 1 : -1;
+    const compact = compactPortalVertices(streams, sourceIndices);
+    sourceIndices = compact.indices;
+    const layout = interleavePortalVertices(streams.map((s, i) => ({ width: s.width, data: compact.streams[i] })), compact.count);
+    const bufferView = addBinaryData(state, layout.data, ARRAY_BUFFER, layout.stride);
     const attributes = {
-        POSITION: addAccessor(state, quantizedPositions.data, COMPONENT_SHORT, "VEC3", ARRAY_BUFFER, {
+        POSITION: addAccessor(state, compact.streams[0], COMPONENT_SHORT, "VEC3", ARRAY_BUFFER, {
             normalized: true,
             minMax: quantizedPositions.minMax,
-            count: positions.length / 3,
-            byteStride: 8,
+            count: compact.count,
+            bufferView,
         }),
     };
-    if (normals && normals.length === positions.length) {
-        attributes.NORMAL = addAccessor(state, quantizeNormals(transformNormals(mesh, normals)), COMPONENT_SHORT, "VEC3", ARRAY_BUFFER, {
+    if (normalIndex !== -1) {
+        attributes.NORMAL = addAccessor(state, compact.streams[normalIndex], COMPONENT_SHORT, "VEC3", ARRAY_BUFFER, {
             normalized: true,
-            count: normals.length / 3,
-            byteStride: 8,
+            count: compact.count,
+            bufferView,
+            byteOffset: layout.offsets[normalIndex],
         });
     }
-    if (uvs) {
-        attributes.TEXCOORD_0 = addAccessor(state, new Float32Array(uvs), COMPONENT_FLOAT, "VEC2", ARRAY_BUFFER);
+    if (uvIndex !== -1) {
+        attributes.TEXCOORD_0 = addAccessor(state, compact.streams[uvIndex], COMPONENT_FLOAT, "VEC2", ARRAY_BUFFER, { bufferView, byteOffset: layout.offsets[uvIndex] });
     }
 
     const primitives = [];
@@ -655,7 +665,7 @@ function addMesh(state, mesh) {
         matrix: quantizedPositions.matrix,
     });
     state.json.scenes[0].nodes.push(nodeIndex);
-    state.vertexCount += positions.length / 3;
+    state.vertexCount += compact.count;
 }
 
 function run(command, args, options = {}) {

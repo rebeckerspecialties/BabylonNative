@@ -911,9 +911,15 @@ namespace Babylon
 
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
             const auto& colorTextures = m_sessionState->FrameColorTextureIds;
-            if (!colorTextures.empty() && !babylon_wgpu_native_finish_openxr_images(colorTextures.data(), colorTextures.size(), m_sessionState->WaitForProjectionRelease))
+            if (!colorTextures.empty())
             {
-                throw std::runtime_error{"NativeXR failed to prepare its WebGPU color textures for OpenXR release: " + GetLastWgpuError()};
+                auto* timing = m_sessionState->Frame->Timing;
+                const auto start = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                if (!babylon_wgpu_native_finish_openxr_images(colorTextures.data(), colorTextures.size(), m_sessionState->WaitForProjectionRelease))
+                {
+                    throw std::runtime_error{"NativeXR failed to prepare its WebGPU color textures for OpenXR release: " + GetLastWgpuError()};
+                }
+                if (timing) timing->ProjectionRelease = std::chrono::steady_clock::now() - start;
             }
 #endif
 

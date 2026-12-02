@@ -4,6 +4,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <set>
@@ -448,6 +449,7 @@ namespace xr
                     std::chrono::steady_clock::time_point Started{}, Finished{};
                     std::chrono::steady_clock::time_point DispatchStarted{}, DispatchFinished{};
                     std::chrono::nanoseconds ThreadCPU{};
+                    std::optional<std::chrono::steady_clock::duration> ProjectionRelease;
                 };
                 // Only set during an opt-in Android frame-pacing diagnostic.
                 CallbackTiming* Timing{};

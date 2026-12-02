@@ -21,6 +21,11 @@ set(RUST_CRATE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Rust")
 set(WGPU_NATIVE_CARGO_ARGS)
 set(WGPU_NATIVE_CARGO_ENV)
 
+option(BABYLON_NATIVE_WGPU_PIPELINE_CACHE "Share Vulkan compilation data within a renderer lifetime" OFF)
+if(BABYLON_NATIVE_WGPU_PIPELINE_CACHE)
+    list(APPEND WGPU_NATIVE_CARGO_ARGS "--features" "vulkan-pipeline-cache")
+endif()
+
 if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     if(NOT DEFINED wgpu_native_SOURCE_DIR OR wgpu_native_SOURCE_DIR STREQUAL "")
         message(FATAL_ERROR "BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE requires wgpu_native_SOURCE_DIR.")
@@ -43,6 +48,7 @@ babylon_add_rust_static_crate(babylon_graphics_backend
     SOURCES
         "${RUST_CRATE_DIR}/build.rs"
         "${RUST_CRATE_DIR}/src/lib.rs"
+        "${RUST_CRATE_DIR}/src/upstream_wgpu_native/render_bundle.rs"
         "${RUST_CRATE_DIR}/src/error_bridge.rs"
         "${RUST_CRATE_DIR}/src/canvas_snapshot.rs"
         "${RUST_CRATE_DIR}/src/canvas_snapshot.wgsl"

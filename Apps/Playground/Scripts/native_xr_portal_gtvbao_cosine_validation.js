@@ -150,6 +150,10 @@ fn portalCutoutCoverage(uv: vec2f) -> f32 {
     // instead blends only the AO texels whose surface contains it. That costs
     // ten texture loads per screen pixel; "bilinear" keeps the published read.
     var surfaceAwareUpsample = globalThis.__nativeArPortalAoUpsample !== "bilinear";
+    var combineReads = new RegExp(aoRead.source + "\\s*(var sceneColor:\\s*vec4f\\s*=\\s*textureSample\\(originalColor,\\s*originalColorSampler,\\s*uv\\);)");
+    if (surfaceAwareUpsample && !combineReads.test(combine)) {
+        throw new Error("Portal AO requires adjacent AO and scene-color reads.");
+    }
     if (!surfaceAwareUpsample) {
         store.ssaoCombinePixelShader = combine.replace(fragmentEntry, cutoutTest + "@fragment")
             .replace(aoRead, "$&\nssaoColor = vec4f(mix(ssaoColor.r, " + cutoutLiteral + ", portalCutoutCoverage(uv)));");
@@ -164,7 +168,27 @@ uniform xViewport: f32;
 uniform yViewport: f32;
 ${reconstruction}
 ${cutoutTest}
+// Gather at the center of the footprint, not at the original subpixel UV.
+// This keeps the hardware footprint aligned with the plane tests even near
+// a texel boundary. Preserve clamped integer loads at the texture edges.
+fn portalAoTaps(base: vec2i, dimensions: vec2i) -> vec4f {
+    if (all(base >= vec2i(0)) && all(base + 1 < dimensions)) {
+        return textureGather(0, textureSampler, textureSamplerSampler, (vec2f(base) + 1.0) / vec2f(dimensions)).wzxy;
+    }
+    let hi = dimensions - 1;
+    return vec4f(textureLoad(textureSampler, clamp(base, vec2i(0), hi), 0).r,
+        textureLoad(textureSampler, clamp(base + vec2i(1, 0), vec2i(0), hi), 0).r,
+        textureLoad(textureSampler, clamp(base + vec2i(0, 1), vec2i(0), hi), 0).r,
+        textureLoad(textureSampler, clamp(base + 1, vec2i(0), hi), 0).r);
+}
 fn portalSurfaceAo(uv: vec2f) -> f32 {
+    let dimensions = vec2i(textureDimensions(textureSampler));
+    let size = vec2f(dimensions);
+    let coordinate = uv * size - 0.5;
+    let base = vec2i(floor(coordinate));
+    let ao = portalAoTaps(base, dimensions);
+    // Every accepted subset, including the empty fallback, is unoccluded.
+    if (all(ao == vec4f(1.0))) { return 1.0; }
     let depthDimensions = vec2i(textureDimensions(depthSampler));
     let depthPixel = clamp(vec2i(uv * vec2f(depthDimensions)), vec2i(0), depthDimensions - 1);
     let signedDepth = textureLoad(depthSampler, depthPixel, 0).r;
@@ -172,10 +196,6 @@ fn portalSurfaceAo(uv: vec2f) -> f32 {
     if (depth == 0.0 || depth >= uniforms.maxZ) { return 1.0; }
     let depthSign = sign(signedDepth);
     let position = portalViewPosition((vec2f(depthPixel) + 0.5) / vec2f(depthDimensions), depth, depthSign);
-    let dimensions = vec2i(textureDimensions(textureSampler));
-    let size = vec2f(dimensions);
-    let coordinate = uv * size - 0.5;
-    let base = vec2i(floor(coordinate));
     let fraction = coordinate - floor(coordinate);
     let tolerance = ${planeTolerance} + 0.004 * depth;
     var sum = 0.0;
@@ -190,7 +210,7 @@ fn portalSurfaceAo(uv: vec2f) -> f32 {
         let bilinear = mix(vec2f(1.0) - fraction, fraction, vec2f(corner));
         if (abs(dot(geometry.xyz, position - tapPosition)) > tolerance) { continue; }
         let tapWeight = bilinear.x * bilinear.y + 1e-3;
-        sum += tapWeight * textureLoad(textureSampler, pixel, 0).r;
+        sum += tapWeight * ao[i];
         weight += tapWeight;
     }
     // A surface too small to exist at AO resolution receives no occlusion.
@@ -201,7 +221,12 @@ fn portalUpsampleAo(uv: vec2f) -> f32 {
     if (coverage > 0.999) { return ${cutoutLiteral}; }
     return mix(portalSurfaceAo(uv), ${cutoutLiteral}, coverage);
 }
-@fragment`).replace(aoRead, "var ssaoColor: vec4f = vec4f(portalUpsampleAo(uv));");
+@fragment`).replace(combineReads, `$1
+var ssaoColor = vec4f(1.0);
+// Transparent pixels outside the portal remain zero for any finite AO factor.
+if (any(sceneColor != vec4f(0.0))) {
+    ssaoColor = vec4f(portalUpsampleAo(uv));
+}`);
 
     // One AO texel covers several pre-pass texels. Point sampling one of them
     // aliases fine detail into the AO grid, so each AO texel stores the surface
@@ -238,8 +263,10 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         let signedDepth = textureLoad(depthSampler, pixel, 0).r;
         var depth = abs(signedDepth);
         if (depth >= uniforms.maxZ) { depth = 0.0; }
-        let tapSign = select(1.0, -1.0, signedDepth < 0.0);
         depths[i] = depth;
+        // An empty or clipped tap cannot select the plane or contribute to its normal.
+        if (depth == 0.0) { continue; }
+        let tapSign = select(1.0, -1.0, signedDepth < 0.0);
         positions[i] = portalViewPosition((vec2f(pixel) + 0.5) / size, depth, tapSign);
         normals[i] = uniforms.normalToView * textureLoad(normalSampler, pixel, 0).xyz;
         if (depth > farDepth) {
@@ -274,7 +301,10 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             count += 1.0;
         }
     }
-    normal = normalize(normal);
+    // Opposing coplanar surfaces can cancel. Keep the selected plane rather
+    // than publishing an undefined normal to the AO filter and upsampler.
+    let lengthSquared = dot(normal, normal);
+    normal = select(plane, normal * inverseSqrt(max(lengthSquared, 1e-8)), lengthSquared > 1e-8);
     // Place the texel on the accepted taps' plane along its own center ray, so a
     // partly covered texel does not take the depth of the taps' centroid.
     let ray = portalViewPosition(input.vUV, 1.0, depthSign);
@@ -332,7 +362,8 @@ const PORTAL_SLICE_COUNT: u32 = ${sampleLayout.slices}u;
 const PORTAL_STEPS_PER_SIDE: u32 = ${sampleLayout.steps}u;
 ${reconstruction}
 fn portalAcos(x: f32) -> f32 {
-    let a = abs(x);
+    // Inverse-square-root normalization can overshoot a grazing endpoint by one ULP.
+    let a = min(abs(x), 1.0);
     let r = (1.5707963 - 0.156583 * a) * sqrt(1.0 - a);
     return select(3.14159265 - r, r, x >= 0.0);
 }
@@ -533,6 +564,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
     }, prePassBlock);
 
     globalThis.__nativeArPortalBenchmarkLabel = "gtvbao-cosine-v5";
+    globalThis.__nativeArPortalTwoByTwoAoGeometry = true;
     // The occluders within the radius count as unlit. Past contact range that
     // shades a wall from the pavement it stands on, so the radius stays short.
     if (globalThis.__nativeArPortalSSAORadius === undefined) {
@@ -591,16 +623,44 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             effect.setFloat("xViewport", 1 / projection.m[0]);
             effect.setFloat("yViewport", 1 / projection.m[5]);
         }
-        var geometry = new BABYLON.PostProcess("portalAoGeometry", "portalAoGeometry", {
-            uniforms: ["maxZ", "projection", "xViewport", "yViewport", "normalToView"],
-            samplers: ["depthSampler", "normalSampler"],
+        var original = pipeline._originalColorPostProcess;
+        var retainEyeColor = !prepass && original && camera.rigCameras && camera.rigCameras.length === 2 &&
+            camera._postProcesses[0] === original && original.samples === 1 && original._options === 1 &&
+            original._textureType === BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE && original._textureFormat === BABYLON.Constants.TEXTUREFORMAT_RGBA;
+        var uniforms = ["maxZ", "projection", "xViewport", "yViewport", "normalToView"];
+        var samplers = ["depthSampler", "normalSampler"];
+        var geometry = retainEyeColor ? original : new BABYLON.PostProcess("portalAoGeometry", "portalAoGeometry", {
+            uniforms: uniforms,
+            samplers: samplers,
             size: 1,
             samplingMode: BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE,
             engine: engine,
             reusable: false,
             shaderLanguage: BABYLON.ShaderLanguage.WGSL
         });
-        geometry.autoClear = false;
+        if (retainEyeColor) {
+            // When combining straight back into the eye at 1:1, preserve the exact
+            // scene-color texel (including its passthrough coverage at the silhouette).
+            // Leave filtering alone when another pass consumes the combine output.
+            var chain = camera._postProcesses.filter(Boolean);
+            if (chain[chain.length - 1] === combinePass && !original.adaptScaleToCurrentViewport) {
+                if (globalThis.__nativeArPortalSupersampleTownColor === true) {
+                    original._options = 1.25;
+                    original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_BILINEAR_SAMPLINGMODE;
+                } else {
+                    original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
+                }
+            }
+            // This pass already owns the current eye's scene color. Reduce its separate
+            // G-buffer directly into the AO input instead of copying color first.
+            geometry.updateEffect(null, ["scale"].concat(uniforms), ["textureSampler"].concat(samplers), undefined, undefined, undefined, undefined, "portalAoGeometry");
+            combinePass.onApply = function (effect) {
+                pipeline._thinSSAORenderingPipeline._ssaoCombinePostProcess.camera = scene.activeCamera;
+                effect.setTextureFromPostProcess("originalColor", original);
+            };
+        } else {
+            geometry.autoClear = false;
+        }
         geometry.onApply = function (effect) {
             bindGeometryInputs(effect, true);
             bindReconstruction(effect);
@@ -645,11 +705,14 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         // the combine. The optional non-XR color-reuse path has no color copy.
         var aoIndex = camera._postProcesses.indexOf(ssao);
         if (aoIndex < 0) throw new Error("Portal AO camera has no attached AO pass.");
-        camera.attachPostProcess(geometry, aoIndex);
-        scene.onDisposeObservable.add(function () { geometry.dispose(camera); });
+        if (!retainEyeColor) {
+            camera.attachPostProcess(geometry, aoIndex);
+            scene.onDisposeObservable.add(function () { geometry.dispose(camera); });
+        }
         status("native-xr-portal:gtvbao=cosine-weighted:slices=" + sampleLayout.slices + ":stepsPerSide=" + sampleLayout.steps +
             ":samples=" + sampleLayout.slices * sampleLayout.steps * (sampleLayout.paired ? 2 : 1) + ":bits=32:precision=" + precision + ":noise=ordered-4x4:filter=box4*box2" +
             ":source=" + (prepass ? "pre-pass" : "geometry-buffer") + ":geometry=ao-resolution-plane-filtered:upsample=" + (surfaceAwareUpsample ? "surface-aware" : "bilinear") +
+            ":scene-color=" + (retainEyeColor ? "eye-input" : "existing-chain") +
             ":color-only-panes=" + panes.length + ":cutouts=" + cutouts + ":cutout-visibility=" + cutoutLiteral);
     }
 })();

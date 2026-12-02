@@ -124,6 +124,12 @@ Java_com_android_babylonnative_playground_PlaygroundActivity_enableDebugger(JNIE
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_android_babylonnative_playground_PlaygroundActivity_xrOnly(JNIEnv*, jclass)
+{
+    return g_options.XrOnly ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_android_babylonnative_playground_PlaygroundActivity_enableDebugTrace(JNIEnv*, jclass)
 {
     return g_options.DebugTrace.value_or(true) ? JNI_TRUE : JNI_FALSE;

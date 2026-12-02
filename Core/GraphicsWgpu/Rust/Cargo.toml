@@ -9,6 +9,7 @@ build = "build.rs"
 crate-type = ["staticlib"]
 
 [features]
+vulkan-pipeline-cache = []
 wgpu-native-rlib = ["dep:wgpu-native"]
 
 [dependencies]

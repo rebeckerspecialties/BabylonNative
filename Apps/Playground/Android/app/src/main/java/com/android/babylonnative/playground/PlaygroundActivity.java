@@ -26,6 +26,8 @@ public class PlaygroundActivity extends Activity {
 
     private static native boolean enableDebugTrace();
 
+    private static native boolean xrOnly();
+
     /**
      * Queues the parsed options and bootstrap scripts.
      *
@@ -91,7 +93,8 @@ public class PlaygroundActivity extends Activity {
         if (getIntent().getBooleanExtra("xrFrameThread", false)) {
             mFrameThreadView = new OpenXrFrameView(this, mRuntimeHandle);
         } else {
-            mView = new BabylonView(getApplication(), mRuntimeHandle);
+            mView = new BabylonView(getApplication(), mRuntimeHandle,
+                    xrOnly() ? BabylonView.Presentation.OFFSCREEN : BabylonView.Presentation.WINDOW);
         }
 
         // Optional fixed render size in CSS pixels (e.g. --ei width 600

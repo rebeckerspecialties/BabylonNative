@@ -5,6 +5,30 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
 
 ## Known-good inputs
 
+- **Hill Valley ordering controls (Quest 1):** the built-in front-to-back comparator
+  saw one cached distance across all 59 left-eye and 63 right-eye opaque draws.
+  [Babylon.js #19291](https://github.com/BabylonJS/Babylon.js/pull/19291) fixes
+  explicit distance sorting; using real per-eye distances did not establish a GPU
+  advantage over the default material sort. Keep this separate from triangle order.
+  At the same desk pose, an offline meshoptimizer 0.25.0 reorder of 82 opaque
+  primitives preserved triangle winding, multiplicity, vertex attributes and all
+  blended index streams. The median GPU sum of both eyes' geometry and scene-color
+  passes was 25.11 / 24.04 / 23.77 / 24.55 ms (original / reordered / reordered /
+  original; 48 stereo frames each). App rates overlapped at 10.0-10.6 fps.
+  Verify the loaded Lampasolo index hash before timing (31-based unsigned rolling
+  hash: original 4028434253, reordered 2151461597). Keep the stock asset until
+  moving-eye images, including coplanar surfaces, have been compared.
+
+- **Native render bundles:** run `NativeWebGPUAsyncBridge.FinishedRenderBundleIsImmutableAndReusable`
+  and `NativeWebGPUAsyncBridge.RenderBundlesValidateAttachmentLayout` before comparing performance.
+  For Hill Valley, compare the actual per-eye depth/normal attachments with
+  `Apps/scripts/diagnostics/portalOpaqueGeometryReplay.js`. The Quest 1 native bundle
+  path matched direct draws in both eyes. Replaying opaque color and geometry together
+  reduced render-thread CPU from 55.9 to 41.4 ms per stereo frame at a fixed pose
+  (11.69 to 12.98 fps). This was an opt-in static-scene experiment; keep normal
+  material/visibility evaluation and the ordinary launcher as the acceptance baseline.
+  The empty-list state reset works around [wgpu #11199](https://github.com/gfx-rs/wgpu/pull/11199).
+
 - **Quest 1 passthrough projection:** check an entire fixed-pose, post-placement
   side-by-side display recording with `node Apps/scripts/checkQuestPortalEyes.mjs capture.mp4`.
   The asynchronous baseline lost the complete right doorway in 31/186 frames.
@@ -146,7 +170,10 @@ before creating the session, capture ordinary logcat, then set the property to
 `0` and restart before qualification. `XR predicted gap` splits the previous
 frame into eye preparation, JS queue delay, callback (including native calls),
 time after JS, and frame submission; `wait` belongs to the *next* frame.
-These are elapsed intervals, not CPU samples or GPU timestamps. On the Quad
+`projectionRelease` is part of `afterJs`, not an additional cost: it times
+preparing the Vulkan images for release, including the Quest 1 AR completion
+wait. A negative value means no images were timed. Only `threadCPU` measures
+CPU time; none of these intervals are GPU timestamps. On the Quad
 image with controller/HUD, three of five missed refreshes included 16–22 ms
 inside the JS task; the other two included 4.5–7.3 ms of JS queue delay.
 To correlate GC, enable `debug.babylon.gc=1` for a separate run, retain
@@ -173,8 +200,9 @@ intervals: most of the first 24 predicted gaps did not overlap a drain.
 
 Run the same packaged Hill Valley scene with `sh Apps/scripts/runPortalAr.sh
 adb:SERIAL` on Android or the iOS UDID on Apple. With detected planes it
-settles on a semantic floor; without them a tracked-pointer select confirms
-the position on local-floor. A reference floor is not a detected plane.
+settles on a semantic floor; without them a stable controller or viewer aim
+places on the calibrated local-floor. A tracked-pointer select can also confirm
+the position. A reference floor is not a detected plane.
 The XS Max placed with shared-prepass GT-VBAO and passed physical inspection.
 Quest 1 defaults to `gt-vbao-geometry`: the same 12-sample cosine shader
 and R8 filter, with separate geometry-buffer inputs. On the Release desk
@@ -183,6 +211,518 @@ below for the exact count on each new capture). The car, road, storefront
 and passthrough were visible. The packaged APK had one 9,429/0 startup capture,
 later 9,448/9,348; seven captures on the next cold launch had both eyes.
 Keep the startup failure open. Desk placement does not establish floor lock.
+
+**December 1 portal retest (Quest 1, local Release, CTS off).** The Android
+portal preset uses `--xr-only`; omit it for window/spectator output. Cold
+launch from the ordinary activity, log epoch timestamps starting before launch,
+and measure first stereo submission, `:placed:` and `:virtual-world:`
+separately. The floor-space halo replaces full-eye bloom only while the
+calibrated-floor reticle is visible: holding the marker at a fixed pose gave
+24-26 fps with bloom, then 64-72 fps with the halo restored. In the ordinary
+launcher retest with per-eye AO geometry and no unused utility scene: 2.63 s first stereo,
+3.80 s calibrated-floor placement, 5.63 s world attachment; 7.50 fps at
+72 Hz across 30 reports, 2160 stale.
+Fast held-marker cadence is not fast cold-start interactivity. The sub-five-
+second interactive and sustained >36 fps gates fail. The geometry-buffer
+path passed all 257 fixed-pose capture frames in the utility-layer retest
+(no missing, partial or duplicate jambs), but moving-view flashes and sharpness
+remain unqualified. Do not promote the shared integration pin.
+
+The exporter welds byte-identical position/normal/UV tuples within each mesh,
+after quantization. Run `node --test Apps/scripts/testNativeXrPortalCompactGeometry.mjs`
+to check all 1,069,884 indexed corners against the pre-weld digest. The GLB went
+from 601,329 to 452,515 vertex records; the ordinary Quest launcher used
+129.93 vs 133.33 MiB tracked at the same 346 draws/frame. One cold run reached
+stereo submission at 2.54 s, reference-floor placement at 3.05 s and world
+attachment at 4.78 s. Cadence remained poor: 7.77 fps over 30 reports at 72 Hz,
+2160 stale. Both eyes passed 214 fixed-pose captured frames; repeats are
+possible at this cadence. This is an asset-size and memory win, not a pacing fix.
+
+With Babylon.js #19276, local Release APK `69b88de943da` reached first stereo
+submission at 2.63 s, calibrated reference-floor placement at 3.13 s (no
+semantic plane), and world attachment at 4.88 s. Settled stats had zero new
+bind groups instead of 12/frame, at unchanged 346 draws/frame and 129.93 MiB.
+The ordinary launcher averaged 7.63 fps over 30 VrApi reports at 72 Hz, with
+2160 stale. Both jambs persisted in both eyes across 208 captured fixed-pose
+frames. This does not qualify moving-view sharpness, flashes or interactive startup.
+Run `node Apps/scripts/checkQuestPortalComputeReuse.mjs launch.log receipt.json`
+on the ordinary desk launcher capture: before, 3,216 new groups in 268 settled
+frames; after, zero in 255 frames. This counter check is separate from cadence.
+
+Interleave the packed position, normal and UV into one 24-byte glTF vertex
+record. The original indexed-corner digest still passes. Matched local APKs
+differed only in the GLB: 477 to 249 buffer views, 1,228 to 1,000 observed
+buffer creations through startup, and 13,928 to 11,200 recorder words/frame
+at the same 346 draws. On Quest, interleaved/planar/interleaved median GPU
+times were 71.36/72.70/71.12 ms; corresponding callback-thread L1D miss rates
+were 3.78/3.85/3.81% (six-second thread-scoped PMU pairs). Steady cadence was
+about 8 fps in all three. The ordinary interleaved APK (`70079c9b11c9`)
+averaged 7.8 fps, 2160 stale/30 reports; both jambs persisted in 204 fixed-pose
+capture frames. No head-motion, iOS or shared-pin qualification follows from this.
+
+**Keep the doorway out of AO.** In the separate G-buffer, a transparent draw
+publishes normals and linear depth without writing hardware depth. This was
+wrong for the invisible doorway mask. Route only that material to the target's
+depth-only list. Ordinary glass, the scene color pass and iOS shared pre-pass
+are unchanged. In the centered desk fixture load
+`Apps/scripts/diagnostics/portalAoAperturePixels.js` after the GT-VBAO preludes
+and before the scene. Require `portal-ao-aperture:pass` for both eyes. Of
+146,692 reduced texels/eye, the outer strips had 46,722/44,211 false AO
+receivers before, zero/zero after. Rendering the whole town or leaving the
+whole buffer empty must not pass. Keep readback out of timing runs.
+
+**Distinguish AO from compositor artifacts.** On a stationary Quest with the
+doorway centered, add `Apps/scripts/diagnostics/portalProjectionPixels.js`
+as a prelude immediately before the scene in the normal GT-VBAO launch.
+Require `portal-projection-pixels` with `pass:true` and `samples:[12,12]`.
+It sweeps the portal 16 cm each way and compares every scene-color texel with
+the matching projection texel before XR release. The old sparse check missed
+5,875 alpha differences across 39,223,296 texel comparisons on Quest 1.
+The R8 combine preserves alpha in its arithmetic, but its bilinear scene-color
+read mixed coverage at sharp edges. Point sampling only the 1:1 eye-color
+input gave zero alpha differences at the same 12 stereo checkpoints; AO still
+shaded the opaque interior. Neither run introduced extreme white or black
+opaque pixels. This test doesn't cover flashes already in scene color,
+unsampled frames, or compositor reprojection during head movement.
+
+On the same desk sweep, skipping only particle draws or only glow composition
+separates color from cost. At 304x336 before AO, the median per-eye count of
+opaque near-white samples (all RGB >245) was 4860 with both, 862 without
+glow, 4658 without particles, 861 without either and 4807 restored. Separate
+stereo scene-color GPU medians were 18.27/17.70/12.00/11.76 ms respectively.
+Keep both effects. Glow accounts for broad highlights and particles cost GPU
+time; neither finding identifies the flashes reported during head movement.
+
+In the centered desk view, high-contrast edges on the upper storefront still
+fluctuated with both effects off. Alternating only the original eye-color
+pass between 1/4/1/4/1 samples retained both eyes at 1216x1344. Across six-second
+display recordings, the median number of pixels differing by more than 35
+luma levels from the registered temporal median (window/wire crop) was 21-34
+per eye at 1x and zero at 4x. One 4x clip had a larger tracking shift and
+still had outliers. Separate stereo color-pass GPU medians, with two seconds
+excluded after each switch and no screen recording, were 17.10/28.48/17.24/
+30.29/19.11 ms. Keep 1x as the default: 4x color alone exceeded the 36 fps
+budget. Hiding the five `vitre_trans_*`, `courthouse_vitre_*` and
+`memorial_vitre` meshes plus `Fils001` left the diagonal visible and 24/26
+fluctuating pixels (left/right median, 147 frames); restored: 23/19.
+Don't remove those assets. Physical-motion flashes remain a separate test.
+
+[Bounded Vulkan framebuffer reuse](https://github.com/rebeckerspecialties/wgpu/pull/16)
+reduced sampled driver create/destroy work, not frame time. On the same Quest
+desk pose, original/candidate/original gave 6.81/2.98/5.28% of process cycles
+in those two call chains (10-second simpleperf samples); separate unprofiled
+launches gave 11.73/11.70/11.57 fps. The shared runtime pin is unchanged.
+
+**GT-VBAO filter qualification.** With the Quest facing the doorway, load
+`Apps/scripts/diagnostics/portalAoBlurPixels.js` immediately before the scene,
+after the GT-VBAO and R8 preludes. Require `portal-blur-pixels` with
+`pass:true`, eight samples per eye, and filtered detail in each direction.
+Both real R8 targets matched the scalar reference exactly across 2,347,072
+texels per stage on Quest. Bypassing the horizontal pass failed (peak 47/255).
+Do not run the readback during FPS or GPU timing.
+
+Outside the doorway, a three-texel-padded projected rectangle still omitted
+213 non-neutral reduced geometry texels over 16 eye captures, even after
+correcting the texture Y direction. Don't use it as the AO scissor. Fusing
+the successive blurs in compute (8x8 outputs, two halo rows on either side)
+instead cost 1.27 ms stereo vs 0.76 ms for the two R8 raster passes. Skipping
+tiles whose entire 12x12 AO footprint was white reduced compute to 1.02 ms
+vs 0.76 ms raster (30 timestamped frames per control). The compute trial wrote
+RGBA8 storage after the existing passes; these are GPU pass times, not an
+end-to-end replacement benchmark. Keep the raster filter.
+
+In the same separate-G-buffer graph each eye opens with a color/depth clear-only
+projection pass and ends with a fullscreen combine. Issuing exactly those clears
+just before each combine reduced 26 to 24 passes at the same 386 draws/stereo
+frame. The sum of projection pass GPU durations fell from 5.82 to 5.57 ms
+(28/20 instrumented frames); delivery remained about 12 fps. Don't defer the
+clear generically: an earlier observer, readback or pass may consume its result.
+
+Control/fix/control/fix/control median GPU times: 70.3/59.6/70.6/59.1/70.2 ms.
+The separate stereo GT-VBAO buffer uses two geometry texels per AO texel on
+each axis. On Quest this is 728x806 for 364x403 AO; scene color and projection
+are still 1216x1344 per eye. A reversible geometry-size sweep measured GPU
+medians of 58.3/47.4/44.7/57.9 ms (full/60%/30%/full). Do not use the 30%
+control: the four geometry samples then cover only one texel.
+Ordinary Release `8dd523c34288`: stereo submission 2.60 s, calibrated-floor
+placement 3.10 s (no detected plane), world attachment 4.84 s. Compared with
+`d3b924215861`, 8.73 to 10.0 fps and 129.93 to 117.94 MiB tracked;
+2160 stale over 30 reports in both. Both jambs were present in 297/297
+fixed-pose frames, and the AO check counted 15590/15558 receivers with zero
+in either outer strip. The 36 fps and moving-view gates remain open.
+
+Projection-only, two-pass portal: submit after the first eye's postprocessing,
+without waiting or releasing either XR image. Ten-second windows in one Quest
+process produced 98/118/119/118/102 frames (off/first eye/first eye plus both
+geometry passes/first eye/off). Keep just the first-eye submit. Release
+`9c979826519f`: first stereo 2.54 s, calibrated-floor placement 3.04 s,
+town attached 4.81 s. Over 30 compositor reports: 11.43 fps, minimum 1,
+1946 stale; 346 draws/frame and 117.94 MiB tracked. Both jambs remained
+present in 275/275 fixed-pose frames. Repeat cold launch: 2.59 s, 11.07 fps,
+1951 stale, minimum 1. Do not equate world attachment with interactive frame
+delivery or this recording with moving-head artifact clearance.
+
+With `debug.babylon.xr_timing=1`, compare the previous scene script against
+the packaged scene in the same APK. Medians of 24 late frames per run:
+callback thread CPU 46.03/52.40 ms, projection release 46.69/22.73 ms,
+predicted-frame gap 97.47/83.54 ms. The overlap saves wait time, not CPU.
+The V8 sampling profile (6.01 s excluding profiler startup) attributed
+18.4% of wall samples to flushFramebuffer stacks, 5.6% to active mesh
+evaluation and 0.24% to GC; 36.9% was unattributed program time. A single
+2.39 s first delta preceded periodic sampling and is not shader-uniform cost.
+
+In a separate pass-isolation run, scissoring the four intermediate AO passes
+in both eyes to the center quarter changed median GPU time from 71.5 to
+57.2 ms (70.4 ms restored). This omits pixels and changes downstream work;
+it is diagnostic only. Keeping full raster coverage but discarding unused
+hardware depth after the original color and geometry passes measured 68.2 vs
+70.1 ms in one run. Verify depth consumers across views before adopting it.
+
+Fixed-pose stereo aperture control: rejecting disjoint blocks of 64 triangles
+outside both padded projections retained 353,622 of 1,069,884 source indices
+(70.7/63.6/70.2 ms full/filtered/restored). This control rewrote index buffers.
+Restricting only the start/count of existing draws for a conservative viewing
+cell retained 949,086 indices and saved less than 1 ms across two repetitions.
+Neither control ships. A partial Babylon submesh needs explicit bounds when
+it stops borrowing the bounds of its whole mesh.
+
+For a Quest APK, pass the full output of `sh Apps/scripts/runPortalAr.sh print:quest1`
+as the Gradle `playgroundDefaultArgs` property. First run
+`node Apps/scripts/buildBabylonBundle.mjs --install --source /path/to/Babylon.js`.
+The Portal Release gate opens the final APK, checks its UMD and accessor receipt
+against the patch series, and exercises same-view reuse and changed-view isolation.
+To A/B [Babylon.js #19298](https://github.com/BabylonJS/Babylon.js/pull/19298)
+in one installed APK, insert `Apps/scripts/diagnostics/portalOriginalViewBindings.js`
+as a device file URL before the scene script for the control only. It leaves
+the whole-set cache enabled. Keep the launch preset, placement and camera pose
+matched; creation counts are first-render evidence, not sustained FPS.
+Plain `assembleRelease` packages
+the GLB too but launches the flat smoke scene; verify from the launcher without extras.
+At the settled desk pose, 24 late frames had median callback CPU 47.8 ms and
+70.8 ms inside projection release (70.9 ms total after JS); OpenXR end took
+0.4 ms. Keep the right-eye completion safeguard.
+
+To isolate pixel cost, insert `Apps/scripts/diagnostics/portalRasterGeometry.js`
+after the AO preludes and before the scene, on the desk only. It changes scissor
+and submitted index count independently without touching bounds. At 278 indexed
+world draws per frame, median GPU time was 75.2 ms normally, 22.8 ms with
+a one-pixel scissor, 11.3 ms with both limits and 57.3 ms with one triangle per
+submesh at full raster area. These controls destroy the picture; they are not
+quality presets. Even with both limits, only 130 frames completed in ten seconds.
+
+Reusing the original per-eye color input for GT-VBAO removed two copies:
+38 to 36 passes/frame and 201.98 to 195.75 MiB tracked. Skipping the parent
+canvas clear and empty restore in projection-only mode removed another two
+passes (34 total before the particle change). Babylon.js #19274 prevents loading hand assets when the
+session did not grant hand-tracking (192.93 MiB tracked). None of these changes
+measurably improved steady cadence. The five-second
+capture showed the doorway against passthrough, not the loaded world. A
+diagnostic scissoring the graph to 24.8% of each eye gave
+median GPU times of 77.8/48.8/75.6 ms (full/bounded/restored) and VrApi
+cadence of 7/9/7 fps. It is not a shipping clip: controllers, particles,
+filter margins and doorway crossing need independent coverage.
+Babylon.js #19273 fixes scissor restoration independently. Run
+`Apps/scripts/diagnostics/webgpuScissorPixels.js` on Quest: clipping draws
+8/32 red pixels; disabling it must allow the next draw to cover all 32.
+
+Opt-in shared pre-pass: four attachments previously used the 2880x1600
+canvas. At a fixed pose, canvas/eye/canvas sizing gave 4/8/4-5 fps
+and 257.29/206.24/257.29 MiB tracked. The packaged backport of Babylon.js
+#19271 produced 1216x1344 for all four attachments and both eyes without a
+runtime override. The centered two-jamb check passed all 151 recorded frames;
+it detects missing or doubled jambs, not flickering materials.
+
+On the ASTC-flare build, a shared color/normal/depth pre-pass at eye resolution
+(RGBA8/RGBA16F/R16F, single-sample, reusing the eye's color input) cut 386 to
+209 draws/stereo frame. In five settled 4.2-second windows the reporting thread
+used 49.6 vs 54.9 ms CPU/frame (shared vs separate medians, including native
+work). In separate timestamp runs of 24 consecutive-frame pairs per graph,
+the shared GPU spans were 29.9/28.2 ms per eye vs 21.9/21.4 ms separate
+(first frame of each pair, medians). Neither exceeded 12 fps in the CPU
+windows. Keep the separate graph as the Quest default; reducing draw count
+alone traded CPU work for GPU work here.
+
+At full eye size (1216x1344) the separate geometry depth attachment only needs
+R16F on this device, saving 9.35 MiB over RGBA16F. For isolation, run
+the same placement with WebGPU timestamp queries, three emitters and GT-VBAO.
+The six particle compute dispatches interrupted eye color rendering. Setting
+`GPUParticleSystem.updateInAnimate` kept all six updates and both eye draws,
+but removed six render passes. Median GPU times for render/animate/render
+were 75.3/67.2/70.3 ms; all three intervals had median 8 fps. Even disabling
+particle simulation and drawing entirely took 60.3 ms, above the 27.8 ms budget.
+Keep both particles and glow.
+
+The three doorway emitters share a 512x491 grayscale flare. WebGPU requests ASTC
+and selects the linear 4x4 KTX only if granted; the CPU path and unsupported
+adapters keep the PNG. Regenerate with `node Apps/scripts/encodePortalParticleFlare.mjs`
+(ImageMagick 7 and basisu 2.50). Each preflipped mip matches GPU linear blits
+from the original odd-sized image; ordinary offline box filtering made the last
+mip 41/255 too dark. On Quest, insert `Apps/scripts/diagnostics/portalParticleFlarePixels.js`
+before the scene script: require `portal-flare-pixels:{"pass":true` for the
+texture actually bound by all three emitters. Keep this readback out of timing.
+With the ASTC feature granted, medians for stereo scene color were 19.32/21.61/
+21.23/19.10 ms (KTX/PNG/PNG/KTX, 12 samples and 14,400 drawn particles per
+condition, same 4x sampler). With 173 meshes and 143 materials in both runs,
+tracked GPU allocation fell from 176.49 to 175.54 MiB.
+The ordinary launcher still missed the target: 2.71 s first stereo, 3.95 s
+reference-floor placement, 11.03 fps and 1,972 stale counts in 30 reports.
+Both eyes retained doorway coverage in 223 recorded frames, but the centered
+jamb check failed on both KTX and PNG controls at this pose. It split the
+cyan edges of a continuous near-white jamb into separate column runs.
+Keep the failing gate distinct from a missing eye or physical motion stability.
+
+Release `ef57e2f8516a` includes Babylon.js #19277's compressed mip queue writes.
+Across two control/write pairs on Quest, the gap between the previous render
+ending and the first town render beginning fell from 872/868 ms to 588/597 ms:
+280 fewer staging submissions for 17,683,968 ASTC bytes. The first town render
+itself still took roughly one second. Ordinary launch: first stereo 2.66 s,
+calibrated placement 3.16 s, town attachment 4.62 s, 11.47 fps and 1935 stale
+in 30 reports (minimum 1). Both jambs in 234/234 fixed-pose frames. Separate
+pixel run: identical mip texels before/after, 15583/15564 AO receivers,
+zero outside either strip. Recording did not test head motion.
+
+First-town V8 sample on that Release: arm the sampler before releasing the
+GLB request; do not use the delayed run for launch FPS. Of 6.01 s (excluding
+sampler startup), 1.65 s was in synchronous render pipeline creation, 0.19 s
+in stage compilation, 0.26 s integrating diffuse irradiance, 0.15 s in GC.
+Only one of 59 modules had identical WGSL and label (0.55 ms on the control).
+Target first-use pipeline work rather than a shader-source deduplication map.
+
+Vulkan's in-process pipeline cache is opt-in: pass
+`-PBABYLON_NATIVE_WGPU_PIPELINE_CACHE=ON` to the Android build. No disk
+cache or change to JS semantics. In four Quest cold launches (off/on/on/off)
+the same 36 synchronous render pipelines took 1872/1672/1675/1890 ms in
+total. The slowest compile took 114/127/127/115 ms; this helps aggregate
+work, not worst-case latency. A separate on/off/off/on series measured
+560/478/485/481 MiB process PSS after 17 settled compositor reports; the
+driver serialized 711018 bytes on both enabled runs. Serialization is
+diagnostic only and is not in the release path. Do not infer a memory or
+steady-state FPS saving from these samples.
+Cache-enabled arm64 Release (`9e473e18ff03`): the stereo projection pixel
+check passed 12 samples/eye. Ordinary cold launch: first stereo 2.75 s,
+reference-floor placement 3.90 s (no detected plane), town attachment 5.33 s;
+11.43 fps, minimum 1, 1971 stale in 30 reports at 72 Hz. The display capture
+shows the car and doorway in both eyes. The moving-head and sustained 36 fps
+requirements are still unmet.
+
+Generate the diffuse irradiance from the original six sRGB JPEGs alongside
+the ASTC cube with `Apps/scripts/generateNativeXrPortalEnvironment.js`
+(basisu and ImageMagick). Do not integrate WebGPU `readPixels` blocks from
+compressed faces ([Babylon.js #19278](https://github.com/BabylonJS/Babylon.js/issues/19278)).
+The source-baked red xx coefficient is 0.25683; it was 0.01574 with block
+readback. After placement, the untimed `portalIrradiancePixels.js` prelude
+requires all 27 channels within 0.001 of the hardware-decoded base mip.
+Quest Release `c2851657874a`: max error 0.000849; AO receivers 15585/15566,
+none outside. Normal launch: first stereo 2.63 s, calibrated-floor placement
+3.12 s, town attachment 4.65 s, 11.47 fps (minimum 1), 1963 stale/30 reports.
+Both jambs persisted in 238/238 captured frames. The lighting fix did not
+restore cadence or qualify the reported motion-dependent flashes.
+
+GT-VBAO surface-aware upsample: gather the four AO values in row order and
+skip plane reconstruction only for an all-white footprint. The cutout mix is
+unchanged. Run `Apps/scripts/diagnostics/portalAoUpsamplePixels.js` after the
+GT-VBAO preludes: 761 Quest results match independent scalar clamped loads,
+including non-power-of-two and one-dimensional targets. In one warmed Quest
+process the reported combine-pass medians were 3.30/2.98/3.34/2.94/3.17 ms
+(scalar/gather/scalar/gather/scalar, 72-83 samples per window). With no probes
+Release `a45d00640f11` reached first stereo in 2.63/3.19 s, calibrated-floor
+placement in 3.13/3.71 s, and town attachment in 4.57/5.29 s. Two 30-report
+runs: 11.80/11.40 fps, minima 7/1, 1948/1954 stale. Both jambs persisted in
+283/283 fixed-pose capture frames. No sustained frame-rate gain established.
+
+**Stereo GPU timing:** Babylon.js #19279 starts the GPU frame timer at beginFrame.
+Previously, an intermediate submit after the first eye could start the timer;
+do not use older engine frame counters as full-frame timings without checking
+their scope. Old/new/old/new/old in one process: 23.41/55.84/25.83/54.56/24.28
+ms median elapsed GPU span (includes any inter-submit idle). Release
+`d2049e392afb` with the observe-only `portalFrameTimestampScope.js`: 98 starts
+at begin, zero at 98 intermediate flushes, 55.87 ms median. Uninstrumented:
+first stereo 2.62 s, calibrated floor 3.11 s, town attached 4.63 s, still only
+the doorway visible in the five-second capture. 11.47 fps, minimum 1, 1954
+stale/30 reports; both jambs in both eyes for all 278 fixed-pose capture frames.
+
+Release `fa1b0797409b` omits two unused glow blur depth attachments
+([Babylon.js #19281](https://github.com/BabylonJS/Babylon.js/pull/19281)).
+In the centered desk fixture, `portalGlowBlurPixels.js` compared the real
+256x256 and 128x128 outputs against same-eye, same-input depth-enabled
+references: all 163,840 RGBA pixels matched, across both eyes. Tracked GPU
+allocation fell from 117.94 to 117.62 MiB at 346 draws; the main glow target
+still has depth. Normal launch: stereo 2.64 s, calibrated floor 3.13 s,
+world attached 4.53 s, 11.37 fps, minimum 1, 1938 stale/30 reports.
+222/222 fixed-pose recording frames had both jambs per eye. No FPS gain.
+
+**Stereo submit gaps:** run `Apps/scripts/diagnostics/portalStereoQueueSpans.js`
+alone after the GT-VBAO preludes (no other readback or timing scripts).
+The seven GPU intervals in ms are left, inter-eye gap, right, gap to the next
+left, then left/gap/right again. The nine host intervals are encoding before
+the first flush, first flush, encoding to the end flush, end flush, gap to the
+next beginFrame, then the four encoding/flush intervals again. On Quest 1:
+24 valid frame pairs, GPU 26.0/7.6/23.2/**42.6**/26.1/5.7/23.6 ms. These are
+queue timestamp intervals, not utilization or compositor ownership. In the
+same PID's last ten seconds, 24 slow-frame reports had median callback thread
+CPU 61.94 ms, projection release 20.45 ms and XR wait 13.07 ms. The intervals
+overlap; do not add release time to GPU time or remove the stereo release fence.
+
+Fixed-pose controls with the full-frame timer: replacing only PBR final RGB
+(keeping alpha/depth) saved about 1-2 ms on the scene-color target. Reducing
+town index ranges to one triangle in each of the two passes left 44.3/44.5 ms
+stereo spans (full 53.1-56.3 ms); neither visual shortcut ships. In a separate
+settled A/B, neither of the two internal Babylon upload encoders per frame
+recorded a command. Skipping their creation and finish kept all 190 queue
+submissions in each eight-second window, without a cadence gain. Real uploads
+and timestamp writes still require ordering before render commands.
+
+**Doorway candidate culling (diagnostic only).** Load
+`Apps/scripts/diagnostics/portalStereoAperture.js` after the GT-VBAO preludes
+and before the scene. It alternates stock/filtered/stock/filtered/stock, eight
+seconds each, then restores the original candidate provider. In the centered
+Quest fixture: 346/306/346/306/346 draws per stereo frame, 95/96/96/97/96
+frames. The bounds test keeps meshes visible to either eye; check the independent
+corner-projection oracle with `node --test Apps/scripts/testQuestPortalStereoAperture.mjs`.
+The five separate compositor captures retained the car and doorway. This
+does not establish identical pixels during movement; the filter is not in
+the launcher. Do not trade the inside/walkthrough path for this small saving.
+
+The centered separate G-buffer has 52/58 opaque town submeshes left/right.
+All used the same normals/linear-depth shader, with five consecutive cull-state
+runs per eye. A diagnostic merged consecutive compatible runs without
+reordering the index lists: 346 to 254 draws/stereo frame, but still about
+12 fps. Render-thread scheduler CPU in eight-second off/on/off/on/off windows
+was 54.03/52.03/50.71/48.74/50.11 ms per delivered frame; runnable wait was
+below 0.07 ms/frame. Full stereo GPU elapsed medians in a separate timed run
+were 54.7/56.1/54.7/54.6/55.4 ms. The runtime proxies used 21.5 MiB extra
+and changed 16/20 depth texels in same-pose replay; they do not ship.
+
+Release `653e74766e7c` incorporates Babylon.js #19282. The standalone
+geometry shader emitted two color outputs for both eyes, not three.
+The aperture pixel check found 15,630/15,613 receivers and zero in the outer
+strips. Cold launch: stereo 2.70 s, calibrated reference floor 3.19 s,
+town attachment 4.69 s. The five-second image still showed only the doorway
+and passthrough. 11.87 fps, minimum 8, 1,938 stale across 30 reports; both
+jambs in both eyes across 191 fixed-pose recorded frames.
+
+**Layered geometry prerequisite:** load `Apps/scripts/diagnostics/portalStereoGeometryPixels.js`
+after the usual GT-VBAO preludes. It draws the actual Delorean body (41,658
+indices) at the two tracked poses into independent 256-square R16F linear
+depth and RGBA16F world-normal layers with D16 hardware depth. Require
+`portal-mrt-stereo` with `pass:true`: two ordinary passes must agree bit for
+bit with one native multiview pass, with nonempty, distinct silhouettes.
+The live portal still renders two passes. This diagnostic does not qualify
+alpha cutouts, the portal mask, AO sampling or the full-scene frame budget.
+
+The three emissive doorway bars use one mesh; particles retain three distinct
+emitter poses. Run `node --test Apps/scripts/testNativeXrPortalDoorway.mjs`.
+For GPU validation, load `Apps/scripts/diagnostics/portalDoorwayPixels.js`
+after the portal script. On XS Max, all 12 offscreen RGBA8 images at 256x256
+(three poses, two eyes, glow off/on) matched the original three-mesh geometry
+byte for byte. Native draws fell from 3 to 1 without glow, 11 to 7 with it.
+These are isolated doorway counts, not Quest frame-time measurements.
+
+For the loading hitch, append `Apps/scripts/diagnostics/portalLightReceivers.js`
+to the portal script. This non-AR replay checks all 135 light receivers in the
+real Hill Valley GLB. On XS Max, building the include list before assigning it
+reduced median CPU time per fill light from 8.02 to 0.106 ms (eight samples per
+path, alternating order). This is a one-time lighting cost, not frame time.
+
+**Opaque geometry replay (desk diagnostic, not a launcher option):** append
+`Apps/scripts/diagnostics/portalOpaqueGeometryReplay.js` after the GT-VBAO
+preludes. This retains the original Babylon pipelines and GPU buffers. Require
+both `opaque-replay-pixels` reports to say `used:1,pass:true`: matching pixels
+after falling back to ordinary draws is not a replay test. Each same-frame
+render of an object renderer advances its scene UBO slot. Warm both eye/slot
+pairs across frames before comparing; keying by eye alone tested a rebuild.
+Require `opaque-replay-stereo:{"pass":true` too. On Quest, both full 728x806
+depth/normal images matched pixel-for-pixel; 103,908 silhouette pixels
+differed between eyes. In the stock renderer the tracked projections placed
+the doorway about 139 texels apart horizontally (opposite lens-center offsets
+of 0.174 in NDC plus eye separation). The measured depth centroids differed by
+139.2 texels horizontally and less than 0.01 vertically in that pose.
+For timing, set `__portalReplayTimingOnly=true` before loading the diagnostic;
+sample the reporting TID's schedstat at `opaque-replay-marker` 0 through 5.
+Off/on/off/on/off: 59.69/52.34/53.23/49.50/51.00 ms thread CPU per delivered
+frame, 69/71/70/72/72 frames per six seconds. Earlier windows include warmup.
+Do not use this static workload cache for arbitrary scene/material mutations.
+
+**GT-VBAO normal cancellation.** After the cosine prelude, run
+`Apps/scripts/diagnostics/webgpuPortalAoGeometryPixels.js` as a Playground
+script (no XR/CTS required). Four coplanar texels with opposite normals
+produced three binary16 NaNs (0x7e00) on Quest. The reducer now falls back to
+the selected plane normal. Require all seven pixel fixtures, including negative
+Z, majority, cutout, entirely missing/clipped and one-covered controls.
+Empty or clipped taps skip normal sampling and position reconstruction. At a
+fixed Quest pose, the median GPU duration of the two AO geometry reductions
+was 1.26/0.86/1.27 ms (reference/skip/reference; 48 stereo frames each).
+This isolates a shader optimization; evaluating the
+reported moving-view flashes still requires the real scene.
+
+For grazing angles, run `Apps/scripts/diagnostics/webgpuPortalAoGrazingAngles.js`
+after the same prelude. The Quest produced 1,962 normalized sines above one in
+65,536 grazing inputs, but **zero nonfinite angles even before** the domain fix.
+The host arithmetic regression did yield NaN before clamping. Keep the fix for
+portable WGSL; do not attribute the reported headset flashes to this probe.
+
+**December 1 Quest AR preset.** Request 60 Hz when the AR session advertises it;
+confirm the actual VrApi denominator (not just a resolved request). Passthrough
+is compositor-owned; this does not select the physical camera sensor rate.
+For placement, distinguish `auto-place:settled-hit-test` (hit matched to a
+detected floor), `auto-place:bounded-floor-ray` (plane detection without a
+hit-test grant), and `auto-place:tracked-reference-floor` (calibration only).
+Both detected-floor routes locate the plane in the current frame; a cached
+polygon is not evidence of a current pose. An empty room model must not fall
+back to calibration. Android OpenXR does not yet query or report scene planes:
+on this Quest 1 the scene-declared build advertised FB scene and entity query,
+but not EXT plane detection. The physical timings below used calibration,
+not a queried semantic floor.
+VR is unchanged. Only the Quest 1 separate-eye preset raises contact strength
+from 0.42 to 1.2 and filters 1520x1680 town color into each 1216x1344 eye.
+AO geometry, kernel, output size, authored meshes and particles are unchanged.
+Same-frame opaque road samples directly below the car darkened by 14/13% before
+and 41/36% after (left/right); the road control and sky did not darken.
+The fixed-pose curb crop had 33/35, 13/20, then 19/30 unstable pixels per
+frame (medians, native/supersampled/native). Hiding the parking paint did not
+eliminate the shimmer. Keep the paint. Full-layer supersampling cost 120 MiB
+and delivered 8 fps; halving particles plus discarding three unused depth
+attachments raised that control to 9. Color alone cost about 3.4 MiB.
+Use `Apps/scripts/diagnostics/portalProjectionPixels.js` after the preset:
+the filtered reference is an independent pure-color raster, not a nearest
+sample or a tolerance. All 1,634,304 pixels per eye, 12 poses each, matched
+in alpha with no unexpected black/white output. Forcing nearest failed.
+Ordinary Release: first stereo 2.72 s, tracked-floor placement 4.04 s,
+world attachment 5.39 s, 11.77 fps (minimum 7), 1581 stale/30 reports at
+60 Hz. Both jambs in 200/200 fixed-pose display frames. This still needs
+moving-head inspection and a faster first town frame.
+
+A second cold start reached stereo in 2.81 s and again delivered 11.77 fps
+(minimum 7, 1588 stale/30 reports). At the fixed pose, alternating
+store/discard/discard/store for 80 timestamped frames (skip eight warmup)
+gave 26.86 vs 25.06 ms median summed GPU time across the stereo geometry,
+glow and original scene-color passes. First-to-last GPU span was 48.43 vs
+47.22 ms. Only discard depth/stencil if the *next consumer* does not need
+it; these pass names are diagnostic controls, not a production lifetime
+policy. Aperture culling on the half-particle/discard stack removed 34 of
+386 draws per stereo frame but stayed near 12 fps at this pose. Requalify
+with both eyes moving before enabling that cull.
+
+On Quest Vulkan, run `xr_multiview_pixels --msaa4 --split-at-upload` with
+and without `--reverse-depth`.
+It submits the near draw, uploads an unrelated texture, then loads the
+attachments in a new pass for the far draw. Check the upload and both eye
+images against independent passes; run the queued, unsplit upload control
+as well. This tests Vulkan, not the WebGL OCULUS_multiview extension.
+
+**Two-pass stereo AO:** the previous geometry-buffer baseline rendered 28
+passes/frame but sampled left-eye geometry for right-eye AO. The geometry
+component from Babylon.js #19262 restores the missing pass (29 passes).
+The portal has no near-interaction targets. Disabling that feature and backporting
+Babylon.js #19275 for far-pointer picking removes three empty depth clears
+(26 passes, still 350 draws). Far selection and controller rendering remain enabled.
+At this pose, geometry buffers received 1.39 million indices across the eyes
+and the color passes received another 1.39 million. The opt-in shared pre-pass
+reduced draws to 193, but median GPU time was still 69.8 ms vs 75.3 ms separate.
+Add diagnostic prelude
+`Apps/scripts/diagnostics/portalEyeGeometry.js` after the AO preludes and before
+the scene. Require `portal-eye-geometry:pass:3:geometry0,ao0,geometry1,ao1`.
+
 **Quest placement crash: single-target mesh draw (Nov 26).** The Nov 24 tombstone
 (PID 27819, TID 27849, embedding ELF build ID
 `d743a6213cf0435dd663f298a661eb24d1906cae`) faults inside Qualcomm's
@@ -226,8 +766,9 @@ of three. Both controller modules passed Naga 30.0.2 and offline SPIR-V 1.3
 validation for Vulkan 1.1. The fragment uses front-facing for two-sided
 normals; do not merge the two windings. On the original embedding, all 46
 instrumented pipelines returned after replaying the Touch input with the
-interleaved model. Startup also reports an unrelated internal-video pipeline
-validation error (TEXTURE_EXTERNAL). The regular geometry-buffer GT-VBAO run passed the doorway pixel
+interleaved model. That build also reported an unused external-video pipeline
+validation error at startup; the #19233 backport removed it from the December 1 runs.
+The regular geometry-buffer GT-VBAO run passed the doorway pixel
 check (7,289 left / 7,573 right); a shared-prepass capture had zero in both.
 These desk replays had no physical input source. Do not ship a global shader
 change or disable AO on this evidence. A stereo capture also showed a doubled doorway

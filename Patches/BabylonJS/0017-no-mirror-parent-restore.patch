@@ -1,0 +1,11 @@
+diff --git a/packages/dev/core/src/scene.pure.ts b/packages/dev/core/src/scene.pure.ts
+--- a/packages/dev/core/src/scene.pure.ts
++++ b/packages/dev/core/src/scene.pure.ts
+@@ -5908,5 +5908,6 @@
+         this._activeParticles.addCount(0, true);
+ 
+-        this._engine.restoreDefaultFramebuffer();
++        // Restoring a projection-only rig must not begin a render pass on the unused canvas.
++        this._engine.restoreDefaultFramebuffer(this._canSkipParentClear(this.activeCamera));
+     }
+ 

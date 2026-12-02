@@ -136,6 +136,7 @@ namespace Playground
             auto js = Napi::Object::New(env);
             js.Set("listTests", Napi::Boolean::New(env, options.ListTests));
             js.Set("headless", Napi::Boolean::New(env, options.Headless));
+            js.Set("xrOnly", Napi::Boolean::New(env, options.XrOnly));
             js.Set("breakOnFail", Napi::Boolean::New(env, options.BreakOnFail));
             js.Set("stopOnFirstFailure", Napi::Boolean::New(env, options.StopOnFirstFailure));
             js.Set("generateReferences", Napi::Boolean::New(env, options.GenerateReferences));
