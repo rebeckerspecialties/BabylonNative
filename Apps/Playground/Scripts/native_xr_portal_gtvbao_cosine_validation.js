@@ -649,11 +649,11 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_BILINEAR_SAMPLINGMODE;
                 } else {
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
-                    // Resolve coverage of subpixel curbs before sampling color. AO and
-                    // projection targets stay single-sampled; both eyes reuse resolved color.
-                    if (engine.getCaps().maxMSAASamples >= 4 && globalThis.__nativeArPortalTownColorMSAA !== false) {
-                        original.samples = 4;
-                    }
+                }
+                // Resolve geometry coverage before either 1:1 or scaled color sampling.
+                // The AO textures and projection layer stay single-sampled.
+                if (engine.getCaps().maxMSAASamples >= 4 && globalThis.__nativeArPortalTownColorMSAA !== false) {
+                    original.samples = 4;
                 }
             }
             // This pass already owns the current eye's scene color. Reduce its separate

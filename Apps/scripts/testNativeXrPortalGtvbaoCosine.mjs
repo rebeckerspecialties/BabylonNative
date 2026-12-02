@@ -436,7 +436,11 @@ for (const mode of ["stereo", "opt-out", "unsupported", "supersampled", "downstr
     test("retain only the matching separate stereo eye color: " + mode, () => {
         const c = install();
         const nativeGrid = ["stereo", "opt-out", "unsupported"].includes(mode);
-        c.__nativeArPortalSupersampleTownColor = !nativeGrid;
+        if (mode === "supersampled") {
+            vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_portal_contact_strength.js", import.meta.url), "utf8"), c);
+        } else {
+            c.__nativeArPortalSupersampleTownColor = !nativeGrid;
+        }
         if (mode === "opt-out") c.__nativeArPortalTownColorMSAA = false;
         c.BABYLON.Matrix = B.Matrix;
         c.BABYLON.PostProcess = class {};
@@ -464,7 +468,7 @@ for (const mode of ["stereo", "opt-out", "unsupported", "supersampled", "downstr
             onBeforeRenderObservable: { addOnce: cb => cb() }, onDisposeObservable: new B.Observable() };
         c.__nativeArPortalStartProfile(scene, () => {});
         assert.equal(color.renderTargetSamplingMode, nativeGrid ? B.Constants.TEXTURE_NEAREST_SAMPLINGMODE : B.Constants.TEXTURE_BILINEAR_SAMPLINGMODE);
-        assert.equal(color.samples, mode === "stereo" || mode === "multisample" ? 4 : 1);
+        assert.equal(color.samples, ["stereo", "supersampled", "multisample"].includes(mode) ? 4 : 1);
         for (const pass of [ao, h, v, combine]) assert.equal(pass.samples, undefined);
         assert.equal(color._options, mode === "supersampled" ? 1.25 : 1);
         assert.equal(ao._options, 0.5);
