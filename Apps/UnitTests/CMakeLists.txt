@@ -114,6 +114,7 @@ if(TARGET NativeEngine)
         "Source/Tests.ExternalTexture.Render.cpp"
         "Source/Tests.NativeEngine.InstanceData.cpp"
         "Source/Tests.NativeEngine.ImageFormats.cpp"
+        "Source/Tests.NativeEngine.IntegerClear.cpp"
         "Source/Tests.NativeEngine.StorageBuffer.cpp"
         "Source/Tests.NativeEngine.Compute.cpp"
         "Source/Tests.NativeEngine.Mipmaps.cpp"
@@ -124,6 +125,7 @@ if(TARGET NativeEngine)
         "Source/Tests.NativeEngine.Teardown.cpp"
         "Source/Tests.NativeEngine.TransformFeedback.cpp"
         "Source/Tests.NativeEngine.TextureFormats.cpp"
+        "Source/Tests.NativeEngine.Textures.cpp"
         "Source/Tests.NativeEngine.VertexArray.cpp"
         "Source/Tests.ShaderCache.cpp"
         "Source/Tests.ShaderCache.TransformFeedback.cpp"
@@ -169,7 +171,13 @@ if(TARGET NativeEngine)
     if(GRAPHICS_API STREQUAL "D3D11")
         list(APPEND SOURCES
             "Source/Tests.Device.${GRAPHICS_API}.cpp"
-            "Source/Tests.Device.D3D11.ExternalBackBuffer.cpp")
+            "Source/Tests.Device.D3D11.ExternalBackBuffer.cpp"
+            "Source/Tests.ExternalTexture.BlitFormat.D3D11.cpp")
+    endif()
+
+    if(GRAPHICS_API STREQUAL "D3D12")
+        list(APPEND SOURCES
+            "Source/Tests.ExternalTexture.BlitFormat.D3D12.cpp")
     endif()
 
     if(GRAPHICS_API STREQUAL "Vulkan")
@@ -218,6 +226,10 @@ elseif(WIN32)
 endif()
 
 add_executable(UnitTests ${BABYLONJS_ASSETS} ${BABYLONJS_MATERIALS_ASSETS} ${TEST_ASSETS} ${TEST_FONT_ASSETS} ${PACKAGED_TEST_ASSETS} ${TEST_SCRIPTS} ${SOURCES})
+if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU AND BABYLON_NATIVE_PLUGIN_TESTUTILS AND WIN32 AND NOT WINDOWS_STORE)
+    target_sources(UnitTests PRIVATE "Source/Tests.NativeWebGPU.cpp")
+    target_link_libraries(UnitTests PRIVATE NativeWebGPU)
+endif()
 if(BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES)
     target_compile_definitions(UnitTests PRIVATE HAS_NATIVE_IMAGE_LOADING)
     target_link_libraries(UnitTests PRIVATE UrlLib)

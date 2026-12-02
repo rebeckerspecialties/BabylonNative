@@ -189,6 +189,9 @@ namespace Playground
         runtime.RunOnJsThread([](Napi::Env env) {
             Babylon::Polyfills::CubeTexture::Initialize(env);
         }, true);
+#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+        runtime.LoadScript("app:///Scripts/dawn_playground.js");
+#endif
         // Load addons right after babylon.max.js so addons init sees a fully
         // constructed BABYLON global.
         runtime.LoadScript("app:///Scripts/babylonjs.addons.js");
