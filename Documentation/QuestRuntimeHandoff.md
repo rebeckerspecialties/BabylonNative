@@ -618,6 +618,12 @@ after the portal script. On XS Max, all 12 offscreen RGBA8 images at 256x256
 byte for byte. Native draws fell from 3 to 1 without glow, 11 to 7 with it.
 These are isolated doorway counts, not Quest frame-time measurements.
 
+For the loading hitch, append `Apps/scripts/diagnostics/portalLightReceivers.js`
+to the portal script. This non-AR replay checks all 135 light receivers in the
+real Hill Valley GLB. On XS Max, building the include list before assigning it
+reduced median CPU time per fill light from 8.02 to 0.106 ms (eight samples per
+path, alternating order). This is a one-time lighting cost, not frame time.
+
 **Opaque geometry replay (desk diagnostic, not a launcher option):** append
 `Apps/scripts/diagnostics/portalOpaqueGeometryReplay.js` after the GT-VBAO
 preludes. This retains the original Babylon pipelines and GPU buffers. Require

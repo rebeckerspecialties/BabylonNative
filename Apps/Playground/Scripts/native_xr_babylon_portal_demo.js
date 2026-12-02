@@ -199,6 +199,14 @@ function createPortalWorldScheduler(scene, load, onError) {
     };
 }
 
+function includeOnlyPortalMeshes(light, meshes) {
+    if (!light || !meshes || !("includedOnlyMeshes" in light)) return;
+    // Babylon resynchronizes scene lighting on assignment and on every subsequent push.
+    light.includedOnlyMeshes = meshes.filter(function (mesh) {
+        return mesh && mesh.getTotalVertices && mesh.getTotalVertices() > 0;
+    });
+}
+
 function createPortalCrossingTracker(halfWidth, halfHeight, hysteresis) {
     var previous = new BABYLON.Vector3();
     var stableSide = 0;
@@ -1279,20 +1287,6 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             ":issues=" + String(issueSamples.length));
         if (issueSamples.length) {
             reportStatus("native-xr-portal:material-parity-issues:" + issueSamples.join("|"));
-        }
-    }
-
-    function includeOnlyPortalMeshes(light, meshes) {
-        if (!light || !meshes || !("includedOnlyMeshes" in light)) {
-            return;
-        }
-
-        light.includedOnlyMeshes = [];
-        for (var meshIndex = 0; meshIndex < meshes.length; meshIndex++) {
-            var mesh = meshes[meshIndex];
-            if (mesh && mesh.getTotalVertices && mesh.getTotalVertices() > 0) {
-                light.includedOnlyMeshes.push(mesh);
-            }
         }
     }
 
