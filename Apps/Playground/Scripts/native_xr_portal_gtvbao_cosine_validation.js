@@ -649,6 +649,11 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_BILINEAR_SAMPLINGMODE;
                 } else {
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
+                    // Resolve coverage of subpixel curbs before sampling color. AO and
+                    // projection targets stay single-sampled; both eyes reuse resolved color.
+                    if (engine.getCaps().maxMSAASamples >= 4 && globalThis.__nativeArPortalTownColorMSAA !== false) {
+                        original.samples = 4;
+                    }
                 }
             }
             // This pass already owns the current eye's scene color. Reduce its separate
@@ -716,6 +721,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             ":samples=" + sampleLayout.slices * sampleLayout.steps * (sampleLayout.paired ? 2 : 1) + ":bits=32:precision=" + precision + ":noise=ordered-4x4:filter=box4*box2" +
             ":source=" + (prepass ? "pre-pass" : "geometry-buffer") + ":geometry=ao-resolution-plane-filtered:upsample=" + (surfaceAwareUpsample ? "surface-aware" : "bilinear") +
             ":scene-color=" + (retainEyeColor ? "eye-input" : "existing-chain") +
+            ":color-samples=" + (original ? original.samples : 1) +
             ":color-only-panes=" + panes.length + ":cutouts=" + cutouts + ":cutout-visibility=" + cutoutLiteral);
     }
 })();
