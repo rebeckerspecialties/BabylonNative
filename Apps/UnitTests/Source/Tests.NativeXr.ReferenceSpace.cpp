@@ -179,12 +179,50 @@ TEST(NativeXrReferenceSpace, FrozenRigidTransformsKeepPrivateIndependentInverseP
                 const bi = b.inverse;
                 // Neither wrapper may expose a writable inverse slot through reflection.
                 for (const key of Object.getOwnPropertySymbols(a)) {
-                    if (a[key]?.value === ai) a[key].value = bi;
+                    if (a[key] && a[key].value === ai) a[key].value = bi;
                 }
                 return ai !== bi && a.inverse === ai && ai.inverse === a &&
                     b.inverse === bi && bi.inverse === b && ai.position.x === -2;
             })()
         )JS", "rigid-transform-inverse-pairs.js").As<Napi::Boolean>().Value());
+    });
+}
+
+TEST(NativeXrReferenceSpace, NativeUpdatesReachTheQueriedInverseFromEitherSide)
+{
+    RunReferenceSpaceTest([](Napi::Env env) {
+        auto transform = MakeTransform(env, {{1, 2, 3}, {}});
+        auto inverse = transform.Get("inverse").As<Napi::Object>();
+        auto inversePosition = inverse.Get("position").As<Napi::Object>();
+        Babylon::XRRigidTransform::Unwrap(transform)->Update(xr::Pose{{4, 5, 6}, {}});
+        EXPECT_EQ(inversePosition.Get("x").ToNumber().DoubleValue(), -4);
+        ExpectPoseNear(Babylon::XRRigidTransform::Unwrap(inverse)->GetNativePose(), {{-4, -5, -6}, {}});
+        Babylon::XRRigidTransform::Unwrap(inverse)->Update(xr::Pose{{7, 8, 9}, {}});
+        ExpectPoseNear(Babylon::XRRigidTransform::Unwrap(transform)->GetNativePose(), {{-7, -8, -9}, {}});
+        EXPECT_EQ(transform.Get("position").As<Napi::Object>().Get("z").ToNumber().DoubleValue(), -9);
+        EXPECT_TRUE(inverse.Get("inverse").StrictEquals(transform));
+        EXPECT_TRUE(transform.Get("inverse").StrictEquals(inverse));
+    });
+}
+
+TEST(NativeXrReferenceSpace, InverseRejectsReceiversThatAreNotRigidTransforms)
+{
+    RunReferenceSpaceTest([](Napi::Env env) {
+        EXPECT_EQ(Napi::Eval(env, R"JS(
+            (function () {
+                var inverse = Object.getOwnPropertyDescriptor(XRRigidTransform.prototype, "inverse");
+                var receivers = { "plain object": {}, "prototype copy": Object.create(XRRigidTransform.prototype),
+                    "function": function () {}, "number": 1, "undefined": undefined, "null": null };
+                var failed = Object.keys(receivers).filter(function (name) {
+                    try { inverse.get.call(receivers[name]); } catch (error) { return !(error instanceof TypeError); }
+                    return true;
+                });
+                if (inverse.configurable || inverse.set !== undefined) failed.push("accessor can be replaced");
+                var real = new XRRigidTransform({ x: 1 });
+                if (inverse.get.call(real) !== real.inverse) failed.push("real receiver lost its inverse");
+                return failed.join("; ");
+            })()
+        )JS", "rigid-transform-inverse-receivers.js").As<Napi::String>().Utf8Value(), "");
     });
 }
 

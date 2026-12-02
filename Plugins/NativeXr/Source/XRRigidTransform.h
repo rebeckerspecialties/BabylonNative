@@ -158,20 +158,28 @@ namespace Babylon
 
             // A live transform keeps its inverse alive, but an unreachable pair is collectible.
             // Keep those edges outside the wrappers so inverse also works after Object.freeze.
+            // ES2015 only: this is evaluated on every supported engine.
             Napi::Eval(env, R"JS(
-                proto => {
-                    const cache = new WeakMap();
-                    const get = cache.get.bind(cache), set = cache.set.bind(cache);
-                    const create = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(proto, "inverse").get);
-                    Object.defineProperty(proto, "inverse", { configurable: false, get() {
-                        const cached = get(this);
+                (function (proto) {
+                    "use strict";
+                    var cache = new WeakMap();
+                    var get = cache.get.bind(cache), set = cache.set.bind(cache);
+                    var create = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(proto, "inverse").get);
+                    Object.defineProperty(proto, "inverse", { configurable: false, get: function () {
+                        var cached = get(this);
                         if (cached !== undefined) return cached;
-                        const inverse = create(this);
+                        var inverse;
+                        try {
+                            inverse = create(this);
+                        } catch (error) {
+                            // Engines disagree on what a foreign receiver raises; WebIDL requires TypeError.
+                            throw new TypeError("XRRigidTransform.inverse requires an XRRigidTransform");
+                        }
                         set(this, inverse);
                         set(inverse, this);
                         return inverse;
                     }});
-                }
+                })
             )JS", "babylon-native://plugins/NativeXr/transformInverse.js").As<Napi::Function>().Call({func.Get("prototype")});
             env.Global().Set(JS_CLASS_NAME, func);
         }
@@ -223,12 +231,13 @@ namespace Babylon
         void Update(const xr::Space& space, bool inverse)
         {
             UpdateValues(space, inverse);
-            if (!m_inverse.IsEmpty())
-            {
-                const auto cached = m_inverse.Value();
-                if (!cached.IsEmpty())
-                    Unwrap(cached)->UpdateValues(xr::Space{InvertPose(space.Pose)}, inverse);
-            }
+            if (m_inversePeer)
+                m_inversePeer->UpdateValues(xr::Space{InvertPose(space.Pose)}, inverse);
+        }
+
+        ~XRRigidTransform()
+        {
+            Unpair();
         }
 
     private:
@@ -300,16 +309,30 @@ namespace Babylon
         Napi::ObjectReference m_position{};
         Napi::ObjectReference m_orientation{};
         Napi::Reference<Napi::Float32Array> m_matrix{};
-        Napi::ObjectReference m_inverse{};
+        // The script-side cache owns the pair. This is only the route by which a native update
+        // reaches the cached inverse: no N-API reference, because a weak one cannot be read back
+        // on Chakra or QuickJS and a strong one would keep every queried transform alive. Each
+        // wrapper clears its peer's pointer when it is finalized, on the JavaScript thread.
+        XRRigidTransform* m_inversePeer{};
 
+        void Unpair()
+        {
+            if (m_inversePeer)
+            {
+                m_inversePeer->m_inversePeer = nullptr;
+                m_inversePeer = nullptr;
+            }
+        }
+
+        // Reached only through the caching accessor installed by Initialize, once per transform.
         Napi::Value Inverse(const Napi::CallbackInfo& info)
         {
             auto result = New(info.Env());
             auto* inverse = Unwrap(result);
             inverse->Update(InvertPose(GetNativePose()));
-            auto self = Value();
-            m_inverse = Napi::Weak(result);
-            inverse->m_inverse = Napi::Weak(self);
+            Unpair();
+            m_inversePeer = inverse;
+            inverse->m_inversePeer = this;
             return result;
         }
 
