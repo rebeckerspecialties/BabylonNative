@@ -12,7 +12,7 @@ target_link_libraries(NativeXr
     PRIVATE arcana
     PRIVATE GraphicsDeviceContext
     PRIVATE JsRuntimeInternal
-    PRIVATE NativeWebGPU
+    PRIVATE NativeWgpu
     PRIVATE babylon_webxr_core
     PRIVATE xr)
 

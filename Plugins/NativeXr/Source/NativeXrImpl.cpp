@@ -6,7 +6,7 @@
 
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Graphics/WgpuInterop.h>
-#include <Babylon/Plugins/NativeWebGPU.h>
+#include <Babylon/Plugins/NativeWgpu.h>
 #include <napi/napi.h>
 #include <arcana/threading/task.h>
 #include <arcana/tracing/trace_region.h>
@@ -17,6 +17,8 @@
 #include <sstream>
 #include "NativeXrImpl.h"
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+#include <cstring>
+#include <sys/system_properties.h>
 #include <time.h>
 #endif
 
@@ -349,7 +351,14 @@ namespace Babylon
                         .then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}, graphicsBindingLifetime{std::move(graphicsBindingLifetime)}, immersiveAr](std::shared_ptr<xr::System::Session> session) {
                             static_cast<void>(graphicsBindingLifetime);
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
-                            if (immersiveAr) session->EnableImmersiveAr();
+                            if (immersiveAr)
+                            {
+                                session->EnableImmersiveAr();
+                                // The original Quest passthrough compositor can display an unfinished right eye.
+                                char product[PROP_VALUE_MAX]{};
+                                __system_property_get("ro.product.device", product);
+                                m_sessionState->WaitForProjectionRelease = std::strcmp(product, "monterey") == 0;
+                            }
 #else
                             static_cast<void>(immersiveAr);
 #endif
@@ -374,6 +383,26 @@ namespace Babylon
                     self->m_sessionState->Session->HintApplicationThread();
 #endif
                 });
+        }
+
+        void NativeXr::Impl::ReleaseJavaScriptReferences()
+        {
+            if (!m_sessionState)
+                return;
+
+            // A queued frame-start task can outlive the JS environment. It may retain
+            // the native session but must not own any N-API references when destroyed.
+            auto& state = *m_sessionState;
+            state.ScheduleFrameCallbacks.ClearPending();
+            state.CreateRenderTexture.Reset();
+            state.DestroyRenderTexture.Reset();
+            state.ActiveViewConfigurations.clear();
+            state.ViewConfigurationStartViewIdx.clear();
+            state.TextureToViewConfigurationMap.clear();
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+            state.AcquiredLayers.clear();
+            state.Warp = {};
+#endif
         }
 
         arcana::task<void, std::exception_ptr> NativeXr::Impl::EndSessionAsync()
@@ -418,6 +447,7 @@ namespace Babylon
             // Don't try to end the session while it is still starting.
             m_beginTask->then(arcana::inline_scheduler, arcana::cancellation::none(), [this, thisRef{shared_from_this()}] {
                                        // Also don't try to end the session while a frame is in progress.
+                                       std::scoped_lock lock{m_sessionState->FrameScheduleMutex};
                                        return m_sessionState->FrameTask;
                                    })
                             .then(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}](const arcana::expected<void, std::exception_ptr>&) {
@@ -458,23 +488,25 @@ namespace Babylon
             // callback; starting it immediately races BeginFrame/EndFrame.
             m_sessionState->ScheduleFrameCallbacks.Enqueue(std::move(callback));
 
-            if (m_sessionState->FrameScheduled)
-            {
-                return;
-            }
-
             SchedulePendingFrame();
         }
 
-        void NativeXr::Impl::SchedulePendingFrame()
+        void NativeXr::Impl::SchedulePendingFrame(bool previousFrameFinished)
         {
             assert(m_sessionState != nullptr);
 
+            // JS can enqueue a new request concurrently with AfterRender rearming.
+            // Publish the decision and its task together, including for session shutdown.
+            std::scoped_lock lock{m_sessionState->FrameScheduleMutex};
+            if (previousFrameFinished)
+            {
+                m_sessionState->FrameScheduled = false;
+            }
             XrTrace("SchedulePendingFrame scheduled=%d callbacks=%zu",
                 m_sessionState->FrameScheduled ? 1 : 0,
                 m_sessionState->ScheduleFrameCallbacks.PendingCount());
 
-            if (m_sessionState->FrameScheduled || m_sessionState->ScheduleFrameCallbacks.PendingCount() == 0)
+            if (m_sessionState->FrameScheduled || m_sessionState->CancellationSource.cancelled() || m_sessionState->ScheduleFrameCallbacks.PendingCount() == 0)
             {
                 return;
             }
@@ -501,8 +533,7 @@ namespace Babylon
                 if (!m_sessionState->Frame->IsTracking)
                 {
                     EndFrame();
-                    m_sessionState->FrameScheduled = false;
-                    SchedulePendingFrame();
+                    SchedulePendingFrame(true);
                     return arcana::task_from_result<std::exception_ptr>();
                 }
 #endif
@@ -556,8 +587,7 @@ namespace Babylon
                 // next frame and leave that frame's EndFrame without an active frame.
                 return arcana::make_task(m_sessionState->GraphicsContext.AfterRenderScheduler(), arcana::cancellation::none(), [this, thisRef{shared_from_this()}] {
                     EndFrame();
-                    m_sessionState->FrameScheduled = false;
-                    SchedulePendingFrame();
+                    SchedulePendingFrame(true);
                 });
             });
         }
@@ -711,12 +741,12 @@ namespace Babylon
 
                     const auto eyeCount = std::max<uint32_t>(1, static_cast<uint32_t>(viewConfig.ViewTextureSize.Depth));
                     viewConfig.RenderTargets.resize(eyeCount);
-                    auto jsColorTexture = Plugins::NativeWebGPU::CreateTextureFromNativeId(
+                    auto jsColorTexture = Plugins::NativeWgpu::CreateTextureFromNativeId(
                         m_env, colorTextureId, "NativeXR.color", colorFormat, textureWidth, textureHeight, textureLayers, colorUsage);
                     Napi::Value jsDepthTexture = m_env.Null();
                     if (useDepth)
                     {
-                        jsDepthTexture = Plugins::NativeWebGPU::CreateTextureFromNativeId(
+                        jsDepthTexture = Plugins::NativeWgpu::CreateTextureFromNativeId(
                             m_env, depthTextureId, "NativeXR.depth", depthFormat, textureWidth, textureHeight, textureLayers, depthUsage);
                     }
                     for (auto& renderTarget : viewConfig.RenderTargets)
@@ -787,7 +817,7 @@ namespace Babylon
                     const auto descriptor = MakeTextureDescriptorJson(label, images.Width, images.Height, images.Views, format, usage);
                     id = babylon_wgpu_native_import_openxr_data_texture(image.Image, images.Width, images.Height, image.Format, descriptor.c_str());
                     if (!id) throw std::runtime_error{"Could not import OpenXR space-warp attachment: " + GetLastWgpuError()};
-                    js = Napi::Persistent(NativeWebGPU::CreateTextureFromNativeId(m_env, id, label, format, images.Width, images.Height, images.Views, usage));
+                    js = Napi::Persistent(NativeWgpu::CreateTextureFromNativeId(m_env, id, label, format, images.Width, images.Height, images.Views, usage));
                 };
                 if (target.JsColorTexture.IsEmpty())
                     bind(images.Motion, "XRProjectionLayer.motion", "rgba16float", target.ColorTextureId, target.JsColorTexture);
@@ -812,14 +842,14 @@ namespace Babylon
                 const auto descriptor = MakeTextureDescriptorJson("XRCompositionLayer", width, height, slices, format.c_str(), usage | 2);
                 target.ColorTextureId = babylon_wgpu_native_import_vulkan_texture(image.Image, width, height, image.Format, descriptor.c_str(), image.RightCubeImage);
                 if (!target.ColorTextureId) throw std::runtime_error{"Could not import OpenXR compositor image: " + GetLastWgpuError()};
-                target.JsColorTexture = Napi::Persistent(NativeWebGPU::CreateTextureFromNativeId(
+                target.JsColorTexture = Napi::Persistent(NativeWgpu::CreateTextureFromNativeId(
                     m_env, target.ColorTextureId, "XRCompositionLayer", format.c_str(), width, height, slices, usage));
                 if (!depthFormat.empty())
                 {
                     const auto depth = MakeTextureDescriptorJson("XRCompositionLayer.depth", width, height, slices, depthFormat.c_str(), WEBGPU_TEXTURE_USAGE_RENDER_ATTACHMENT);
                     target.DepthTextureId = babylon_wgpu_native_create_texture(depth.c_str());
                     if (!target.DepthTextureId) throw std::runtime_error{"Could not create layer depth: " + GetLastWgpuError()};
-                    target.JsDepthTexture = Napi::Persistent(NativeWebGPU::CreateTextureFromNativeId(
+                    target.JsDepthTexture = Napi::Persistent(NativeWgpu::CreateTextureFromNativeId(
                         m_env, target.DepthTextureId, "XRCompositionLayer.depth", depthFormat.c_str(), width, height, slices, WEBGPU_TEXTURE_USAGE_RENDER_ATTACHMENT));
                 }
             }
@@ -886,7 +916,7 @@ namespace Babylon
             auto* timing = m_sessionState->Frame->Timing;
             if (timing) timing->ReleaseStarted = std::chrono::steady_clock::now();
             const auto& colorTextures = m_sessionState->FrameColorTextureIds;
-            if (!colorTextures.empty() && !babylon_wgpu_native_prepare_openxr_textures_for_release(colorTextures.data(), colorTextures.size()))
+            if (!colorTextures.empty() && !babylon_wgpu_native_finish_openxr_images(colorTextures.data(), colorTextures.size(), m_sessionState->WaitForProjectionRelease))
             {
                 throw std::runtime_error{"NativeXR failed to prepare its WebGPU color textures for OpenXR release: " + GetLastWgpuError()};
             }
