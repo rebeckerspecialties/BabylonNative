@@ -3,8 +3,8 @@
 #include <Babylon/DebugTrace.h>
 #include <Babylon/Graphics/DeviceQueries.h>
 
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
-#include <Babylon/Plugins/NativeWebGPU.h>
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
+#include <Babylon/Plugins/NativeWgpu.h>
 #include <Babylon/JsRuntime.h>
 #include <Babylon/Graphics/DeviceContext.h>
 #endif
@@ -18,7 +18,7 @@ namespace Babylon::Embedding
 {
     namespace
     {
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         void RunAnimationFrame(const std::shared_ptr<AnimationFrameGate>& gate, Napi::Env env)
         {
             if (!gate->Begin())
@@ -44,7 +44,7 @@ namespace Babylon::Embedding
                     gate->Abort();
                     return;
                 }
-                Babylon::Plugins::NativeWebGPU::TickAnimationFrame(env);
+                Babylon::Plugins::NativeWgpu::TickAnimationFrame(env);
                 if (env.IsExceptionPending())
                 {
                     throw env.GetAndClearPendingException();
@@ -116,7 +116,7 @@ namespace Babylon::Embedding
 
     ViewImpl::~ViewImpl()
     {
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         m_runtime.m_webGpuAnimationFrameGate->Stop();
 #endif
         // Close the in-flight frame iff one is currently open: i.e. the
@@ -139,7 +139,7 @@ namespace Babylon::Embedding
     // missing precondition.
     void ViewImpl::Suspend()
     {
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         m_runtime.m_webGpuAnimationFrameGate->Stop();
 #endif
         if (!m_initialized)
@@ -151,7 +151,7 @@ namespace Babylon::Embedding
 
     void ViewImpl::Resume()
     {
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         m_runtime.m_webGpuAnimationFrameGate = std::make_shared<AnimationFrameGate>();
 #endif
         if (!m_initialized)
@@ -207,7 +207,7 @@ namespace Babylon::Embedding
         // lambda always sees an open frame on the JS thread.
         m_runtime.m_device->StartRenderingCurrentFrame();
         m_initialized = true;
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         m_runtime.m_webGpuAnimationFrameGate = std::make_shared<AnimationFrameGate>();
 #endif
 
@@ -241,7 +241,7 @@ namespace Babylon::Embedding
         impl.m_device->FinishRenderingCurrentFrame();
         impl.m_device->StartRenderingCurrentFrame();
 
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         static const bool coalesce = [] {
             const char* value = std::getenv("BABYLON_NATIVE_WEBGPU_PROFILE_COALESCE_RAF");
             return value && std::string{value} == "1";
