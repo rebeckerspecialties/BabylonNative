@@ -387,7 +387,16 @@ Neither control ships. A partial Babylon submesh needs explicit bounds when
 it stops borrowing the bounds of its whole mesh.
 
 For a Quest APK, pass the full output of `sh Apps/scripts/runPortalAr.sh print:quest1`
-as the Gradle `playgroundDefaultArgs` property. Plain `assembleRelease` packages
+as the Gradle `playgroundDefaultArgs` property. First run
+`node Apps/scripts/buildBabylonBundle.mjs --install --source /path/to/Babylon.js`.
+The Portal Release gate opens the final APK, checks its UMD and accessor receipt
+against the patch series, and exercises same-view reuse and changed-view isolation.
+To A/B [Babylon.js #19298](https://github.com/BabylonJS/Babylon.js/pull/19298)
+in one installed APK, insert `Apps/scripts/diagnostics/portalOriginalViewBindings.js`
+as a device file URL before the scene script for the control only. It leaves
+the whole-set cache enabled. Keep the launch preset, placement and camera pose
+matched; creation counts are first-render evidence, not sustained FPS.
+Plain `assembleRelease` packages
 the GLB too but launches the flat smoke scene; verify from the launcher without extras.
 At the settled desk pose, 24 late frames had median callback CPU 47.8 ms and
 70.8 ms inside projection release (70.9 ms total after JS); OpenXR end took
