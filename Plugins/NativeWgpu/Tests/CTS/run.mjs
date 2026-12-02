@@ -11,7 +11,7 @@ const { values, positionals } = parseArgs({ allowPositionals: true,
   options: { 'native-only': { type: 'boolean', default: false } } });
 if (positionals.length > 3) throw new Error('Expected native executable, evidence directory, and optional query manifest');
 const native = resolve(positionals[0] || resolve(root,
-  'build_wgpu_pr_stack/canonical-build/Plugins/NativeWebGPU/Tests/NativeWebGPUCtsRunner'));
+  'build_wgpu_pr_stack/canonical-build/Plugins/NativeWgpu/Tests/NativeWgpuCtsRunner'));
 const output = resolve(positionals[1] || resolve(root, 'build_wgpu_cts/results',
   new Date().toISOString().replaceAll(':', '-')));
 const bundle = resolve(root, 'build_wgpu_cts/cts-smoke.js');
