@@ -580,7 +580,27 @@ For a directly presented two-slice projection texture, the timer matches
 both rendered slices to that release instead. `resolveMs=0` then means there
 was no resolve pass; a missing sample is not a zero. Check the opt-in
 `XR GPU target` line for actual application and swapchain sizes before
-comparing timings between builds.
+comparing timings between builds. A frame that also releases another directly
+presented layer is skipped, not attributed.
+
+On Adreno 540 driver `feb9270` only, a pass that loads a directly presented
+eye slice and clears a separate single-layer `depth32float` attachment is
+split: a depth-only pass clears and stores the depth, then the draw pass
+loads it. Without the split that driver drops tiles of the scene. On a tiler
+this adds a full-resolution depth store and load per eye pass that clears;
+the timer brackets both passes with the one pair, so the cost is inside
+`eyeMs`. It was qualified on the device and has not been re-measured since.
+No other adapter or driver build takes this path: retest
+`Apps/scripts/diagnostics/directEyeDepth.js` on a new driver build before
+widening or removing the gate (`xr_direct_depth_clear.rs`).
+
+`debug.babylon.xr_direct_width` is a **diagnostic** for qualifying a direct
+extent: a decimal per-eye width in pixels, read once when the session creates
+its swapchain. The height follows the recommended aspect ratio. A value that
+is malformed, zero, or whose width or height would exceed the runtime's
+maximum image size is ignored as a whole, and either outcome is logged once
+(`debug.babylon.xr_direct_width=... applied` or `not applied`). Clear the
+property and restart for normal use; shipping launches must not set it.
 
 The two reported times are **sums over both eyes**, excluding inter-pass queue
 gaps and the system compositor; they are not presentation latency. Join them
