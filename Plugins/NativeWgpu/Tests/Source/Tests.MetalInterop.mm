@@ -8,7 +8,7 @@
 #include <memory>
 #include <string>
 
-TEST(NativeWebGPUMetalInterop, SharedQueueOrdersWebGpuWritesBeforeNativeReads)
+TEST(NativeWgpuMetalInterop, SharedQueueOrdersWebGpuWritesBeforeNativeReads)
 {
     @autoreleasepool
     {

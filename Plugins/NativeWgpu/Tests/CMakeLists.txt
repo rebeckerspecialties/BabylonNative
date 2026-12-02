@@ -11,34 +11,34 @@ set(SOURCES
     "Source/Tests.ExternalImagePixels.cpp"
     "Source/Tests.AsyncBridge.cpp")
 
-add_executable(NativeWebGPUAsyncTests ${SOURCES})
+add_executable(NativeWgpuAsyncTests ${SOURCES})
 if(BABYLON_NATIVE_WGPU_NATIVE_RLIB)
-    target_sources(NativeWebGPUAsyncTests PRIVATE "Source/Tests.NativeCAPI.cpp")
-    target_include_directories(NativeWebGPUAsyncTests PRIVATE
+    target_sources(NativeWgpuAsyncTests PRIVATE "Source/Tests.NativeCAPI.cpp")
+    target_include_directories(NativeWgpuAsyncTests PRIVATE
         "${wgpu_native_SOURCE_DIR}/ffi"
         "${webgpu_headers_SOURCE_DIR}")
 endif()
-set_property(TARGET NativeWebGPUAsyncTests PROPERTY UNITY_BUILD false)
-warnings_as_errors(NativeWebGPUAsyncTests)
-target_include_directories(NativeWebGPUAsyncTests
+set_property(TARGET NativeWgpuAsyncTests PROPERTY UNITY_BUILD false)
+warnings_as_errors(NativeWgpuAsyncTests)
+target_include_directories(NativeWgpuAsyncTests
     PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../../Core/GraphicsWgpu/InternalInclude")
 
-target_link_libraries(NativeWebGPUAsyncTests
+target_link_libraries(NativeWgpuAsyncTests
     PRIVATE AppRuntime
     PRIVATE ScriptLoader
     PRIVATE Window
-    PRIVATE NativeWebGPU
+    PRIVATE NativeWgpu
     PRIVATE gtest_main)
 
 if(APPLE)
-    target_sources(NativeWebGPUAsyncTests PRIVATE "Source/Tests.MetalInterop.mm")
+    target_sources(NativeWgpuAsyncTests PRIVATE "Source/Tests.MetalInterop.mm")
     find_library(APPKIT_FRAMEWORK AppKit)
     find_library(COREFOUNDATION_FRAMEWORK CoreFoundation)
     find_library(FOUNDATION_FRAMEWORK Foundation)
     find_library(METAL_FRAMEWORK Metal)
     find_library(QUARTZCORE_FRAMEWORK QuartzCore)
 
-    target_link_libraries(NativeWebGPUAsyncTests
+    target_link_libraries(NativeWgpuAsyncTests
         PRIVATE ${APPKIT_FRAMEWORK}
         PRIVATE ${COREFOUNDATION_FRAMEWORK}
         PRIVATE ${FOUNDATION_FRAMEWORK}
@@ -46,19 +46,19 @@ if(APPLE)
         PRIVATE ${QUARTZCORE_FRAMEWORK})
 endif()
 
-set_property(TARGET NativeWebGPUAsyncTests PROPERTY FOLDER Plugins)
+set_property(TARGET NativeWgpuAsyncTests PROPERTY FOLDER Plugins)
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCES})
 
 # Headless CTS host: the bundle supplies upstream fixtures, not a browser DOM.
-add_executable(NativeWebGPUCtsRunner "Source/CTS.cpp")
-set_property(TARGET NativeWebGPUCtsRunner PROPERTY UNITY_BUILD false)
-set_property(TARGET NativeWebGPUCtsRunner PROPERTY FOLDER Plugins)
-warnings_as_errors(NativeWebGPUCtsRunner)
-target_include_directories(NativeWebGPUCtsRunner PRIVATE
+add_executable(NativeWgpuCtsRunner "Source/CTS.cpp")
+set_property(TARGET NativeWgpuCtsRunner PROPERTY UNITY_BUILD false)
+set_property(TARGET NativeWgpuCtsRunner PROPERTY FOLDER Plugins)
+warnings_as_errors(NativeWgpuCtsRunner)
+target_include_directories(NativeWgpuCtsRunner PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../../../Core/GraphicsWgpu/InternalInclude")
-target_link_libraries(NativeWebGPUCtsRunner PRIVATE AppRuntime ScriptLoader Window NativeWebGPU)
+target_link_libraries(NativeWgpuCtsRunner PRIVATE AppRuntime ScriptLoader Window NativeWgpu)
 if(APPLE)
-    target_link_libraries(NativeWebGPUCtsRunner PRIVATE
+    target_link_libraries(NativeWgpuCtsRunner PRIVATE
         ${APPKIT_FRAMEWORK} ${COREFOUNDATION_FRAMEWORK} ${FOUNDATION_FRAMEWORK}
         ${METAL_FRAMEWORK} ${QUARTZCORE_FRAMEWORK})
 endif()
