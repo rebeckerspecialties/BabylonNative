@@ -2,7 +2,7 @@
 
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/WgpuInterop.h>
-#include <Babylon/Plugins/NativeWebGPU.h>
+#include <Babylon/Plugins/NativeWgpu.h>
 #include <Babylon/Polyfills/Window.h>
 #include <Babylon/ScriptLoader.h>
 
@@ -79,7 +79,7 @@ namespace
         Babylon::AppRuntime runtime{options};
         runtime.Dispatch([&completionPromise, completionFlag](Napi::Env env) {
             Babylon::Polyfills::Window::Initialize(env);
-            Babylon::Plugins::NativeWebGPU::Initialize(env);
+            Babylon::Plugins::NativeWgpu::Initialize(env);
 
             env.Global().Set("__nativeWebGpuTestDone", Napi::Function::New(env, [&completionPromise, completionFlag](const Napi::CallbackInfo& info) {
                 const bool success = info.Length() > 0 && info[0].IsBoolean() && info[0].As<Napi::Boolean>().Value();
@@ -104,7 +104,7 @@ namespace
     }
 }
 
-TEST(NativeWebGPUAsyncBridge, ResolveIsAsynchronous)
+TEST(NativeWgpuAsyncBridge, ResolveIsAsynchronous)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -132,7 +132,7 @@ TEST(NativeWebGPUAsyncBridge, ResolveIsAsynchronous)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, AnimationFrameCancellationAndNestingMatchBrowserSemantics)
+TEST(NativeWgpuAsyncBridge, AnimationFrameCancellationAndNestingMatchBrowserSemantics)
 {
     ScopedWgpuBackend backend{};
     ASSERT_TRUE(backend.IsValid()) << backend.LastError();
@@ -152,12 +152,12 @@ TEST(NativeWebGPUAsyncBridge, AnimationFrameCancellationAndNestingMatchBrowserSe
     Babylon::AppRuntime runtime{options};
     runtime.Dispatch([&completionPromise, completionFlag](Napi::Env env) {
         Babylon::Polyfills::Window::Initialize(env);
-        Babylon::Plugins::NativeWebGPU::Initialize(env);
+        Babylon::Plugins::NativeWgpu::Initialize(env);
         auto state = env.Global().Get("__babylonNativeWebGpuAnimationFrameState").As<Napi::Object>();
         auto pending = state.Get("pendingIds");
         auto active = state.Get("activeCallbacks");
         auto callbacks = state.Get("callbacks");
-        Babylon::Plugins::NativeWebGPU::TickAnimationFrame(env);
+        Babylon::Plugins::NativeWgpu::TickAnimationFrame(env);
         EXPECT_TRUE(pending.StrictEquals(state.Get("pendingIds")));
         EXPECT_TRUE(active.StrictEquals(state.Get("activeCallbacks")));
         EXPECT_TRUE(callbacks.StrictEquals(state.Get("callbacks")));
@@ -217,10 +217,10 @@ TEST(NativeWebGPUAsyncBridge, AnimationFrameCancellationAndNestingMatchBrowserSe
         })();
     )JS", "nativewebgpu.animation-frame.test.js");
     runtime.Dispatch([](Napi::Env env) {
-        Babylon::Plugins::NativeWebGPU::TickAnimationFrame(env);
+        Babylon::Plugins::NativeWgpu::TickAnimationFrame(env);
     });
     runtime.Dispatch([](Napi::Env env) {
-        Babylon::Plugins::NativeWebGPU::TickAnimationFrame(env);
+        Babylon::Plugins::NativeWgpu::TickAnimationFrame(env);
     });
 
     auto completionFuture = completionPromise.get_future();
@@ -230,7 +230,7 @@ TEST(NativeWebGPUAsyncBridge, AnimationFrameCancellationAndNestingMatchBrowserSe
     EXPECT_TRUE(errorText.empty()) << errorText;
 }
 
-TEST(NativeWebGPUAsyncBridge, DescriptorlessArrayTextureViewUsesWebGpuDefaultDimension)
+TEST(NativeWgpuAsyncBridge, DescriptorlessArrayTextureViewUsesWebGpuDefaultDimension)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -275,7 +275,7 @@ TEST(NativeWebGPUAsyncBridge, DescriptorlessArrayTextureViewUsesWebGpuDefaultDim
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, BufferPrototypeMethodsUseTheirActualReceiver)
+TEST(NativeWgpuAsyncBridge, BufferPrototypeMethodsUseTheirActualReceiver)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -315,7 +315,7 @@ TEST(NativeWebGPUAsyncBridge, BufferPrototypeMethodsUseTheirActualReceiver)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, TextureViewsRequireAnExplicitAlternateFormat)
+TEST(NativeWgpuAsyncBridge, TextureViewsRequireAnExplicitAlternateFormat)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -344,7 +344,7 @@ TEST(NativeWebGPUAsyncBridge, TextureViewsRequireAnExplicitAlternateFormat)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, RenderBundlesValidateAttachmentLayout)
+TEST(NativeWgpuAsyncBridge, RenderBundlesValidateAttachmentLayout)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -377,7 +377,7 @@ TEST(NativeWebGPUAsyncBridge, RenderBundlesValidateAttachmentLayout)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, FinishedRenderBundleIsImmutableAndReusable)
+TEST(NativeWgpuAsyncBridge, FinishedRenderBundleIsImmutableAndReusable)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -449,7 +449,7 @@ TEST(NativeWebGPUAsyncBridge, FinishedRenderBundleIsImmutableAndReusable)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, BindGroupEntriesConvertInIteratorOrderWithoutJsonSerialization)
+TEST(NativeWgpuAsyncBridge, BindGroupEntriesConvertInIteratorOrderWithoutJsonSerialization)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -513,7 +513,7 @@ TEST(NativeWebGPUAsyncBridge, BindGroupEntriesConvertInIteratorOrderWithoutJsonS
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, RejectPropagatesExactMessage)
+TEST(NativeWgpuAsyncBridge, RejectPropagatesExactMessage)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -534,7 +534,7 @@ TEST(NativeWebGPUAsyncBridge, RejectPropagatesExactMessage)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, RejectStackPreservesJavaScriptCallsiteFrames)
+TEST(NativeWgpuAsyncBridge, RejectStackPreservesJavaScriptCallsiteFrames)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         async function failingPath() {
@@ -567,7 +567,7 @@ TEST(NativeWebGPUAsyncBridge, RejectStackPreservesJavaScriptCallsiteFrames)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, RejectCarriesOperationMetadataForTelemetry)
+TEST(NativeWgpuAsyncBridge, RejectCarriesOperationMetadataForTelemetry)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         async function callPath() {
@@ -602,7 +602,7 @@ TEST(NativeWebGPUAsyncBridge, RejectCarriesOperationMetadataForTelemetry)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, ResolveFactoryThrowRejectsPromiseWithOperationMetadata)
+TEST(NativeWgpuAsyncBridge, ResolveFactoryThrowRejectsPromiseWithOperationMetadata)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -628,7 +628,7 @@ TEST(NativeWebGPUAsyncBridge, ResolveFactoryThrowRejectsPromiseWithOperationMeta
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, RustBackendErrorsThrowActionableJavaScriptException)
+TEST(NativeWgpuAsyncBridge, RustBackendErrorsThrowActionableJavaScriptException)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         function rustFailurePath() {
@@ -665,7 +665,7 @@ TEST(NativeWebGPUAsyncBridge, RustBackendErrorsThrowActionableJavaScriptExceptio
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, CppExceptionsThrowActionableJavaScriptException)
+TEST(NativeWgpuAsyncBridge, CppExceptionsThrowActionableJavaScriptException)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         function cppFailurePath() {
@@ -702,7 +702,7 @@ TEST(NativeWebGPUAsyncBridge, CppExceptionsThrowActionableJavaScriptException)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, CreateRenderPipelineAsyncRejectsForInvalidDescriptor)
+TEST(NativeWgpuAsyncBridge, CreateRenderPipelineAsyncRejectsForInvalidDescriptor)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -733,7 +733,7 @@ TEST(NativeWebGPUAsyncBridge, CreateRenderPipelineAsyncRejectsForInvalidDescript
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, SynchronousPipelineValidationErrorsAreScopedAndDeviceSurvives)
+TEST(NativeWgpuAsyncBridge, SynchronousPipelineValidationErrorsAreScopedAndDeviceSurvives)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -823,7 +823,7 @@ TEST(NativeWebGPUAsyncBridge, SynchronousPipelineValidationErrorsAreScopedAndDev
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, ErrorScopesCaptureFirstMatchingErrorWithoutLeaking)
+TEST(NativeWgpuAsyncBridge, ErrorScopesCaptureFirstMatchingErrorWithoutLeaking)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -855,7 +855,7 @@ TEST(NativeWebGPUAsyncBridge, ErrorScopesCaptureFirstMatchingErrorWithoutLeaking
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, LogicalDevicesIsolateErrorsResourcesAndLoss)
+TEST(NativeWgpuAsyncBridge, LogicalDevicesIsolateErrorsResourcesAndLoss)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -890,7 +890,7 @@ TEST(NativeWebGPUAsyncBridge, LogicalDevicesIsolateErrorsResourcesAndLoss)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, MapCompletionHandlesCancellationRemapAndQueueOrder)
+TEST(NativeWgpuAsyncBridge, MapCompletionHandlesCancellationRemapAndQueueOrder)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -923,7 +923,7 @@ TEST(NativeWebGPUAsyncBridge, MapCompletionHandlesCancellationRemapAndQueueOrder
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, AsyncPipelineErrorsRejectWithoutScopeOrEventLeakage)
+TEST(NativeWgpuAsyncBridge, AsyncPipelineErrorsRejectWithoutScopeOrEventLeakage)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -949,7 +949,7 @@ TEST(NativeWebGPUAsyncBridge, AsyncPipelineErrorsRejectWithoutScopeOrEventLeakag
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, QueuedCompilesSnapshotDescriptorsAndKeepDevicesIsolated)
+TEST(NativeWgpuAsyncBridge, QueuedCompilesSnapshotDescriptorsAndKeepDevicesIsolated)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -980,7 +980,7 @@ TEST(NativeWebGPUAsyncBridge, QueuedCompilesSnapshotDescriptorsAndKeepDevicesIso
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, CommandEncoderMethodsShareCodeButNotDeviceOwnership)
+TEST(NativeWgpuAsyncBridge, CommandEncoderMethodsShareCodeButNotDeviceOwnership)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -1015,7 +1015,7 @@ TEST(NativeWebGPUAsyncBridge, CommandEncoderMethodsShareCodeButNotDeviceOwnershi
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, ConsumedCommandWrappersCanBeRetainedAndFrozen)
+TEST(NativeWgpuAsyncBridge, ConsumedCommandWrappersCanBeRetainedAndFrozen)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -1050,7 +1050,7 @@ TEST(NativeWebGPUAsyncBridge, ConsumedCommandWrappersCanBeRetainedAndFrozen)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, RenderPassMethodsAreSharedWithoutCapturingTheFirstDevice)
+TEST(NativeWgpuAsyncBridge, RenderPassMethodsAreSharedWithoutCapturingTheFirstDevice)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -1088,7 +1088,7 @@ TEST(NativeWebGPUAsyncBridge, RenderPassMethodsAreSharedWithoutCapturingTheFirst
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, SharedRenderPassMethodsReportForeignResourcesToReceiverDevice)
+TEST(NativeWgpuAsyncBridge, SharedRenderPassMethodsReportForeignResourcesToReceiverDevice)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -1123,7 +1123,7 @@ TEST(NativeWebGPUAsyncBridge, SharedRenderPassMethodsReportForeignResourcesToRec
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, RenderPassEncoderExposesDebugMarkerMethods)
+TEST(NativeWgpuAsyncBridge, RenderPassEncoderExposesDebugMarkerMethods)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -1179,7 +1179,7 @@ TEST(NativeWebGPUAsyncBridge, RenderPassEncoderExposesDebugMarkerMethods)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, SetPipelineWithoutDrawActivatesNativeDrawPath)
+TEST(NativeWgpuAsyncBridge, SetPipelineWithoutDrawActivatesNativeDrawPath)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
@@ -1260,7 +1260,7 @@ TEST(NativeWebGPUAsyncBridge, SetPipelineWithoutDrawActivatesNativeDrawPath)
     )JS");
 }
 
-TEST(NativeWebGPUAsyncBridge, DrawIndirectIncrementsNativeDrawCounters)
+TEST(NativeWgpuAsyncBridge, DrawIndirectIncrementsNativeDrawCounters)
 {
     RunNativeWebGpuAsyncScript(R"JS(
         (async () => {
