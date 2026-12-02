@@ -16,6 +16,8 @@ namespace Babylon
             XRFrame(const Napi::CallbackInfo& info);
             void Update(const Napi::Env& env, const std::shared_ptr<const xr::System::Session::Frame>& frame, double timestamp);
             void SetPoseAccess(bool active) { m_poseAccess = active; }
+            // The pose factory returned by XRViewerPose::Initialize for this environment.
+            void SetViewerPoseFactory(const Napi::Function& create) { m_createViewerPose = Napi::Persistent(create); }
             Napi::Promise CreateNativeAnchor(const Napi::CallbackInfo& info, xr::Pose pose, xr::NativeTrackablePtr nativeTrackable);
             Napi::Value DeclareNativeAnchor(const Napi::Env& env, xr::NativeAnchorPtr nativeAnchor);
 
@@ -33,8 +35,8 @@ namespace Babylon
 
         private:
             std::shared_ptr<const xr::System::Session::Frame> m_frame{};
-            Napi::ObjectReference m_jsXRViewerPose{};
-            Napi::ObjectReference m_viewerPoseSpace{};
+            Napi::FunctionReference m_createViewerPose{};
+            XRViewerPoseCache m_viewerPoses{};
             std::vector<Napi::ObjectReference> m_trackedAnchors{};
             std::vector<Napi::ObjectReference> m_pendingAnchors{};
             std::unordered_map<xr::System::Session::Frame::Plane::Identifier, Napi::ObjectReference> m_trackedPlanes{};

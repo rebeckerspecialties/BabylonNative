@@ -11,7 +11,7 @@ namespace Babylon
         static constexpr auto JS_NATIVE_NAME = "native";
 
     public:
-        static void Initialize(Napi::Env env, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
+        static void Initialize(Napi::Env env, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr, const Napi::Function& createViewerPose)
         {
             Napi::HandleScope scope{ env };
 
@@ -44,6 +44,7 @@ namespace Babylon
 
             auto xr = func.New({});
             XR::Unwrap(xr)->m_xr = std::move(nativeXr);
+            XR::Unwrap(xr)->m_createViewerPose = Napi::Persistent(createViewerPose);
             navigator.Set(JS_XR_NAME, xr);
         }
 
@@ -56,6 +57,8 @@ namespace Babylon
     private:
         JsRuntimeScheduler m_runtimeScheduler;
         std::shared_ptr<Plugins::NativeXr::Impl> m_xr{};
+        // Held here rather than on a script-visible object: see XRViewerPose::Initialize.
+        Napi::FunctionReference m_createViewerPose{};
 
         Napi::Value IsSessionSupported(const Napi::CallbackInfo& info)
         {
@@ -90,7 +93,7 @@ namespace Babylon
 
         Napi::Value RequestSession(const Napi::CallbackInfo& info)
         {
-            return Plugins::XRSession::CreateAsync(info, m_xr);
+            return Plugins::XRSession::CreateAsync(info, m_xr, m_createViewerPose.Value());
         }
 
         Napi::Value GetWebXRRenderTarget(const Napi::CallbackInfo& info)

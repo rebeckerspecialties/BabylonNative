@@ -296,7 +296,7 @@ namespace Babylon
             env.Global().Set(JS_CLASS_NAME, func);
         }
 
-        Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr)
+        Napi::Promise XRSession::CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr, const Napi::Function& createViewerPose)
         {
             LogSessionStage("creating JavaScript session");
             auto sessionInit = info.Length() > 1 && info[1].IsObject()
@@ -315,6 +315,7 @@ namespace Babylon
             }
             auto& session{ *XRSession::Unwrap(jsSession.Value()) };
             session.m_xr = std::move(nativeXr);
+            session.m_xrFrame.SetViewerPoseFactory(createViewerPose);
 
             if (sessionInit.Has("trackedImages"))
             {

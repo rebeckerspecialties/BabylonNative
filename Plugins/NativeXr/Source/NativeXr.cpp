@@ -58,7 +58,7 @@ namespace Babylon
             XRWebGLLayer::Initialize(env);
             XRRigidTransform::Initialize(env);
             XRView::Initialize(env);
-            XRViewerPose::Initialize(env);
+            const auto createViewerPose = XRViewerPose::Initialize(env);
             XRPose::Initialize(env);
             XRReferenceSpace::Initialize(env);
             XRFrame::Initialize(env);
@@ -75,7 +75,7 @@ namespace Babylon
             XRGPUBinding::Initialize(env);
             NativeWebXRRenderTarget::Initialize(env);
             NativeRenderTargetProvider::Initialize(env);
-            XR::Initialize(env, impl);
+            XR::Initialize(env, impl, createViewerPose);
 
             return {impl};
         }
