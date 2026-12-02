@@ -27,6 +27,7 @@
 #include "XRSession.h"
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
 #include "XRShapedLayer.h"
+#include <Babylon/Graphics/WgpuInterop.h>
 #endif
 #include "XRFrame.h"
 #include "ImageTracking.h"
@@ -80,39 +81,36 @@ namespace Babylon
         }
 #endif
 
-        void SetXRGamepadObjectData(Napi::Object& jsInputSource, Napi::Object& jsGamepadObject, xr::System::Session::Frame::InputSource& inputSource)
+        void UpdateXRGamepad(Napi::Object source, const xr::System::Session::Frame::GamePad& pad, Plugins::GamepadSnapshot& snapshot)
         {
-            auto env = jsInputSource.Env();
-            //Set Gamepad Object
-            auto gamepadButtons = Napi::Array::New(env, inputSource.GamepadObject.Buttons.size());
-            for (size_t i = 0; i < inputSource.GamepadObject.Buttons.size(); i++)
-            {
-                auto gamepadButton = Napi::Object::New(env);
-                auto napiGamepadPressed = Napi::Boolean::New(env, inputSource.GamepadObject.Buttons[i].Pressed);
-                auto napiGamepadTouched = Napi::Boolean::New(env, inputSource.GamepadObject.Buttons[i].Touched);
-                auto napiGamepadValue = Napi::Number::New(env, inputSource.GamepadObject.Buttons[i].Value);
-                gamepadButton.Set("pressed", napiGamepadPressed);
-                gamepadButton.Set("touched", napiGamepadTouched);
-                gamepadButton.Set("value", napiGamepadValue);
-                gamepadButtons.Set(static_cast<int>(i), gamepadButton);
-            }
-            jsGamepadObject.Set("buttons", gamepadButtons);
-
-            auto gamepadAxes = Napi::Array::New(env, inputSource.GamepadObject.Axes.size());
-            for (size_t i = 0; i < inputSource.GamepadObject.Axes.size(); i++)
-            {
-                auto napiGamepadAxesValue = Napi::Number::New(env, inputSource.GamepadObject.Axes[i]);
-                gamepadAxes.Set(static_cast<int>(i), napiGamepadAxesValue);
-            }
-            jsGamepadObject.Set("axes", gamepadAxes);
-            jsInputSource.Set("gamepad", jsGamepadObject);
-        }
-
-        void CreateXRGamepadObject(Napi::Object& jsInputSource, xr::System::Session::Frame::InputSource& inputSource)
-        {
-            auto env = jsInputSource.Env();
-            auto jsGamepadObject = Napi::Object::New(env);
-            SetXRGamepadObjectData(jsInputSource, jsGamepadObject, inputSource);
+            snapshot.Update(pad, [&](bool buttonsChanged, bool axesChanged, bool first) {
+                const auto env = source.Env();
+                auto gamepad = first ? Napi::Object::New(env) : source.Get("gamepad").As<Napi::Object>();
+                auto object = env.Global().Get("Object").As<Napi::Object>();
+                auto freeze = object.Get("freeze").As<Napi::Function>();
+                if (buttonsChanged)
+                {
+                    auto buttons = Napi::Array::New(env, pad.Buttons.size());
+                    for (uint32_t i = 0; i < pad.Buttons.size(); ++i)
+                    {
+                        auto button = Napi::Object::New(env);
+                        button.Set("pressed", pad.Buttons[i].Pressed);
+                        button.Set("touched", pad.Buttons[i].Touched);
+                        button.Set("value", pad.Buttons[i].Value);
+                        buttons.Set(i, button);
+                    }
+                    gamepad.Set("buttons", freeze.Call(object, {buttons}));
+                }
+                if (axesChanged)
+                {
+                    auto axes = Napi::Array::New(env, pad.Axes.size());
+                    for (uint32_t i = 0; i < pad.Axes.size(); ++i)
+                        axes.Set(i, Napi::Number::New(env, pad.Axes[i]));
+                    gamepad.Set("axes", freeze.Call(object, {axes}));
+                }
+                if (first)
+                    source.Set("gamepad", gamepad);
+            });
         }
 
         void PopulateDetectionBoundary(const Napi::Object& object, xr::DetectionBoundary& detectionBoundary)
@@ -194,11 +192,14 @@ namespace Babylon
             return options;
         }
 
-        void SetXRInputSourceData(Napi::Object& jsInputSource, xr::System::Session::Frame::InputSource& inputSource)
+        void SetXRInputSourceData(Napi::Object jsInputSource, xr::System::Session::Frame::InputSource& inputSource, bool setSpaces)
         {
             auto env = jsInputSource.Env();
-            jsInputSource.Set("targetRaySpace", Napi::External<xr::Space>::New(env, &inputSource.AimSpace));
-            jsInputSource.Set("gripSpace", Napi::External<xr::Space>::New(env, &inputSource.GripSpace));
+            if (setSpaces)
+            {
+                jsInputSource.Set("targetRaySpace", Napi::External<xr::Space>::New(env, &inputSource.AimSpace));
+                jsInputSource.Set("gripSpace", Napi::External<xr::Space>::New(env, &inputSource.GripSpace));
+            }
 
             // Don't set hands up unless hand data is supported/available
             if (inputSource.HandTrackedThisFrame || inputSource.JointsTrackedThisFrame)
@@ -259,8 +260,6 @@ namespace Babylon
             }
             profiles.Set(profileIndex, string);
             jsInputSource.Set("profiles", profiles);
-
-            SetXRInputSourceData(jsInputSource, inputSource);
 
             return Napi::Persistent(jsInputSource);
         }
@@ -331,13 +330,20 @@ namespace Babylon
             }
 
             LogSessionStage("starting platform session");
-            session.m_xr->BeginSessionAsync()
+            session.m_xr->BeginSessionAsync(info[0].ToString().Utf8Value() == "immersive-ar")
                 .then(session.m_runtimeScheduler, arcana::cancellation::none(),
                     [deferred, jsSession{ std::move(jsSession) }, immersive = info[0].ToString().Utf8Value() != "inline", env{ info.Env() }](const arcana::expected<void, std::exception_ptr>& result) {
                 if (result.has_error())
                 {
                     LogSessionFailure(result.error());
-                    deferred.Reject(Napi::Error::New(env, result.error()).Value());
+                    auto error = Napi::Error::New(env, result.error());
+                    try { std::rethrow_exception(result.error()); }
+                    catch (const std::system_error& e)
+                    {
+                        if (e.code() == std::errc::not_supported) error.Value().Set("name", "NotSupportedError");
+                    }
+                    catch (...) {}
+                    deferred.Reject(error.Value());
                 }
                 else
                 {
@@ -353,6 +359,31 @@ namespace Babylon
                         }
                     }
                     jsSession.Value().Set("onframeratechange", env.Null());
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+                    if (session.m_warpRequested)
+                    {
+                        const auto platform = session.PlatformSession();
+                        session.m_warpEnabled = session.m_webGPUFeatureEnabled && platform &&
+                            (platform->SupportsWarpDepth(babylon_wgpu_native_openxr_vk_format("depth24plus")) ||
+                             platform->SupportsWarpDepth(babylon_wgpu_native_openxr_vk_format("depth32float")));
+                        if (session.m_warpEnabled)
+                        {
+                            session.m_enabledFeatures.emplace_back("space-warp");
+                            auto enabled = jsSession.Value().Get("enabledFeatures").As<Napi::Array>();
+                            enabled.Set(enabled.Length(), "space-warp");
+                        }
+                        else if (session.m_warpRequired)
+                        {
+                            session.m_xr->EndSessionAsync().then(session.m_runtimeScheduler, arcana::cancellation::none(),
+                                [deferred, env](const arcana::expected<void, std::exception_ptr>&) {
+                                    auto error = Napi::Error::New(env, "Required XR session feature unavailable: space-warp");
+                                    error.Value().Set("name", "NotSupportedError");
+                                    deferred.Reject(error.Value());
+                                });
+                            return;
+                        }
+                    }
+#endif
                     deferred.Resolve(jsSession.Value());
                 }
             });
@@ -370,11 +401,7 @@ namespace Babylon
             // Currently only immersive VR and immersive AR are supported.
             const auto sessionMode = ParseXRSessionMode(info[0].As<Napi::String>().Utf8Value());
             if (!sessionMode) throw Napi::TypeError::New(info.Env(), "Unknown XR session mode");
-            if (sessionMode == XRSessionMode::Inline
-#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
-                || sessionMode != XRSessionMode::ImmersiveVr
-#endif
-            )
+            if (sessionMode == XRSessionMode::Inline)
             {
                 auto error = Napi::Error::New(info.Env(), "XR session mode unavailable on this backend");
                 error.Value().Set("name", "NotSupportedError");
@@ -410,7 +437,12 @@ namespace Babylon
             frame.DefineProperty(Napi::PropertyDescriptor::Value("session", session, napi_enumerable));
             session.Set("renderState", m_renderState.Value());
             session.Set("environmentBlendMode", immersiveAr ? "alpha-blend" : "opaque");
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+            session.Set("interactionMode", "world-space");
+            if (immersiveAr) m_localFloorHeight = std::make_shared<float>(-1.6f);
+#else
             session.Set("interactionMode", immersiveAr ? "screen-space" : "world-space");
+#endif
             session.Set("visibilityState", "visible");
 
             m_enabledFeatures = {XRReferenceSpaceType::VIEWER, XRReferenceSpaceType::LOCAL};
@@ -433,6 +465,14 @@ namespace Babylon
                         }
 
                         const auto feature = featureList.Get(index).As<Napi::String>().Utf8Value();
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+                        if (feature == "space-warp")
+                        {
+                            m_warpRequested = true;
+                            m_warpRequired |= std::string_view{featureListName} == "requiredFeatures";
+                            continue;
+                        }
+#endif
                         bool supported = IsXRFeatureDescriptor(feature);
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
                         // Only grant features delivered by this OpenXR backend.
@@ -495,9 +535,26 @@ namespace Babylon
             return m_activeProjectionLayer == &layer;
         }
 
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+        void XRSession::UpdateProjectionFoveation(const Babylon::XRProjectionLayer& layer)
+        {
+            const auto* next = m_pendingRenderState.IsEmpty() ? m_activeProjectionLayer :
+                m_pendingProjectionLayer.IsEmpty() ? nullptr : Babylon::XRProjectionLayer::Unwrap(m_pendingProjectionLayer.Value());
+            if (next == &layer)
+            {
+                if (auto platform = PlatformSession()) platform->SetFoveation(layer.Foveation());
+            }
+        }
+#endif
+
         std::optional<XRGPUSubImageData> XRSession::GetWebGPUSubImage(uint32_t viewIndex) const
         {
-            return m_xr->GetWebGPUSubImage(viewIndex);
+            auto image = m_xr->GetWebGPUSubImage(viewIndex);
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+            if (image && m_warpEnabled && m_activeProjectionLayer && !m_activeProjectionLayer->DepthStencilFormat().empty())
+                m_xr->AcquireWarpAttachments(*image, m_activeProjectionLayer->DepthStencilFormat());
+#endif
+            return image;
         }
 
         const char* XRSession::GetWebGPUColorFormat() const
@@ -564,7 +621,7 @@ namespace Babylon
 
         Napi::Value XRSession::RequestReferenceSpace(const Napi::CallbackInfo& info)
         {
-            return XRReferenceSpace::Request(info, m_enabledFeatures);
+            return XRReferenceSpace::Request(info, m_enabledFeatures, m_localFloorHeight);
         }
 
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
@@ -625,7 +682,9 @@ namespace Babylon
                 }
 
                 const auto layers = update.Get("layers").As<Napi::Array>();
-                uint32_t headerCount{};
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+                uint32_t headerCount = layers.Length();
+#endif
                 for (uint32_t i=0; i<layers.Length(); ++i)
                 {
                     const auto layerValue = layers.Get(i);
@@ -640,12 +699,11 @@ namespace Babylon
                         }
                         for (uint32_t j=0; j<i; ++j)
                             if (layerValue.StrictEquals(layers.Get(j))) throw Napi::TypeError::New(info.Env(),"Duplicate layer");
-                        headerCount += shaped->Eyes();
+                        headerCount += shaped->Eyes() - 1;
                         continue;
                     }
 #endif
                     if (projectionLayerCandidate) throw std::runtime_error{"Only one projection layer is supported."};
-                    ++headerCount;
                     projectionIndex = i;
                     if (!layerValue.IsObject() || !IsInstanceOfGlobalClass(layerValue.As<Napi::Object>(), "XRProjectionLayer"))
                     {
@@ -701,7 +759,8 @@ namespace Babylon
                     auto layer = snapshot.Get(projectionIndex).As<Napi::Object>();
                     m_pendingProjectionLayer = Napi::Persistent(layer);
                 }
-                m_xr->SetProjectionAttachments(projectionLayerCandidate ? std::optional{projectionLayerCandidate->DepthStencilFormat()} : std::nullopt,
+                // The compositor supplies its own motion-sized depth image for warp.
+                m_xr->SetProjectionAttachments(projectionLayerCandidate ? std::optional{m_warpEnabled ? std::string{} : projectionLayerCandidate->DepthStencilFormat()} : std::nullopt,
                     projectionLayerCandidate ? projectionLayerCandidate->TextureUsage() : 0);
                 m_pendingRenderState.Set("layers", snapshot);
                 m_pendingRenderState.Set("baseLayer", info.Env().Null());
@@ -725,6 +784,7 @@ namespace Babylon
                 if (auto session = m_xr->GetPlatformSession().lock())
                 {
                     session->SetProjectionScale(projectionLayerCandidate ? projectionLayerCandidate->ScaleFactor() : 1.0);
+                    session->SetFoveation(projectionLayerCandidate ? projectionLayerCandidate->Foveation() : 0);
                 }
             }
 #endif
@@ -788,35 +848,21 @@ namespace Babylon
                 if (inputSourceFound == m_idToInputSource.end())
                 {
                     // Create the new input source, which will have the correct spaces associated with it.
-                    m_idToInputSource.insert({ inputSource.ID, CreateXRInputSource(inputSource, env) });
-
-                    // Now that input Source is created, create a gamepad object if enabled for the input source. Hand data also uses the gamepad component.
-                    inputSourceFound = m_idToInputSource.find(inputSource.ID);
-                    if (inputSource.GamepadTrackedThisFrame || inputSource.HandTrackedThisFrame)
-                    {
-                        auto inputSourceVal = inputSourceFound->second.Value();
-                        CreateXRGamepadObject(inputSourceVal, inputSource);
-                    }
-
+                    inputSourceFound = m_idToInputSource.emplace(inputSource.ID, InputSourceState{CreateXRInputSource(inputSource, env), {}}).first;
                     added.insert(inputSource.ID);
                 }
-                else
+                auto& state = inputSourceFound->second;
+                SetXRInputSourceData(state.Object.Value(), inputSource, state.SpaceOwner != &inputSource);
+                state.SpaceOwner = &inputSource;
+                if (inputSource.GamepadTrackedThisFrame || inputSource.HandTrackedThisFrame)
                 {
-                    // Ensure the correct spaces are associated with the existing input source.
-                    auto inputSourceVal = inputSourceFound->second.Value();
-                    SetXRInputSourceData(inputSourceVal, inputSource);
-
-                    // inputSource already exists, find the corresponding gamepad object if enabled and set to correct values
-                    if (inputSourceVal.Has("gamepad"))
-                    {
-                        auto gamepadObject = inputSourceVal.Get("gamepad").As<Napi::Object>();
-                        SetXRGamepadObjectData(inputSourceVal, gamepadObject, inputSource);
-                    }
+                    UpdateXRGamepad(inputSourceFound->second.Object.Value(), inputSource.GamepadObject, inputSourceFound->second.Gamepad);
                 }
 
                 // Handle gestures. Sources that do not support a gesture will always return false
-                const bool isSelected = inputSource.GamepadObject.Buttons[0].Pressed;
-                const bool isSqueezed = inputSource.GamepadObject.Buttons[1].Pressed;
+                const auto& buttons = inputSource.GamepadObject.Buttons;
+                const bool isSelected = !buttons.empty() && buttons[0].Pressed;
+                const bool isSqueezed = buttons.size() > 1 && buttons[1].Pressed;
                 const bool wasSelected = std::find(m_activeSelects.begin(), m_activeSelects.end(), inputSource.ID) != m_activeSelects.end();
                 const bool wasSqueezed = std::find(m_activeSqueezes.begin(), m_activeSqueezes.end(), inputSource.ID) != m_activeSqueezes.end();
 
@@ -843,7 +889,7 @@ namespace Babylon
                 if (current.find(id) == current.end())
                 {
                     // Process select and squeeze for lost sources before we send the source lost event
-                    auto inputSourceVal = ref.Value();
+                    auto inputSourceVal = ref.Object.Value();
                     Napi::Object inputSourceEvent = GenerateXRInputSourceEvent(inputSourceVal, env);
                     const auto& activeSelectIter = std::find(m_activeSelects.begin(), m_activeSelects.end(), id);
                     const auto& activeSqueezeIter = std::find(m_activeSqueezes.begin(), m_activeSqueezes.end(), id);
@@ -873,7 +919,7 @@ namespace Babylon
                 auto jsCurrent = Napi::Array::New(env);
                 for (const auto id : current)
                 {
-                    jsCurrent.Set(jsCurrent.Length(), m_idToInputSource[id].Value());
+                    jsCurrent.Set(jsCurrent.Length(), m_idToInputSource[id].Object.Value());
                 }
                 m_jsInputSources = Napi::Persistent(jsCurrent);
 
@@ -881,12 +927,12 @@ namespace Babylon
                 Napi::Array jsAdded = Napi::Array::New(env);
                 for (const auto id : added)
                 {
-                    jsAdded.Set(jsAdded.Length(), m_idToInputSource[id].Value());
+                    jsAdded.Set(jsAdded.Length(), m_idToInputSource[id].Object.Value());
                 }
                 Napi::Array jsRemoved = Napi::Array::New(env);
                 for (const auto id : removed)
                 {
-                    jsRemoved.Set(jsRemoved.Length(), m_idToInputSource[id].Value());
+                    jsRemoved.Set(jsRemoved.Length(), m_idToInputSource[id].Object.Value());
                 }
                 auto sourcesChangeEvent = Napi::Object::New(env);
                 sourcesChangeEvent.Set("added", jsAdded);
@@ -933,6 +979,8 @@ namespace Babylon
                 if (m_renderStateFrame.lock() != frame)
                 {
                     m_renderStateFrame = frame;
+                    if (m_localFloorHeight && frame->LocalFloorHeight)
+                        *m_localFloorHeight = *frame->LocalFloorHeight;
                     const auto displayTime = frame->PredictedDisplayTime.value_or(std::chrono::steady_clock::now());
                     m_frameMilliseconds = m_originMilliseconds + std::chrono::duration<double, std::milli>(displayTime - m_clockOrigin).count();
                     if (!m_pendingRenderState.IsEmpty())
@@ -963,6 +1011,10 @@ namespace Babylon
                 const auto resetCallback = gsl::finally([this] { m_inAnimationCallback = false; });
                 callbackPtr->Value().Call({ Napi::Number::New(Env(), m_frameMilliseconds), m_jsXRFrame.Value() });
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+                if (m_warpEnabled && m_activeProjectionLayer)
+                {
+                    m_xr->SetWarpDelta(m_activeProjectionLayer->DeltaPose());
+                }
                 if (auto platform = PlatformSession(); platform && m_renderState.Get("layers").IsArray())
                 {
                     auto layers = m_renderState.Get("layers").As<Napi::Array>();
@@ -973,9 +1025,12 @@ namespace Babylon
                         {
                             if (shaped->Id()) order.push_back(shaped->Placement());
                         }
-                        else order.emplace_back();
+                        else if (m_activeProjectionLayer)
+                        {
+                            order.push_back(xr::LayerPlacement::Projection(m_activeProjectionLayer->BlendsSourceAlpha()));
+                        }
                     }
-                    if (!m_renderState.Get("baseLayer").IsNull() && layers.Length() == 0) order.emplace_back();
+                    if (!m_renderState.Get("baseLayer").IsNull() && layers.Length() == 0) order.push_back(xr::LayerPlacement::Projection(false));
                     platform->SetLayerOrder(std::move(order));
                 }
 #endif
@@ -1027,7 +1082,7 @@ namespace Babylon
                 auto inputSourceIter = m_idToInputSource.find(id);
                 if (inputSourceIter != m_idToInputSource.end())
                 {
-                    auto inputSourceVal = inputSourceIter->second.Value();
+                    auto inputSourceVal = inputSourceIter->second.Object.Value();
                     Napi::Object inputSourceEvent = GenerateXRInputSourceEvent(inputSourceVal, env);
                     FireInputSourceEvent(inputSourceEvent, JS_EVENT_NAME_SELECT_START);
 
@@ -1040,7 +1095,7 @@ namespace Babylon
                 auto inputSourceIter = m_idToInputSource.find(id);
                 if (inputSourceIter != m_idToInputSource.end())
                 {
-                    auto inputSourceVal = inputSourceIter->second.Value();
+                    auto inputSourceVal = inputSourceIter->second.Object.Value();
                     Napi::Object inputSourceEvent = GenerateXRInputSourceEvent(inputSourceVal, env);
                     FireInputSourceEvent(inputSourceEvent, JS_EVENT_NAME_SQUEEZE_START);
 
@@ -1053,7 +1108,7 @@ namespace Babylon
                 auto inputSourceIter = m_idToInputSource.find(id);
                 if (inputSourceIter != m_idToInputSource.end())
                 {
-                    auto inputSourceVal = inputSourceIter->second.Value();
+                    auto inputSourceVal = inputSourceIter->second.Object.Value();
                     Napi::Object inputSourceEvent = GenerateXRInputSourceEvent(inputSourceVal, env);
 
                     // WebXR API dictates the select event fires before the select end
@@ -1069,7 +1124,7 @@ namespace Babylon
                 auto inputSourceIter = m_idToInputSource.find(id);
                 if (inputSourceIter != m_idToInputSource.end())
                 {
-                    auto inputSourceVal = inputSourceIter->second.Value();
+                    auto inputSourceVal = inputSourceIter->second.Object.Value();
                     Napi::Object inputSourceEvent = GenerateXRInputSourceEvent(inputSourceVal, env);
 
                     // WebXR API dictates the squeeze event fires before the squeeze end

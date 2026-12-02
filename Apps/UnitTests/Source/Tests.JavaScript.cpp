@@ -44,7 +44,7 @@
 #endif
 
 #if defined(BABYLON_NATIVE_UNITTESTS_WITH_WEBGPU)
-#include <Babylon/Plugins/NativeWebGPU.h>
+#include <Babylon/Plugins/NativeWgpu.h>
 #endif
 
 #include <chrono>
@@ -324,7 +324,7 @@ TEST(JavaScript, All)
 #endif
 
 #if defined(BABYLON_NATIVE_UNITTESTS_WITH_WEBGPU)
-        Babylon::Plugins::NativeWebGPU::Initialize(env);
+        Babylon::Plugins::NativeWgpu::Initialize(env);
 #endif
 
         auto setExitCodeCallback = Napi::Function::New(
@@ -362,7 +362,7 @@ TEST(JavaScript, All)
     loader.LoadScript("app:///Assets/babylon.max.js");
     loader.LoadScript("app:///Assets/tests.wgpu.js");
 #else
-#error "UnitTests JavaScript suite requires NativeEngine or NativeWebGPU."
+#error "UnitTests JavaScript suite requires NativeEngine or NativeWgpu."
 #endif
 
     auto exitCodeFuture = exitCodePromise.get_future();
