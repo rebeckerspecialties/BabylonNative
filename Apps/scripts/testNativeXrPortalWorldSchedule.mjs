@@ -8,11 +8,14 @@ const source = readFileSync(new URL("../Playground/Scripts/native_xr_babylon_por
 test("only calibrated-floor placement defers loading; a detected-plane runtime can load during scanning", () => {
     const ctx = vm.createContext({});
     vm.runInContext(source, ctx);
-    for (const features of [undefined, [], ["hit-test"], ["local-floor", "hit-test", "plane-detection"]]) {
-        assert.equal(ctx.portalUsesReferenceFloor(features), false);
+    for (const features of [undefined, [], ["hit-test"], ["hit-test", "plane-detection"], ["local-floor", "hit-test", "plane-detection"]]) {
+        assert.equal(ctx.portalFloorAimMode(features), null);
     }
-    for (const features of [["local-floor"], ["local-floor", "hit-test"], ["local-floor", "plane-detection"]]) {
-        assert.equal(ctx.portalUsesReferenceFloor(features), true);
+    for (const features of [["local-floor"], ["local-floor", "hit-test"]]) {
+        assert.equal(ctx.portalFloorAimMode(features), "reference");
+    }
+    for (const features of [["plane-detection"], ["local-floor", "plane-detection"]]) {
+        assert.equal(ctx.portalFloorAimMode(features), "detected");
     }
 });
 

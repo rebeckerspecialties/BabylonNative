@@ -82,6 +82,87 @@ test("automatic reference-floor placement requires an uninterrupted stable aim f
     for (let i = 1; i <= 12; ++i) assert.equal(aim(1000 + i * 50, "viewer", i * 0.01), false);
 });
 
+// XR poses are right-handed; Babylon's plane polygon is in the scene's handedness.
+const trackedFloor = (space, rightHanded = true, corners = [[-1,-1],[1,-1],[1,1],[-1,1]]) => ({
+    space, localPolygon: corners.map(([x,z]) => point(x, 0, rightHanded ? z : -z)),
+});
+function castBounded(aim, floors, rightHanded, out) {
+    const scratch = {transform: {matrix: new Float32Array(16)}};
+    return context.portalDetectedFloorPoint({ getPose(source, space) {
+        assert.equal(space, "reference");
+        const located = source === "ray" ? aim : source?.m ? pose(source) : source;
+        if (!located || located.emulatedPosition) return located;
+        scratch.transform.matrix.set(located.transform.matrix);
+        return scratch;
+    }}, "ray", "reference", floors, rightHanded, out);
+}
+
+test("a tracked ray chooses the first bounded floor along it in either handedness", () => {
+    for (const rightHanded of [false, true]) {
+        const sign = rightHanded ? -1 : 1;
+        const floors = {
+            outside: trackedFloor(BABYLON.Matrix.Translation(4, 0.75, -1), rightHanded),
+            lower: trackedFloor(BABYLON.Matrix.Translation(0, -0.4, -1), rightHanded),
+            0: trackedFloor(BABYLON.Matrix.Translation(0, 0, -1), rightHanded),
+        };
+        const out = { position: point(9, 9, 9) };
+        assert.equal(castBounded(downwardAim, floors, rightHanded, out), out.position);
+        assert.ok(out.position.equalsWithEpsilon(point(0, 0, sign), 1e-5));
+        assert.equal(out.floorPlaneId, "0");
+        delete floors[0];
+        assert.ok(castBounded(downwardAim, floors, rightHanded, out).equalsWithEpsilon(point(0, -0.4, sign * 1.4), 1e-5));
+        assert.equal(out.floorPlaneId, "lower");
+        delete floors.lower;
+        assert.equal(castBounded(downwardAim, floors, rightHanded, out), null);
+        assert.equal(out.floorPlaneId, null);
+    }
+});
+
+test("bounded rays intersect the tilted floor surface; missing poses, level rays and holes cannot place", () => {
+    const out = { position: point(0, 0, 0) };
+    const tilted = trackedFloor(BABYLON.Matrix.RotationX(0.1), true, [[-2,-2],[2,-2],[2,2],[-2,2]]);
+    const hit = castBounded(downwardAim, { tilted }, true, out);
+    assert.ok(hit && Math.abs(hit.y + Math.tan(0.1) * hit.z) < 1e-5);
+    const flipped = trackedFloor(BABYLON.Matrix.RotationX(Math.PI));
+    assert.ok(castBounded(downwardAim, { flipped }, true, out).equalsWithEpsilon(point(0, 0, -1)));
+    for (const rightHanded of [true, false]) {
+        const notch = trackedFloor(BABYLON.Matrix.Identity(), rightHanded, [[-2,-2],[0,0],[2,-2],[2,2],[-2,2]]);
+        assert.equal(castBounded(downwardAim, { notch }, rightHanded, out), null);
+    }
+    for (const aim of [null, { ...downwardAim, emulatedPosition: true }, pose(BABYLON.Matrix.Translation(0, 1, 0))]) {
+        assert.equal(castBounded(aim, { tilted }, true, out), null);
+    }
+    for (const y of [0.9, 1.2, -6.1]) {
+        assert.equal(castBounded(downwardAim, { floor: trackedFloor(BABYLON.Matrix.Translation(0, y, 0)) }, true, out), null);
+    }
+    assert.equal(castBounded(downwardAim, { unavailable: trackedFloor({emulatedPosition: true}) }, true, out), null);
+});
+
+test("switching overlapping floor ids restarts dwell even at the same position", () => {
+    const state = { source: null, origin: point(0, 0, 0), last: 0, since: 0 };
+    const hit = point(0, 0, 1);
+    for (let t = 0; t <= 300; t += 50) assert.equal(context.updatePortalFloorAim(state, "viewer", hit, t, "one"), false);
+    for (let t = 350; t < 700; t += 50) assert.equal(context.updatePortalFloorAim(state, "viewer", hit, t, "two"), false);
+    assert.equal(context.updatePortalFloorAim(state, "viewer", hit, 700, "two"), true);
+});
+
+test("a pose refinement without a polygon update moves the hit; a lost floor produces no hit", () => {
+    const floors = { floor: trackedFloor("floorSpace") };
+    const out = { position: point(0, 0, 0) };
+    let floorPose = pose(BABYLON.Matrix.Identity());
+    const frame = { getPose(space, base) {
+        assert.equal(base, "local");
+        return space === "ray" ? downwardAim : floorPose;
+    }};
+    const cast = () => context.portalDetectedFloorPoint(frame, "ray", "local", floors, true, out);
+    assert.ok(cast().equalsWithEpsilon(point(0, 0, -1)));
+    floorPose = pose(BABYLON.Matrix.Translation(0, 0.4, 0));
+    assert.ok(cast().equalsWithEpsilon(point(0, 0.4, -0.6), 1e-5));
+    floorPose = null;
+    assert.equal(cast(), null);
+    assert.equal(out.floorPlaneId, null);
+});
+
 test("zero floors and incomplete polygons cannot place", () => {
     assert.equal(findFloor(point(0, 0, 0), {}), null);
     assert.equal(findFloor(point(0, 0, 0), { floor: plane([]) }), null);

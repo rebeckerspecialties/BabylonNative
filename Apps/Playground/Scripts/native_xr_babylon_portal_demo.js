@@ -83,14 +83,15 @@ function portalTrackedFloorPoint(frame, ray, floor, space, rightHanded, floorSna
 }
 
 // A held aim can jitter, but slow continuous motion must not count as settling.
-function updatePortalFloorAim(state, source, point, now) {
+function updatePortalFloorAim(state, source, point, now, floorId) {
     if (!point) {
         state.source = null;
         return false;
     }
-    if (source !== state.source || now <= state.last || now - state.last > 100 ||
+    if (source !== state.source || floorId !== state.floorId || now <= state.last || now - state.last > 100 ||
         BABYLON.Vector3.DistanceSquared(point, state.origin) > 0.03 * 0.03) {
         state.source = source;
+        state.floorId = floorId;
         state.origin.copyFrom(point);
         state.since = now;
     }
@@ -108,9 +109,10 @@ async function preferPortalArFrameRate(session, reportStatus) {
     }
 }
 
-function portalUsesReferenceFloor(features) {
-    return !!features && features.includes("local-floor") &&
-        !(features.includes("plane-detection") && features.includes("hit-test"));
+function portalFloorAimMode(features) {
+    if (!features) return null;
+    if (features.includes("plane-detection")) return features.includes("hit-test") ? null : "detected";
+    return features.includes("local-floor") ? "reference" : null;
 }
 
 // The calibrated-floor reticle covers only a few pixels. Draw its soft edge
@@ -315,6 +317,58 @@ function updatePortalMarkerDwell(state, floorId, position, radius) {
     }
 }
 
+function portalFloorEdgeDistanceSquared(polygon, x, z) {
+    var inside = false;
+    var closest = Infinity;
+    for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+        var a = polygon[j], b = polygon[i];
+        var dx = b.x - a.x, dz = b.z - a.z;
+        if ((a.z > z) !== (b.z > z) && x < dx * (z - a.z) / dz + a.x) inside = !inside;
+        var lengthSquared = dx * dx + dz * dz;
+        var t = lengthSquared > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSquared)) : 0;
+        var ex = x - (a.x + t * dx), ez = z - (a.z + t * dz);
+        closest = Math.min(closest, ex * ex + ez * ez);
+    }
+    return inside ? 0 : closest;
+}
+
+// WebXR defines a detected polygon on the XZ plane of its own planeSpace.
+// Locate each candidate this frame: a cached pose is not proof it is still tracked.
+function portalDetectedFloorPoint(frame, raySpace, referenceSpace, floors, rightHanded, out) {
+    out.floorPlaneId = null;
+    var aim = frame.getPose(raySpace, referenceSpace);
+    if (!aim || aim.emulatedPosition) return null;
+    var m = aim.transform.matrix;
+    // Some adapters reuse one pose object; preserve the ray before the next getPose.
+    var x = m[12], y = m[13], z = m[14], dx = -m[8], dy = -m[9], dz = -m[10];
+    var sign = rightHanded ? 1 : -1;
+    var nearest = Infinity;
+    for (var id in floors) {
+        if (!Object.prototype.hasOwnProperty.call(floors, id)) continue;
+        var floor = floors[id];
+        if (!floor.space) continue;
+        var floorPose = frame.getPose(floor.space, referenceSpace);
+        if (!floorPose || floorPose.emulatedPosition) continue;
+        var r = floorPose.transform.matrix;
+        var ox = x - r[12], oy = y - r[13], oz = z - r[14];
+        // The columns of the rigid pose are the local polygon axes in reference space.
+        var up = Math.sign(r[5]);
+        var down = -up * (dx * r[4] + dy * r[5] + dz * r[6]);
+        if (!(down > 1e-6)) continue;
+        var t = up * (ox * r[4] + oy * r[5] + oz * r[6]) / down;
+        if (!(t >= 0.35 && t <= 6 && t < nearest)) continue;
+        var hx = ox + dx * t, hy = oy + dy * t, hz = oz + dz * t;
+        var px = hx * r[0] + hy * r[1] + hz * r[2];
+        var pz = (hx * r[8] + hy * r[9] + hz * r[10]) * sign;
+        if (!(portalFloorEdgeDistanceSquared(floor.localPolygon, px, pz) <= 1e-12)) continue;
+        nearest = t;
+        out.floorPlaneId = id;
+    }
+    if (out.floorPlaneId === null) return null;
+    out.position.set(x + nearest * dx, y + nearest * dy, (z + nearest * dz) * sign);
+    return out.position;
+}
+
 function findNativeArPortalFloorForPosition(position, floorPlanes) {
     if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y) || !Number.isFinite(position.z)) {
         return null;
@@ -334,24 +388,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         var floorY = origin.y + plane.slopeX * (position.x - origin.x) + plane.slopeZ * (position.z - origin.z);
         var verticalDistance = Math.abs(position.y - floorY);
         if (!(verticalDistance <= verticalTolerance)) continue;
-        var inside = false;
-        var edgeDistanceSquared = Number.POSITIVE_INFINITY;
-        for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-            var a = polygon[j];
-            var b = polygon[i];
-            if ((a.z > position.z) !== (b.z > position.z) &&
-                position.x < (b.x - a.x) * (position.z - a.z) / (b.z - a.z) + a.x) {
-                inside = !inside;
-            }
-            var dx = b.x - a.x;
-            var dz = b.z - a.z;
-            var lengthSquared = dx * dx + dz * dz;
-            var t = lengthSquared > 0 ? Math.max(0, Math.min(1, ((position.x - a.x) * dx + (position.z - a.z) * dz) / lengthSquared)) : 0;
-            var distanceX = position.x - (a.x + t * dx);
-            var distanceZ = position.z - (a.z + t * dz);
-            edgeDistanceSquared = Math.min(edgeDistanceSquared, distanceX * distanceX + distanceZ * distanceZ);
-        }
-        var horizontalDistance = inside ? 0 : Math.sqrt(edgeDistanceSquared);
+        var horizontalDistance = Math.sqrt(portalFloorEdgeDistanceSquared(polygon, position.x, position.z));
         var score = verticalDistance + horizontalDistance * 0.01;
         if (horizontalDistance <= edgeTolerance && score < bestScore) {
             bestFloor = { id: key, verticalDistance: verticalDistance, horizontalDistance: horizontalDistance };
@@ -1585,6 +1622,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             var isSemanticFloor = getPlaneSemanticType(plane) === "floor";
             var footprint = isSemanticFloor && updatePortalFloorFootprint(plane, nativeFloorPlanes[key]);
             if (footprint) {
+                footprint.space = plane.xrPlane && plane.xrPlane.planeSpace;
+                footprint.localPolygon = plane.polygonDefinition;
                 if (!nativeFloorPlanes[key]) {
                     nativeFloorPlaneCount++;
                 }
@@ -2392,20 +2431,29 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         };
 
         var referenceFloor = null;
+        var detectedFloorAim = false;
+        var boundedHit = { position: new BABYLON.Vector3(), floorPlaneId: null };
         var floorAim = { source: null, origin: new BABYLON.Vector3(), last: 0, since: 0 };
         var floorSnapshot = { transform: { matrix: new Float32Array(16) } };
         var sessionManager = xr.baseExperience.sessionManager;
-        function controllerFloorPoint(frame, source) {
-            if (!referenceFloor || !source || source.targetRayMode !== "tracked-pointer" || !sessionManager.referenceSpace) return null;
-            return portalTrackedFloorPoint(frame, source.targetRaySpace, referenceFloor, sessionManager.referenceSpace,
-                scene.useRightHandedSystem, floorSnapshot);
+        function aimFloorPoint(frame, raySpace, useViewerHeading) {
+            if (!raySpace || !sessionManager.referenceSpace) return null;
+            if (detectedFloorAim) {
+                return nativeFloorPlaneCount ? portalDetectedFloorPoint(frame, raySpace, sessionManager.referenceSpace,
+                    nativeFloorPlanes, scene.useRightHandedSystem, boundedHit) : null;
+            }
+            return referenceFloor ? portalTrackedFloorPoint(frame, raySpace, referenceFloor, sessionManager.referenceSpace,
+                scene.useRightHandedSystem, floorSnapshot, useViewerHeading) : null;
         }
-        function selectReferenceFloor(event) {
+        function controllerFloorPoint(frame, source) {
+            return source && source.targetRayMode === "tracked-pointer" ? aimFloorPoint(frame, source.targetRaySpace, false) : null;
+        }
+        function selectTrackedFloor(event) {
             if (portalAppearded) return;
             var point = controllerFloorPoint(event.frame, event.inputSource);
             if (!point) return;
-            hitTest = { position: point };
-            reportStatus("native-xr-portal:user-selected-reference-floor");
+            hitTest = detectedFloorAim ? boundedHit : { position: point };
+            reportStatus(detectedFloorAim ? "native-xr-portal:user-selected-detected-floor" : "native-xr-portal:user-selected-reference-floor");
             scene.onPointerDown();
         }
         xr.baseExperience.sessionManager.onXRSessionInit.add(function () {
@@ -2413,8 +2461,12 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             requestNativePlaneDetection("session-init");
             var session = sessionManager.session;
             preferPortalArFrameRate(session, reportStatus);
-            var features = session.enabledFeatures;
-            if (portalUsesReferenceFloor(features)) {
+            var aimMode = portalFloorAimMode(session.enabledFeatures);
+            detectedFloorAim = aimMode === "detected";
+            if (detectedFloorAim) {
+                session.addEventListener("select", selectTrackedFloor);
+                reportStatus("native-xr-portal:aim-at-detected-floor");
+            } else if (aimMode === "reference") {
                 session.requestReferenceSpace("local-floor").then(function (floor) {
                     if (sessionManager.session !== session) return;
                     referenceFloor = floor;
@@ -2427,7 +2479,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                         floorHalo = createPortalFloorHalo(marker, 0.075, 0.025, coreColor);
                     }
                     marker.material = floorMarkerMaterial;
-                    session.addEventListener("select", selectReferenceFloor);
+                    session.addEventListener("select", selectTrackedFloor);
                     reportStatus("native-xr-portal:aim-at-reference-floor");
                 }).catch(function (error) {
                     if (sessionManager.session !== session) return;
@@ -2439,6 +2491,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         xr.baseExperience.sessionManager.onXRSessionEnded.add(function () {
             rectangle.isVisible = true;
             referenceFloor = null;
+            detectedFloorAim = false;
+            nativeFloorPlanes = Object.create(null);
+            nativeFloorPlaneCount = 0;
             marker.material = neonMaterial;
             if (floorHalo) {
                 floorHalo.material.dispose();
@@ -2461,7 +2516,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 reportStatus("native-xr-portal:xr-entered");
                 // Tracked local-floor placement needs consecutive poses, not a GLB.
                 // Plane detection can take longer; prepare content while it scans.
-                if (!portalUsesReferenceFloor(sessionManager.session.enabledFeatures)) schedulePortalWorld();
+                if (portalFloorAimMode(sessionManager.session.enabledFeatures) !== "reference") schedulePortalWorld();
                 requestNativePlaneDetection("xr-entered");
             }).catch(function (error) {
                 reportStatus("native-xr-portal:xr-error:" + String(error && error.message ? error.message : error));
@@ -2481,7 +2536,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
 
         scene.onBeforeRenderObservable.add(function () {
             var showMarker = !portalAppearded && markerDwell.floorId !== null;
-            if (!portalAppearded && referenceFloor && sessionManager.currentFrame) {
+            if (!portalAppearded && (detectedFloorAim || referenceFloor) && sessionManager.currentFrame) {
                 var aimSpace = null;
                 var aimPoint = null;
                 for (var source of sessionManager.session.inputSources) {
@@ -2493,14 +2548,13 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 }
                 if (!aimPoint && sessionManager.viewerReferenceSpace && sessionManager.referenceSpace) {
                     aimSpace = sessionManager.viewerReferenceSpace;
-                    aimPoint = portalTrackedFloorPoint(sessionManager.currentFrame, aimSpace, referenceFloor,
-                        sessionManager.referenceSpace, scene.useRightHandedSystem, floorSnapshot, true);
+                    aimPoint = aimFloorPoint(sessionManager.currentFrame, aimSpace, true);
                 }
                 showMarker = !!aimPoint;
                 if (aimPoint) marker.position.copyFrom(aimPoint);
-                if (updatePortalFloorAim(floorAim, aimSpace, aimPoint, performance.now())) {
-                    hitTest = { position: aimPoint };
-                    reportStatus("native-xr-portal:auto-place:tracked-reference-floor");
+                if (updatePortalFloorAim(floorAim, aimSpace, aimPoint, performance.now(), detectedFloorAim ? boundedHit.floorPlaneId : null)) {
+                    hitTest = detectedFloorAim ? boundedHit : { position: aimPoint };
+                    reportStatus(detectedFloorAim ? "native-xr-portal:auto-place:bounded-floor-ray" : "native-xr-portal:auto-place:tracked-reference-floor");
                     scene.onPointerDown();
                     showMarker = false;
                 }

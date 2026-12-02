@@ -641,6 +641,12 @@ portable WGSL; do not attribute the reported headset flashes to this probe.
 **December 1 Quest AR preset.** Request 60 Hz when the AR session advertises it;
 confirm the actual VrApi denominator (not just a resolved request). Passthrough
 is compositor-owned; this does not select the physical camera sensor rate.
+For placement, distinguish `auto-place:settled-hit-test` (hit matched to a
+detected floor), `auto-place:bounded-floor-ray` (plane detection without a
+hit-test grant), and `auto-place:tracked-reference-floor` (calibration only).
+The plane-only route intersects the current tracked floor pose and its polygon;
+an empty room model must not fall back to calibration. The physical Quest 1
+timings below used calibration, not a queried semantic floor.
 VR is unchanged. Only the Quest 1 separate-eye preset raises contact strength
 from 0.42 to 1.2 and filters 1520x1680 town color into each 1216x1344 eye.
 AO geometry, kernel, output size, authored meshes and particles are unchanged.
