@@ -1946,6 +1946,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             overlapPortalStereoEyes(scene, xrCamera);
             rootScene.setEnabled(true);
             enablePortalSSAO2(scene, xrCamera, occluderMaterial);
+            showPlacedDoorway();
             createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position);
             updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);
             freezeStaticPortalMeshes();
@@ -2356,6 +2357,21 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             return true;
         }
 
+        function showPlacedDoorway() {
+            var doorway = createPortalDoorway(scene, rootPilar);
+            registerGlowMesh(doorway.left);
+            doorway.left.material = neonMaterial;
+            function startParticles(file, emitter) {
+                return loadLocalParticleSystemAsync(file, scene, emitter).catch(function (error) {
+                    reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
+                });
+            }
+            Promise.all([startParticles(PARTICLE_TOP_FILE, doorway.top), startParticles(PARTICLE_SIDE_FILE, doorway.left),
+                startParticles(PARTICLE_SIDE_FILE, doorway.right)]).then(function () {
+                if (!scene.isDisposed) freezeStaticPortalMeshes();
+            });
+        }
+
         scene.onPointerDown = function () {
             if (hitTest && xr.baseExperience.state === BABYLON.WebXRState.IN_XR && !portalAppearded) {
                 portalAppearded = true;
@@ -2404,8 +2420,6 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 occluderLeft.translate(BABYLON.Axis.Y, 3.4);
                 occluderLeft.translate(BABYLON.Axis.X, 3.5);
 
-                var doorway = createPortalDoorway(scene, rootPilar);
-
                 rootPilar.translate(BABYLON.Axis.Y, 1);
                 rootPilar.translate(BABYLON.Axis.X, -0.5);
                 rootPilar.translate(BABYLON.Axis.Z, 0.05);
@@ -2413,20 +2427,6 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 reportStatus("native-xr-portal:crossing-reset:local=" + formatVector3(portalLastLocalCoordinates) +
                     ":frontSign=" + String(crossing.frontSign) + ":invertOccluder=" + String(nativeInvertOccluderSide));
                 tryCreatePortalAnchor(hitTest);
-
-                registerGlowMesh(doorway.left);
-                doorway.left.material = neonMaterial;
-
-                var particleLoads = [];
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_TOP_FILE, scene, doorway.top).catch(function (error) {
-                    reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
-                }));
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, doorway.left).catch(function (error) {
-                    reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
-                }));
-                particleLoads.push(loadLocalParticleSystemAsync(PARTICLE_SIDE_FILE, scene, doorway.right).catch(function (error) {
-                    reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
-                }));
 
                 if (globalThis.__nativeArPortalDebugDisableOccluders === true) {
                     reportStatus("native-xr-portal:debug-disable-occluders");
@@ -2437,9 +2437,6 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 applyPortalOcclusionForInsideState(crossing.inside);
                 showPlacedWorld();
                 schedulePortalWorld();
-                Promise.all(particleLoads).then(function () {
-                    freezeStaticPortalMeshes();
-                });
             }
         };
 
@@ -2528,8 +2525,8 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 optionalFeatures: ["hit-test", "plane-detection", "anchors", "local-floor"]
             }).then(function () {
                 reportStatus("native-xr-portal:xr-entered");
-                // Tracked local-floor placement needs consecutive poses, not a GLB.
-                // Plane detection can take longer; prepare content while it scans.
+                // Preserve time to the first tracked reticle. On a reference floor,
+                // its first rendered pose schedules loading while the user aims.
                 if (portalFloorAimMode(sessionManager.session.enabledFeatures) !== "reference") schedulePortalWorld();
                 requestNativePlaneDetection("xr-entered");
             }).catch(function (error) {
@@ -2565,7 +2562,11 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     aimPoint = aimFloorPoint(sessionManager.currentFrame, aimSpace, true);
                 }
                 showMarker = !!aimPoint;
-                if (aimPoint) marker.position.copyFrom(aimPoint);
+                if (aimPoint) {
+                    marker.position.copyFrom(aimPoint);
+                    // The scheduler waits for this tracked marker frame to finish.
+                    if (!world) schedulePortalWorld();
+                }
                 if (updatePortalFloorAim(floorAim, aimSpace, aimPoint, performance.now(), detectedFloorAim ? boundedHit.floorPlaneId : null)) {
                     hitTest = detectedFloorAim ? boundedHit : { position: aimPoint };
                     reportStatus(detectedFloorAim ? "native-xr-portal:auto-place:bounded-floor-ray" : "native-xr-portal:auto-place:tracked-reference-floor");
@@ -2573,7 +2574,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     showMarker = false;
                 }
             }
-            applyMarkerVisibility(showMarker);
+            applyMarkerVisibility(showMarker || (portalAppearded && !placedWorldVisible));
 
             if (portalPosition && portalAppearded) {
                 var now = performance.now();

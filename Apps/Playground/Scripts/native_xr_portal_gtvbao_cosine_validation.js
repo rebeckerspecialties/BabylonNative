@@ -675,6 +675,9 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             effect.setMatrix3x3("normalToView", normalToView);
         };
         ssao.onApply = function () {};
+        // ThinSSAO2PostProcess.bind runs after onApply and derives ray scales
+        // from the canvas aspect and camera.fov, not the current XR eye.
+        ssao.onBeforeRenderObservable.add(bindReconstruction);
         combinePass.onApplyObservable.add(function (effect) {
             bindGeometryInputs(effect, surfaceAwareUpsample);
             if (!surfaceAwareUpsample) return;
