@@ -15,7 +15,7 @@ The maintained stack adds `0007-accessor-state-expressions.patch` and selects
 include 18 `UniformBuffer.useUbo`, 11 `UniformBuffer.isSync` and 36
 `Material.isFrozen` reads. These remain live reads at each call site; there is
 no per-frame, per-material or per-view result cache. The pass is TypeScript/
-bundler-level, with no NativeWebGPU or renderer-specific hook.
+bundler-level, with no NativeWgpu or renderer-specific hook.
 
 The extended mode needed correctness restrictions: one unconditionally
 dereferenced receiver, no duplicated/lazy receiver, no caller-captured free

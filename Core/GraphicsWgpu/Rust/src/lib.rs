@@ -19,6 +19,8 @@ mod xr_depth_clear;
 mod xr_eye_timing;
 #[cfg(any(target_os = "android", test))]
 mod xr_eye_sample;
+#[cfg(any(target_os = "android", test))]
+mod xr_warp_writes;
 mod canvas_snapshot;
 #[cfg(any(target_os = "android", test))]
 mod vulkan_instance_retry;
@@ -47,7 +49,7 @@ static CANVAS_CPU_SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
 static EXTERNAL_IMAGE_UPLOAD_OWNED_BYTES: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_CONTEXT: AtomicPtr<BackendContext> = AtomicPtr::new(ptr::null_mut());
 
-// The host presents on the display thread; NativeWebGPU can resize or replace the
+// The host presents on the display thread; NativeWgpu can resize or replace the
 // same canvas texture on the JS thread. An atomic pointer publishes the context,
 // but does not protect a borrow of its contents or a lookup racing destruction.
 static CONTEXT_ACCESS: Mutex<()> = Mutex::new(());
@@ -234,6 +236,7 @@ pub struct BabylonWgpuVulkanBinding {
     pub queue_family_index: u32,
     pub queue_index: u32,
     pub max_texture_dimension_2d: u32,
+    pub fragment_density_map: u32,
 }
 
 struct BackendContext {
@@ -890,13 +893,55 @@ pub extern "C" fn babylon_wgpu_native_import_vulkan_texture(
     height: u32,
     vk_format: i64,
     descriptor_json: *const c_char,
+    right_cube_image: u64,
 ) -> u64 {
     run_with_active_backend("NativeWebGPU.importVulkanTexture", 0, |backend| {
         backend.import_vulkan_texture(
             native_image,
             width, height, vk_format,
             read_c_string(descriptor_json, "GPUTextureDescriptor")?,
+            false, right_cube_image,
         )
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_openxr_vk_format(webgpu_format: *const c_char) -> i64 {
+    run_with_active_backend("NativeWebGPU.openXRTextureFormat", 0, |backend| {
+        backend.openxr_vk_format(read_c_string(webgpu_format, "WebGPU texture format")?)
+    })
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_set_eye_density_map(color: u64, map: u64) -> bool {
+    run_with_active_backend("NativeWebGPU.setEyeDensityMap", false, |backend| backend.set_eye_density_map(color, map))
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_watch_warp_images(motion: u64, depth: u64) -> bool {
+    run_with_active_backend("NativeWebGPU.watchWarpImages", false, |backend| {
+        backend.warp_writes = Some(xr_warp_writes::Writes::new(motion, depth));
+        Ok(true)
+    })
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_finish_warp_images(views: u32) -> bool {
+    run_with_active_backend("NativeWebGPU.finishWarpImages", false, |backend| {
+        Ok(backend.warp_writes.take().is_some_and(|writes| writes.complete(views)))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_import_openxr_data_texture(
+    native_image: u64, width: u32, height: u32, vk_format: i64, descriptor_json: *const c_char,
+) -> u64 {
+    run_with_active_backend("NativeWebGPU.importOpenXRDataTexture", 0, |backend| {
+        backend.import_vulkan_texture(native_image, width, height, vk_format,
+            read_c_string(descriptor_json, "GPUTextureDescriptor")?, true, 0)
     })
 }
 
@@ -1822,21 +1867,58 @@ pub extern "C" fn babylon_wgpu_native_prepare_openxr_textures_for_release(
     texture_ids: *const u64,
     count: usize,
 ) -> bool {
+    babylon_wgpu_native_finish_openxr_images(texture_ids, count, false)
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
+    texture_ids: *const u64,
+    count: usize,
+    wait_for_completion: bool,
+) -> bool {
     if count == 0 {
         return true;
     }
-    run_with_active_backend(
+    enum Release {
+        Failed,
+        Submitted,
+        Wait(wgpu::Device, wgpu::SubmissionIndex),
+    }
+    let ticket = run_with_active_backend(
         "NativeXR.prepareOpenXRTexturesForRelease",
-        false,
+        Release::Failed,
         |backend| {
             if texture_ids.is_null() {
                 return Err("NativeXR color texture list was null".to_string());
             }
             let ids = unsafe { std::slice::from_raw_parts(texture_ids, count) };
-            backend.prepare_openxr_textures_for_release(ids)?;
-            Ok(true)
+            let submitted = backend.prepare_openxr_textures_for_release(ids)?;
+            Ok(match submitted {
+                Some(index) if wait_for_completion => Release::Wait(backend.release_device(), index),
+                _ => Release::Submitted,
+            })
         },
-    )
+    );
+    match ticket {
+        Release::Failed => false,
+        Release::Submitted => true,
+        Release::Wait(device, index) => {
+            // Polling can run callbacks. Never poll while holding the global active-context mutex.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(wgpu::PollType::Wait {
+                submission_index: Some(index), timeout: None,
+            }))) {
+                Ok(Ok(_)) => true,
+                Ok(Err(error)) => {
+                    set_last_error(&format!("Waiting for OpenXR image release: {error}"));
+                    false
+                }
+                Err(payload) => {
+                    set_last_error(&format!("Waiting for OpenXR image release: {}", panic_payload_to_string(payload.as_ref())));
+                    false
+                }
+            }
+        }
+    }
 }
 
 #[no_mangle]
@@ -2524,6 +2606,8 @@ mod upstream_wgpu_native {
         #[cfg(target_os = "android")]
         eye_resolvers: HashMap<wgpu::TextureFormat, crate::xr_eye_resolve::Pipeline>,
         #[cfg(target_os = "android")]
+        pub(super) warp_writes: Option<crate::xr_warp_writes::Writes>,
+        #[cfg(target_os = "android")]
         xr_depth_clears: HashMap<(wgpu::TextureFormat, wgpu::TextureFormat, bool, Option<std::num::NonZeroU32>), wgpu::RenderBundle>,
         #[cfg(target_os = "android")]
         needs_layered_depth_clear: bool,
@@ -2670,6 +2754,8 @@ mod upstream_wgpu_native {
 
     #[derive(Clone)]
     struct DepthStencilAttachmentCommand {
+        #[cfg(target_os = "android")]
+        output: (u64, u32),
         view: wgpu::TextureView,
         depth_ops: Option<wgpu::Operations<f32>>,
         stencil_ops: Option<wgpu::Operations<u32>>,
@@ -2864,6 +2950,8 @@ mod upstream_wgpu_native {
 
     struct CommandBufferResource {
         buffer: wgpu::CommandBuffer,
+        #[cfg(target_os = "android")]
+        warp: Option<Box<crate::xr_warp_writes::Writes>>,
     }
 
     struct PendingBufferWrite {
@@ -3802,6 +3890,8 @@ mod upstream_wgpu_native {
                 presentation_blitter: None,
                 #[cfg(target_os = "android")]
                 eye_resolvers: HashMap::new(),
+                #[cfg(target_os = "android")]
+                warp_writes: None,
                 #[cfg(target_os = "android")]
                 xr_depth_clears: HashMap::new(),
                 #[cfg(target_os = "android")]
@@ -4746,11 +4836,37 @@ mod upstream_wgpu_native {
         }
 
         #[cfg(target_os = "android")]
+        pub fn set_eye_density_map(&self, color: u64, map: u64) -> Result<bool, String> {
+            use ash::vk::Handle;
+            let texture = &self.resources.textures.get(&color).ok_or("Unknown eye color texture")?.texture;
+            let hal = unsafe { texture.as_hal::<wgpu::hal::api::Vulkan>() }.ok_or("Eye texture is not Vulkan")?;
+            // The swapchain supplies a fixed pairing per acquired image. This
+            // wrapper is not reused across changes of application extent or map.
+            unsafe { hal.set_fragment_density_image(ash::vk::Image::from_raw(map)); }
+            Ok(true)
+        }
+
+        #[cfg(target_os = "android")]
+        pub fn openxr_vk_format(&self, format: &str) -> Result<i64, String> {
+            let format = map_texture_format(format).ok_or_else(|| format!("Unknown WebGPU format {format}"))?;
+            let adapter = unsafe { self.runtime.adapter.as_hal::<wgpu::hal::api::Vulkan>() }
+                .ok_or("OpenXR requires the Vulkan adapter")?;
+            Ok(i64::from(adapter.texture_format_as_raw(format).as_raw()))
+        }
+
+        #[cfg(not(target_os = "android"))]
+        pub fn openxr_vk_format(&self, _: &str) -> Result<i64, String> {
+            Err("OpenXR Vulkan formats are only available on Android".into())
+        }
+
+        #[cfg(target_os = "android")]
         pub fn import_vulkan_texture(
             &mut self,
             native_image: u64,
             width: u32, height: u32, vk_format: i64,
             descriptor_json: &str,
+            data_attachment: bool,
+            right_cube_image: u64,
         ) -> Result<u64, String> {
             if native_image == 0 {
                 return Err("native Vulkan image handle was null".to_string());
@@ -4816,23 +4932,31 @@ mod upstream_wgpu_native {
                 memory_flags: wgpu::hal::MemoryFlags::empty(),
                 view_formats: view_formats.clone(),
             };
-            let raw_image = ash::vk::Image::from_raw(native_image);
             let output_format = match i32::try_from(vk_format).ok().map(ash::vk::Format::from_raw) {
                 Some(ash::vk::Format::R8G8B8A8_SRGB) => wgpu::TextureFormat::Rgba8UnormSrgb,
                 Some(ash::vk::Format::B8G8R8A8_SRGB) => wgpu::TextureFormat::Bgra8UnormSrgb,
                 Some(ash::vk::Format::R8G8B8A8_UNORM) => wgpu::TextureFormat::Rgba8Unorm,
                 Some(ash::vk::Format::B8G8R8A8_UNORM) => wgpu::TextureFormat::Bgra8Unorm,
                 Some(ash::vk::Format::R16G16B16A16_SFLOAT) => wgpu::TextureFormat::Rgba16Float,
+                Some(_) if data_attachment && format.has_depth_aspect() && self.openxr_vk_format(format_text)? == vk_format => format,
                 _ => return Err(format!("Unsupported OpenXR Vulkan image format {vk_format}")),
             };
             if width == 0 || height == 0 || size.depth_or_array_layers == 0 || dimension != wgpu::TextureDimension::D2 || sample_count != 1 || mip_level_count != 1 {
                 return Err("Expected a single-sampled two-dimensional OpenXR projection image".into());
             }
-            let extent = wgpu::Extent3d { width, height, depth_or_array_layers: size.depth_or_array_layers };
+            if right_cube_image != 0 && (data_attachment || width != height || size.depth_or_array_layers != 12 || native_image == right_cube_image) {
+                return Err("Stereo cube needs two distinct six-face color images".into());
+            }
+            let extent = wgpu::Extent3d { width, height, depth_or_array_layers: if right_cube_image != 0 { 6 } else { size.depth_or_array_layers } };
             // The OpenXR swapchain was created with sampled/color-attachment usage only.
             // A WebXR application requesting copy or storage needs its own application image.
             let external_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
-            let resolve = size != extent || !output_format.is_srgb() || !external_usage.contains(usage);
+            if data_attachment && (size != extent || format != output_format || !external_usage.contains(usage)
+                || !(format == wgpu::TextureFormat::Rgba16Float || format.has_depth_aspect()))
+            {
+                return Err("OpenXR motion/depth images require a matching extent, format and supported usage; color conversion is not valid for data".into());
+            }
+            let resolve = !data_attachment && (size != extent || !output_format.is_srgb() || !external_usage.contains(usage));
             let wrapped_format = if resolve { output_format } else { format };
             let import_formats = if resolve { &[][..] } else { &view_formats };
             let hal_descriptor = wgpu::hal::TextureDescriptor {
@@ -4840,15 +4964,14 @@ mod upstream_wgpu_native {
                 usage: if resolve { wgpu::TextureUses::COLOR_TARGET | wgpu::TextureUses::RESOURCE } else { hal_descriptor.usage },
                 ..hal_descriptor
             };
-            let hal_texture = unsafe {
-                hal_device.texture_from_raw(
-                    raw_image,
+            // OpenXR owns the acquired images. The layer resolves before either is released.
+            let import = |image: u64| unsafe {
+                let hal_texture = hal_device.texture_from_raw(
+                    ash::vk::Image::from_raw(image),
                     &hal_descriptor,
                     Some(Box::new(|| {})),
                     wgpu::hal::vulkan::TextureMemory::External,
-                )
-            };
-            let texture = unsafe {
+                );
                 self.runtime
                     .device
                     .create_texture_from_hal::<wgpu::hal::api::Vulkan>(
@@ -4868,7 +4991,8 @@ mod upstream_wgpu_native {
                         wgpu::TextureUses::UNINITIALIZED,
                     )
             };
-
+            let texture = import(native_image);
+            let right_cube = (right_cube_image != 0).then(|| import(right_cube_image));
             let (texture, eye_target) = if resolve {
                 let device = &self.runtime.device;
                 let source = device.create_texture(&wgpu::TextureDescriptor {
@@ -4877,7 +5001,7 @@ mod upstream_wgpu_native {
                 });
                 let resolver = self.eye_resolvers.entry(output_format)
                     .or_insert_with(|| crate::xr_eye_resolve::Pipeline::new(device, output_format));
-                let target = resolver.target(device, &source, &texture);
+                let target = resolver.target(device, &source, &texture, right_cube.as_ref());
                 (source, Some(target))
             } else {
                 (texture, None)
@@ -4916,6 +5040,8 @@ mod upstream_wgpu_native {
             _native_image: u64,
             _width: u32, _height: u32, _vk_format: i64,
             _descriptor_json: &str,
+            _data_attachment: bool,
+            _right_cube_image: u64,
         ) -> Result<u64, String> {
             Err("native Vulkan texture import is only available on Android".to_string())
         }
@@ -4999,6 +5125,7 @@ mod upstream_wgpu_native {
                 queue_family_index: hal_device.queue_family_index(),
                 queue_index: hal_device.queue_index(),
                 max_texture_dimension_2d: self.runtime.device.limits().max_texture_dimension_2d,
+                fragment_density_map: u32::from(hal_device.enabled_device_extensions().contains(&ash::ext::fragment_density_map::NAME)),
             })
         }
 
@@ -5855,6 +5982,8 @@ mod upstream_wgpu_native {
                         }
                     }
                     Ok::<_, String>(DepthStencilAttachmentCommand {
+                        #[cfg(target_os = "android")]
+                        output: (view.texture_id, view.base_array_layer),
                         view: view.view.clone(),
                         depth_ops,
                         stencil_ops,
@@ -6556,13 +6685,37 @@ mod upstream_wgpu_native {
             let mut native = self.runtime.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("babylon-native-webgpu.web-command-buffer"),
             });
+            #[cfg(target_os = "android")]
+            let mut warp = self.warp_writes.map(|watch| watch.empty_command());
             for command in &encoder.commands {
+                #[cfg(target_os = "android")]
+                if let (Some(writes), EncoderCommand::RenderPass { descriptor, commands }) = (&mut warp, command) {
+                    let views = descriptor.multiview_mask.map_or(1, |mask| mask.get());
+                    let draw = commands.iter().any(|op| matches!(op, RenderPassCommand::Draw { .. } | RenderPassCommand::DrawIndexed { .. }
+                        | RenderPassCommand::DrawIndirect { .. } | RenderPassCommand::DrawIndexedIndirect { .. }
+                        | RenderPassCommand::MultiDrawIndirect { .. } | RenderPassCommand::MultiDrawIndexedIndirect { .. }));
+                    for color in descriptor.color_attachments.iter().flatten() {
+                        let stored = color.resolve_target.is_some() || color.store == wgpu::StoreOp::Store;
+                        if draw || !stored || color.resolve_target.is_some() || matches!(color.load, wgpu::LoadOp::Clear(_)) {
+                            writes.record(color.output_texture_id, color.output_layer, views, stored);
+                        }
+                    }
+                    if let Some(depth) = &descriptor.depth_stencil_attachment {
+                        if let Some(ops) = depth.depth_ops {
+                            if draw || ops.store == wgpu::StoreOp::Discard || matches!(ops.load, wgpu::LoadOp::Clear(_)) {
+                                writes.record(depth.output.0, depth.output.1, views, ops.store == wgpu::StoreOp::Store);
+                            }
+                        }
+                    }
+                }
                 self.execute_encoder_command(&mut native, command);
             }
             self.resources.command_buffers.insert(
                 id,
                 CommandBufferResource {
                     buffer: native.finish(),
+                    #[cfg(target_os = "android")]
+                    warp: warp.filter(|writes| writes.any()).map(Box::new),
                 },
             );
             Ok(id)
@@ -7087,10 +7240,19 @@ mod upstream_wgpu_native {
                 self.staging_belt.finish();
                 buffers.push(uploads.finish());
             }
+            #[cfg(target_os = "android")]
+            let mut next_warp = self.warp_writes;
             for id in command_buffer_ids {
-                buffers.push(self.resources.command_buffers.remove(id).unwrap().buffer);
+                let command = self.resources.command_buffers.remove(id).unwrap();
+                #[cfg(target_os = "android")]
+                if let (Some(frame), Some(writes)) = (&mut next_warp, command.warp) {
+                    frame.submit(&writes);
+                }
+                buffers.push(command.buffer);
             }
             self.runtime.queue.submit(buffers);
+            #[cfg(target_os = "android")]
+            { self.warp_writes = next_warp; }
             self.presentation_damage.invalidate();
             if encoded_pending_writes {
                 self.staging_belt.recall();
@@ -7109,12 +7271,16 @@ mod upstream_wgpu_native {
             Ok(())
         }
 
+        pub(super) fn release_device(&self) -> wgpu::Device {
+            self.runtime.device.clone()
+        }
+
         pub fn prepare_openxr_textures_for_release(
             &mut self,
             texture_ids: &[u64],
-        ) -> Result<(), String> {
+        ) -> Result<Option<wgpu::SubmissionIndex>, String> {
             if texture_ids.is_empty() {
-                return Ok(());
+                return Ok(None);
             }
             let mut encoder =
                 self.runtime
@@ -7130,7 +7296,7 @@ mod upstream_wgpu_native {
                     .resources
                     .textures
                     .get(texture_id)
-                    .ok_or_else(|| format!("NativeXR color texture {texture_id} was not found"))?;
+                    .ok_or_else(|| format!("NativeXR texture {texture_id} was not found"))?;
                 let texture = &resource.texture;
                 #[cfg(target_os = "android")]
                 if let Some(target) = &resource.eye_target {
@@ -7143,7 +7309,11 @@ mod upstream_wgpu_native {
                     encoder.transition_resources(std::iter::empty(), std::iter::once(wgpu::TextureTransition {
                         texture,
                         selector: None,
-                        state: wgpu::TextureUses::COLOR_TARGET,
+                        state: if resource.format.is_depth_stencil_format() {
+                            wgpu::TextureUses::DEPTH_STENCIL_WRITE
+                        } else {
+                            wgpu::TextureUses::COLOR_TARGET
+                        },
                     }));
                     continue;
                 }
@@ -7154,6 +7324,23 @@ mod upstream_wgpu_native {
                         array_layer_count: Some(1),
                         ..Default::default()
                     });
+                    if resource.format.is_depth_stencil_format() {
+                        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("NativeXR.prepareOpenXRDepthForRelease"),
+                            color_attachments: &[],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &view,
+                                depth_ops: resource.format.has_depth_aspect().then_some(wgpu::Operations {
+                                    load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store,
+                                }),
+                                stencil_ops: resource.format.has_stencil_aspect().then_some(wgpu::Operations {
+                                    load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store,
+                                }),
+                            }),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
                     let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("NativeXR.prepareOpenXRTextureForRelease"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -7171,14 +7358,15 @@ mod upstream_wgpu_native {
             }
             #[cfg(target_os = "android")]
             self.eye_timer.finish(&self.runtime.device, &self.runtime.queue, &mut encoder);
-            self.runtime.queue.submit(Some(encoder.finish()));
+            let submission: Option<wgpu::SubmissionIndex> = self.runtime.queue.submit(Some(encoder.finish())).into();
+            let submission = submission.ok_or_else(|| "OpenXR image release commands were not submitted".to_owned())?;
             for id in texture_ids {
                 let texture = self.resources.textures.get_mut(id).unwrap();
                 if texture.xr_release == XrReleaseState::FirstUse {
                     texture.xr_release = XrReleaseState::Initialized;
                 }
             }
-            Ok(())
+            Ok(Some(submission))
         }
 
         pub fn queue_write_texture(
@@ -9991,12 +10179,29 @@ mod upstream_wgpu_native {
                     }
                 }
 
+                // XR application render targets are ordinary WebGPU images, not Vulkan
+                // subsampled images. Both bits must be present to use a density map.
+                let density_extension = ash::ext::fragment_density_map::NAME;
+                let instance = hal_adapter.shared_instance();
+                let mut density = ash::vk::PhysicalDeviceFragmentDensityMapFeaturesEXT::default();
+                if instance.instance_api_version() >= ash::vk::API_VERSION_1_1
+                    && hal_adapter.physical_device_capabilities().supports_extension(density_extension)
+                {
+                    let mut features = ash::vk::PhysicalDeviceFeatures2::default().push_next(&mut density);
+                    unsafe { instance.raw_instance().get_physical_device_features2(hal_adapter.raw_physical_device(), &mut features) };
+                }
+                let enable_density = density.fragment_density_map != 0 && density.fragment_density_map_non_subsampled_images != 0;
+                density.fragment_density_map_dynamic = ash::vk::FALSE;
                 let hal_device = unsafe {
                     hal_adapter.open_with_callback(
                         required_features,
                         limits,
                         &descriptor.memory_hints,
                         Some(Box::new(|args| {
+                            if enable_density {
+                                args.extensions.push(density_extension);
+                                *args.create_info = args.create_info.push_next(&mut density);
+                            }
                             for name in xr_extensions.into_iter().chain([ash::khr::external_memory::NAME, ash::khr::get_memory_requirements2::NAME]) {
                                 if hal_adapter.physical_device_capabilities().supports_extension(name) && !args.extensions.contains(&name) {
                                     args.extensions.push(name);
@@ -10008,6 +10213,9 @@ mod upstream_wgpu_native {
                 .map_err(|error| {
                     format!("failed to create XR-compatible Vulkan device: {error}")
                 })?;
+                if enable_density {
+                    unsafe { hal_device.device.enable_fragment_density_pipelines(); }
+                }
                 unsafe {
                     selected_adapter
                         .create_device_from_hal::<wgpu::hal::api::Vulkan>(hal_device, &descriptor)
@@ -10125,10 +10333,11 @@ mod upstream_wgpu_native {
             let descriptor = r#"{"size":{"width":1,"height":1},"format":"rgba8unorm","usage":19}"#;
             let left = context.create_texture(descriptor).unwrap();
             let right = context.create_texture(descriptor).unwrap();
-            context.prepare_openxr_textures_for_release(&[]).unwrap();
+            assert!(context.prepare_openxr_textures_for_release(&[]).unwrap().is_none());
             assert!(context.prepare_openxr_textures_for_release(&[left, u64::MAX]).is_err());
             assert!(context.resources.textures[&left].xr_release == super::XrReleaseState::FirstUse);
-            context.prepare_openxr_textures_for_release(&[left]).unwrap();
+            let index = context.prepare_openxr_textures_for_release(&[left]).unwrap().expect("nonempty release submission");
+            context.release_device().poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: Some(std::time::Duration::from_secs(5)) }).unwrap();
             assert_eq!(context.read_texture_pixel_rgba(left, 0, 0).unwrap(), [0; 4]);
             for (id, pixel) in [(left, [10, 20, 30, 255]), (right, [30, 20, 10, 255])] {
                 let tex = &context.resources.textures[&id].texture;
