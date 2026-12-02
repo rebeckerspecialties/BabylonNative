@@ -1,22 +1,26 @@
 #pragma once
 
 #include <AndroidExtensions/Globals.h>
+#include <Babylon/Graphics/ExternalImagePixels.h>
 #include <android/bitmap.h>
+#include "VideoPlaybackClock.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include "VideoYuv420.h"
 
 namespace Babylon
 {
     // Java framework media services, not a bundled codec. AssetFileDescriptor
     // includes the offset and length within the uncompressed APK entry.
-    class AndroidAssetPlayer final : public xr::MediaSurfaceProducer
+    class AndroidAssetPlayer final : public xr::MediaSurfaceProducer, public Graphics::ExternalImagePixels
     {
         std::mutex m_mutex;
         jobject m_player{}, m_retriever{};
@@ -24,6 +28,8 @@ namespace Babylon
         jobject m_decoder{};
         jlong m_requestedTime{};
         bool m_compositorSurface{};
+        bool m_videoOnly{};
+        VideoPlaybackClock m_clock;
         std::vector<uint8_t> m_rgba;
         uint32_t m_width{}, m_height{};
         std::mutex m_frameMutex;
@@ -115,6 +121,14 @@ namespace Babylon
             m_rgba.clear();
             m_width = m_height = 0;
         }
+        int Position(JNIEnv* e)
+        {
+            if (m_videoOnly && !m_compositorSurface)
+                return m_clock.Position(std::chrono::steady_clock::now());
+            const auto time = e->CallIntMethod(m_player, Method(e, m_player, "getCurrentPosition", "()I"));
+            Check(e, "get video playback time");
+            return time;
+        }
         bool RequestStreamingFrame(JNIEnv* e)
         {
             if (m_compositorSurface)
@@ -133,8 +147,7 @@ namespace Babylon
                 m_decoder = e->NewGlobalRef(decoder);
                 m_worker = std::thread{[this] { DecodeLoop(); }};
             }
-            const auto time = e->CallIntMethod(m_player, Method(e, m_player, "getCurrentPosition", "()I"));
-            Check(e, "get video texture time");
+            const auto time = Position(e);
             std::lock_guard lock{m_frameMutex};
             if (m_decodeError)
                 std::rethrow_exception(m_decodeError);
@@ -210,31 +223,18 @@ namespace Babylon
             const bool hd = e->CallIntMethod(m_decoder, Method(e, m_decoder, "colorStandard", "()I")) == 1;
             const bool full = e->CallIntMethod(m_decoder, Method(e, m_decoder, "colorRange", "()I")) == 1;
             Check(e, "get video color format");
-            const int rv = hd ? (full ? 403 : 459) : (full ? 359 : 409);
-            const int gu = hd ? (full ? 48 : 55) : (full ? 88 : 100);
-            const int gv = hd ? (full ? 120 : 136) : (full ? 183 : 208);
-            const int bu = hd ? (full ? 475 : 541) : (full ? 454 : 516);
+            const auto matrix = VideoYuv420::ColorMatrix(hd, full);
             m_width = static_cast<uint32_t>(crop.right - crop.left);
             m_height = static_cast<uint32_t>(crop.bottom - crop.top);
             m_rgba.resize(size_t(m_width) * m_height * 4);
             uint8_t* dst = m_rgba.data();
-            auto channel = [](int v) { return static_cast<uint8_t>(std::clamp((v + 128) >> 8, 0, 255)); };
             for (int y = crop.top; y < crop.bottom; ++y)
             {
                 const auto* yRow = planes[0].data + size_t(y) * planes[0].row;
                 const auto* uRow = planes[1].data + size_t(y / 2) * planes[1].row;
                 const auto* vRow = planes[2].data + size_t(y / 2) * planes[2].row;
-                for (int x = crop.left; x < crop.right; ++x)
-                {
-                    int luma = yRow[x * planes[0].step];
-                    luma = full ? 256 * luma : 298 * (luma - 16);
-                    const int u = uRow[(x / 2) * planes[1].step] - 128;
-                    const int v = vRow[(x / 2) * planes[2].step] - 128;
-                    *dst++ = channel(luma + rv * v);
-                    *dst++ = channel(luma - gu * u - gv * v);
-                    *dst++ = channel(luma + bu * u);
-                    *dst++ = 255;
-                }
+                VideoYuv420::Row(dst, yRow, uRow, vRow, crop.left, crop.right, planes[0].step, planes[1].step, planes[2].step, matrix);
+                dst += size_t(m_width) * 4;
             }
             return true;
         }
@@ -269,12 +269,25 @@ namespace Babylon
                 e->CallVoidMethod(obj, Method(e, obj, "prepare", "()V"));
                 Check(e, "prepare video");
                 m_player = e->NewGlobalRef(obj);
+                auto tracks = static_cast<jobjectArray>(e->CallObjectMethod(obj, Method(e, obj, "getTrackInfo", "()[Landroid/media/MediaPlayer$TrackInfo;")));
+                Check(e, "read media tracks");
+                m_videoOnly = tracks && e->GetArrayLength(tracks) > 0;
+                for (jsize i = 0; m_videoOnly && i < e->GetArrayLength(tracks); ++i)
+                {
+                    auto track = e->GetObjectArrayElement(tracks, i);
+                    m_videoOnly = e->CallIntMethod(track, Method(e, track, "getTrackType", "()I")) != 2; // MEDIA_TRACK_TYPE_AUDIO
+                    Check(e, "read media track type");
+                    e->DeleteLocalRef(track);
+                }
+                m_clock.Reset(e->CallIntMethod(obj, Method(e, obj, "getDuration", "()I")));
+                Check(e, "read video duration");
                 m_path = path;
             }
             e->CallVoidMethod(m_player, Method(e, m_player, "setLooping", "(Z)V"), static_cast<jboolean>(loop));
             e->CallVoidMethod(m_player, Method(e, m_player, "setVolume", "(FF)V"), muted ? 0.f : 1.f, muted ? 0.f : 1.f);
             e->CallVoidMethod(m_player, Method(e, m_player, "start", "()V"));
             Check(e, "start video");
+            m_clock.Play(loop, std::chrono::steady_clock::now());
         }
         void SetSurface(void* surface) override
         {
@@ -282,10 +295,20 @@ namespace Babylon
             Locals l;
             if (m_player)
             {
+                const int position = m_videoOnly ? Position(l.e) : 0;
                 l.e->CallVoidMethod(m_player, Method(l.e, m_player, "setSurface", "(Landroid/view/Surface;)V"), static_cast<jobject>(surface));
                 Check(l.e, "connect video to OpenXR surface");
                 ResetFrames();
                 m_compositorSurface = surface != nullptr;
+                if (m_videoOnly)
+                {
+                    m_clock.SetPosition(position, std::chrono::steady_clock::now());
+                    if (surface)
+                    {
+                        l.e->CallVoidMethod(m_player, Method(l.e, m_player, "seekTo", "(I)V"), static_cast<jint>(position));
+                        Check(l.e, "synchronize silent video surface");
+                    }
+                }
             }
         }
         void Pause()
@@ -296,6 +319,7 @@ namespace Babylon
             {
                 l.e->CallVoidMethod(m_player, Method(l.e, m_player, "pause", "()V"));
                 Check(l.e, "pause");
+                m_clock.Pause(std::chrono::steady_clock::now());
             }
         }
         int Property(const char* name)
@@ -304,9 +328,20 @@ namespace Babylon
             Locals l;
             if (!m_player)
                 return 0;
+            if (std::strcmp(name, "getCurrentPosition") == 0) return Position(l.e);
             auto n = l.e->CallIntMethod(m_player, Method(l.e, m_player, name, "()I"));
             Check(l.e, name);
             return n;
+        }
+        bool ReadCurrentPixels(const Reader& reader) override
+        {
+            std::scoped_lock lock{m_mutex};
+            Locals l;
+            if (!m_player || !RequestStreamingFrame(l.e)) return false;
+            std::unique_lock frameLock{m_frameMutex};
+            if (m_front.empty()) return false; // Use the existing first-frame fallback.
+            reader(m_front, m_frontWidth, m_frontHeight);
+            return true;
         }
         Napi::Object CopyFrame(Napi::Env env)
         {
@@ -337,7 +372,7 @@ namespace Babylon
             }
             if (!m_retriever)
                 m_retriever = e->NewGlobalRef(Open(e, "android/media/MediaMetadataRetriever", m_path));
-            const jlong us = 1000LL * e->CallIntMethod(m_player, Method(e, m_player, "getCurrentPosition", "()I"));
+            const jlong us = 1000LL * Position(e);
             auto bitmap = e->CallObjectMethod(m_retriever, Method(e, m_retriever, "getFrameAtTime", "(JI)Landroid/graphics/Bitmap;"), us, 3);
             Check(e, "decode current video frame");
             AndroidBitmapInfo info{};
@@ -374,8 +409,10 @@ namespace Babylon
     {
     public:
         std::shared_ptr<AndroidAssetPlayer> Player{std::make_shared<AndroidAssetPlayer>()};
+        Graphics::ExternalImageRegistration Registration;
         explicit AndroidAssetVideo(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<AndroidAssetVideo>{info}
+            , Registration{static_cast<napi_env>(info.Env()), this, Player}
         {
         }
         static void Initialize(Napi::Env e)

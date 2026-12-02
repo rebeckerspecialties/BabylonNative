@@ -5,6 +5,7 @@
 #include "../../../Plugins/NativeXr/Source/Constants.h"
 #include "../../../Plugins/NativeXr/Source/XRRigidTransform.h"
 #include "../../../Plugins/NativeXr/Source/XRReferenceSpace.h"
+#include "../../../Plugins/NativeXr/Source/XRView.h"
 
 #include <gtest/gtest.h>
 #include <cmath>
@@ -68,6 +69,30 @@ TEST(NativeXrReferenceSpace, MissingAndIdentityOffsetsLeaveNativePosesUnchanged)
     });
 }
 
+TEST(NativeXrReferenceSpace, RetainedEyeViewsMaterializeIndependentSnapshots)
+{
+    RunReferenceSpaceTest([](Napi::Env env) {
+        Babylon::XRView::Initialize(env);
+        auto ctor = env.Global().Get("XRView").As<Napi::Function>();
+        auto left = ctor.New({}), right = ctor.New({});
+        auto matrix = Babylon::IDENTITY_MATRIX;
+        xr::Space source{{{-0.032f, 0, 0}, {}}};
+        Babylon::XRView::Unwrap(left)->Update(0, matrix, source, false, {});
+        source.Pose.Position.X = 0.032f;
+        matrix[8] = 0.13f;
+        Babylon::XRView::Unwrap(right)->Update(1, matrix, source, false, {});
+        auto projection = left.Get("projectionMatrix").As<Napi::Float32Array>();
+        auto transform = left.Get("transform").As<Napi::Object>();
+        EXPECT_TRUE(projection.StrictEquals(left.Get("projectionMatrix")));
+        EXPECT_TRUE(transform.StrictEquals(left.Get("transform")));
+        EXPECT_FALSE(transform.StrictEquals(right.Get("transform")));
+        EXPECT_FLOAT_EQ(projection[8], 0.f);
+        EXPECT_FLOAT_EQ(right.Get("projectionMatrix").As<Napi::Float32Array>()[8], 0.13f);
+        EXPECT_FLOAT_EQ(transform.Get("matrix").As<Napi::Float32Array>()[12], -0.032f);
+        EXPECT_FLOAT_EQ(right.Get("transform").As<Napi::Object>().Get("matrix").As<Napi::Float32Array>()[12], 0.032f);
+    });
+}
+
 TEST(NativeXrReferenceSpace, PositionOnlyLayerTransformDefaultsAndCopiesItsDictionary)
 {
     RunReferenceSpaceTest([](Napi::Env env) {
@@ -79,6 +104,42 @@ TEST(NativeXrReferenceSpace, PositionOnlyLayerTransformDefaultsAndCopiesItsDicti
             {{0, 0, -2}, {0, 0, 0, 1}});
         EXPECT_FLOAT_EQ(transform.Get("matrix").As<Napi::Float32Array>()[14], -2.f);
         EXPECT_FLOAT_EQ(transform.Get("inverse").As<Napi::Object>().Get("matrix").As<Napi::Float32Array>()[14], 2.f);
+    });
+}
+
+TEST(NativeXrReferenceSpace, TransformComponentsMaterializeOnEitherSideOfNativeUpdate)
+{
+    RunReferenceSpaceTest([](Napi::Env env) {
+        auto transform = MakeTransform(env, {{1, 2, 3}, {}});
+        auto position = transform.Get("position").As<Napi::Object>();
+        auto inverse = transform.Get("inverse").As<Napi::Object>();
+        auto inverseMatrix = inverse.Get("matrix").As<Napi::Float32Array>();
+        EXPECT_FLOAT_EQ(inverseMatrix[12], -1.f);
+        Babylon::XRRigidTransform::Unwrap(transform)->Update(xr::Pose{{4, 5, 6}, {0, 0, 1, 0}});
+        EXPECT_TRUE(position.StrictEquals(transform.Get("position")));
+        EXPECT_EQ(position.Get("x").ToNumber().DoubleValue(), 4);
+        EXPECT_EQ(transform.Get("orientation").As<Napi::Object>().Get("z").ToNumber().DoubleValue(), 1);
+        EXPECT_FLOAT_EQ(transform.Get("matrix").As<Napi::Float32Array>()[14], 6.f);
+        EXPECT_TRUE(inverseMatrix.StrictEquals(inverse.Get("matrix")));
+        EXPECT_FLOAT_EQ(inverseMatrix[14], -6.f);
+        EXPECT_TRUE(inverse.Get("inverse").StrictEquals(transform));
+    });
+}
+
+TEST(NativeXrReferenceSpace, ConstructorCopiesDoublePrecisionMembersOnlyOnce)
+{
+    RunReferenceSpaceTest([](Napi::Env env) {
+        auto result = Napi::Eval(env, R"JS(
+            (() => {
+                let reads = 0;
+                const value = 1 + 2 ** -40;
+                const pose = new XRRigidTransform({get x() { ++reads; return value; }}, {w: 2});
+                Object.freeze(pose);
+                return reads === 1 && pose.position.x === value && pose.orientation.w === 1 &&
+                    pose.inverse.inverse === pose && pose.matrix === pose.matrix;
+            })()
+        )JS", "rigid-transform-constructor.js");
+        EXPECT_TRUE(result.As<Napi::Boolean>().Value());
     });
 }
 

@@ -7,7 +7,7 @@
 #include <Babylon/Graphics/Device.h>
 #include <Babylon/ScriptLoader.h>
 
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
 #include "AnimationFrameGate.h"
 #endif
 
@@ -93,7 +93,7 @@ namespace Babylon::Embedding
         // thread; atomic so `IsSuspended()` can be polled from any thread.
         std::atomic<int> m_suspendCount{0};
 
-#if BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
+#if BABYLON_NATIVE_PLUGIN_NATIVEWGPU
         // Prevent host display ticks from flooding the JS queue when a frame
         // takes longer than the display interval. The shared state outlives a
         // queued callback if the embedding Runtime begins teardown first.
