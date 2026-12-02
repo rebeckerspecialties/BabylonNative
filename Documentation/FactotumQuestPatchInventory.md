@@ -73,7 +73,7 @@ upstream requirement or a reason to change default WebGPU store operations.
 
 | Patch | Destination/status | Acceptance boundary |
 | --- | --- | --- |
-| Async WebGPU render/compute compilation | BabylonNative wgpu fork: NativeWebGPU, GraphicsWgpu and compiler tests. One worker per physical renderer; owned inputs, JS-thread publication, isolated failures. | Valid render pixels/compute values, cross-device rejection, late device destroy, no scope/event leaks, caller progress. Babylon opt-in async PSOs is a distinct app/engine choice. |
+| Async WebGPU render/compute compilation | BabylonNative wgpu fork: NativeWgpu, GraphicsWgpu and compiler tests. One worker per physical renderer; owned inputs, JS-thread publication, isolated failures. | Valid render pixels/compute values, cross-device rejection, late device destroy, no scope/event leaks, caller progress. Babylon opt-in async PSOs is a distinct app/engine choice. |
 | Canvas snapshot on shared device/queue, mip reuse | CanvasWgpu/GraphicsWgpu fork; isolate femtovg shared-pipeline patch as a dependency candidate. | Pixel test with nonuniform color/alpha; no CPU canvas readbacks; label updates must survive resource retirement. |
 | WebGPU completion, map/detach, timestamp queries | Fork bridge and CTS, apart from monorepo Node-API detach support. | Test errors, destroyed devices and genuine GPU timestamps; leave Stats capture off when closed. |
 | OpenXR Vulkan backend, negotiated eye size, color-space resolve and ownership | Fork only for renderer-specific code. Preserve preferred newer OpenXR/Vulkan path and runtime-supported fallback. | Validate each eye and opt-in linear/sRGB paths separately; no inference of physical lens output from the submission count. |

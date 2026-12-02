@@ -1248,7 +1248,7 @@ optimization tests pass.
 addresses the interpreter problem structurally: capture draw bindings when
 renderables enter a task, update versioned data once per binding, bind scene
 resources once per task, and cache opaque render bundles with explicit
-visibility/resource invalidation. NativeWebGPU currently stores render-bundle
+visibility/resource invalidation. NativeWgpu currently stores render-bundle
 commands as C++ closures and replays them, rather than retaining real wgpu
 render bundles. The next CPU-oriented implementation should combine cached
 bindings with correctly invalidated native bundles, not freeze active meshes
@@ -2708,7 +2708,7 @@ sustained performance comparison.
 `native_xr_portal_render_bundle_validation.js` opts into Babylon's existing
 dynamic cache (`compatibilityMode = false`), explicitly rejecting snapshots
 and material/active-mesh freezing. Its four poses are also pixel-identical,
-and visibility changes during motion. NativeWebGPU still replays C++ closures
+and visibility changes during motion. NativeWgpu still replays C++ closures
 for these bundles, including a per-bundle JS callback; this is not a real
 wgpu render-bundle implementation. The unmatched warm check does not establish
 a speedup, so the ordinary command-stream path remains the comparison default.

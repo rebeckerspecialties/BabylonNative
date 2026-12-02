@@ -1,9 +1,9 @@
 # Headless WebGPU CTS
 
 This runner executes unmodified gpuweb CTS fixtures in BabylonNative's existing
-AppRuntime/JavaScriptCore/NativeWebGPU environment. It creates a headless native
+AppRuntime/JavaScriptCore/NativeWgpu environment. It creates a headless native
 wgpu device with validation enabled. No document, canvas, image, video, layout,
-or test-only EventTarget mocks are installed. NativeWebGPU provides production
+or test-only EventTarget mocks are installed. NativeWgpu provides production
 GPU interfaces and headless error-event delivery; Window supplies scheduling and
 `queueMicrotask`. A monotonic `performance.now()` completes the runner's host services.
 
@@ -25,15 +25,15 @@ From the BabylonNative root, prepare build-only dependencies:
 git clone https://github.com/gpuweb/cts.git build_wgpu_cts/cts
 git -C build_wgpu_cts/cts checkout 32cc9f03ad14135b5f6f833dba83e7e80edc256f
 npm install --prefix build_wgpu_cts/tools --no-audit --no-fund --ignore-scripts --save-exact esbuild@0.25.10 webgpu@0.6.0
-node Plugins/NativeWebGPU/Tests/CTS/build.mjs
+node Plugins/NativeWgpu/Tests/CTS/build.mjs
 ```
 
 Reuse the configured canonical integration build. The test targets require
 `BABYLON_NATIVE_BUILD_WEBGPU_TESTS=ON`:
 
 ```sh
-PATH=/Users/matt/.rustup/toolchains/1.94.1-aarch64-apple-darwin/bin:$PATH CARGO_NET_OFFLINE=true cmake --build build_wgpu_pr_stack/canonical-build --target NativeWebGPUCtsRunner NativeWebGPUAsyncTests --parallel 6
-node Plugins/NativeWebGPU/Tests/CTS/run.mjs
+PATH=/Users/matt/.rustup/toolchains/1.94.1-aarch64-apple-darwin/bin:$PATH CARGO_NET_OFFLINE=true cmake --build build_wgpu_pr_stack/canonical-build --target NativeWgpuCtsRunner NativeWgpuAsyncTests --parallel 6
+node Plugins/NativeWgpu/Tests/CTS/run.mjs
 ```
 
 `run.mjs` accepts an alternative native executable and evidence directory as its
@@ -44,7 +44,7 @@ lock, CTS revision, bundle/executable hashes, repository head, and dirty state.
 It exits nonzero if either provider fails. A third argument selects a query manifest:
 
 ```sh
-caffeinate -i node Plugins/NativeWebGPU/Tests/CTS/run.mjs '' build_wgpu_cts/results/errors Plugins/NativeWebGPU/Tests/CTS/errors.json
+caffeinate -i node Plugins/NativeWgpu/Tests/CTS/run.mjs '' build_wgpu_cts/results/errors Plugins/NativeWgpu/Tests/CTS/errors.json
 ```
 
 `texture-views.json` selects the two core-format `createTexture:viewFormats`
@@ -54,7 +54,7 @@ in the same manifest position to check declared and undeclared view formats.
 For a single case, without the Dawn control:
 
 ```sh
-build_wgpu_pr_stack/canonical-build/Plugins/NativeWebGPU/Tests/NativeWebGPUCtsRunner build_wgpu_cts/cts-smoke.js 45 'webgpu:api,operation,compute,basic:memcpy:*'
+build_wgpu_pr_stack/canonical-build/Plugins/NativeWgpu/Tests/NativeWgpuCtsRunner build_wgpu_cts/cts-smoke.js 45 'webgpu:api,operation,compute,basic:memcpy:*'
 ```
 
 The 30-second per-case guard aborts on incomplete cleanup, never marks a running
@@ -81,13 +81,13 @@ rustup component add rust-src --toolchain 1.94.1
 export CC="$(brew --prefix llvm)/bin/clang"
 export CXX="$(brew --prefix llvm)/bin/clang++"
 export OBJC="$CC" OBJCXX="$CXX"
-node Plugins/NativeWebGPU/Tests/CTS/configure.mjs asan build_wgpu_cts/asan-current
-cmake --build build_wgpu_cts/asan-current --target NativeWebGPUCtsRunner NativeWebGPUAsyncTests --parallel 6
+node Plugins/NativeWgpu/Tests/CTS/configure.mjs asan build_wgpu_cts/asan-current
+cmake --build build_wgpu_cts/asan-current --target NativeWgpuCtsRunner NativeWgpuAsyncTests --parallel 6
 export ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1
 export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
-caffeinate -i node Plugins/NativeWebGPU/Tests/CTS/run.mjs --native-only build_wgpu_cts/asan-current/Plugins/NativeWebGPU/Tests/NativeWebGPUCtsRunner build_wgpu_cts/results/asan-operations
-caffeinate -i node Plugins/NativeWebGPU/Tests/CTS/run.mjs --native-only build_wgpu_cts/asan-current/Plugins/NativeWebGPU/Tests/NativeWebGPUCtsRunner build_wgpu_cts/results/asan-errors Plugins/NativeWebGPU/Tests/CTS/errors.json
-build_wgpu_cts/asan-current/Plugins/NativeWebGPU/Tests/NativeWebGPUAsyncTests
+caffeinate -i node Plugins/NativeWgpu/Tests/CTS/run.mjs --native-only build_wgpu_cts/asan-current/Plugins/NativeWgpu/Tests/NativeWgpuCtsRunner build_wgpu_cts/results/asan-operations
+caffeinate -i node Plugins/NativeWgpu/Tests/CTS/run.mjs --native-only build_wgpu_cts/asan-current/Plugins/NativeWgpu/Tests/NativeWgpuCtsRunner build_wgpu_cts/results/asan-errors Plugins/NativeWgpu/Tests/CTS/errors.json
+build_wgpu_cts/asan-current/Plugins/NativeWgpu/Tests/NativeWgpuAsyncTests
 ```
 
 An optional fourth argument to `configure.mjs` seeds project options and source
@@ -136,7 +136,7 @@ implied.
 | RGBA8 2D texture copies, regions and mip levels | 1 | 112 |
 | Total | 25 | 544 |
 
-NativeWebGPU and the Dawn `webgpu@0.6.0` Metal control pass **25/25 cases, 544 subcases**, with
+NativeWgpu and the Dawn `webgpu@0.6.0` Metal control pass **25/25 cases, 544 subcases**, with
 no warnings or skips. This is the packaged control version, not a claim that its
 binary was built from the inspected current Dawn source commit above.
 
