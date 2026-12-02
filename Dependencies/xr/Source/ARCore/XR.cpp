@@ -1144,7 +1144,7 @@ namespace xr
                 auto planeIterator{ planeMap.find(planeTrackable) };
                 if (planeIterator != planeMap.end())
                 {
-                    UpdatePlane(updatedPlanes, GetPlaneByID(planeIterator->second), rawPose, planePolygonBuffer, polygonSize);
+                    UpdatePlane(updatedPlanes, GetPlaneByID(planeIterator->second), rawPose, planePolygonBuffer);
                     ArTrackable_release(reinterpret_cast<ArTrackable*>(planeTrackable));
                 }
                 else
@@ -1153,7 +1153,7 @@ namespace xr
                     Planes.emplace_back();
                     auto& plane{ Planes.back() };
                     planeMap.insert({planeTrackable, plane.ID});
-                    UpdatePlane(updatedPlanes, plane, rawPose, planePolygonBuffer, polygonSize);
+                    UpdatePlane(updatedPlanes, plane, rawPose, planePolygonBuffer);
                 }
             }
         }
@@ -1377,28 +1377,16 @@ namespace xr
             }
         }
 
-        void UpdatePlane(std::vector<Frame::Plane::Identifier>& updatedPlanes, Frame::Plane& plane, const float rawPose[], std::vector<float>& newPolygon, size_t polygonSize)
+        void UpdatePlane(std::vector<Frame::Plane::Identifier>& updatedPlanes, Frame::Plane& plane, const float rawPose[], std::vector<float>& newPolygon)
         {
             // Grab the new center
             Pose newCenter{};
             RawToPose(rawPose, newCenter);
 
-            // Plane was not actually updated return.
-            if (!CheckIfPlaneWasUpdated(plane, newPolygon, newCenter))
+            if (UpdateTrackedPlane(plane, newCenter, newPolygon, PolygonFormat::XZ, false))
             {
-                return;
+                updatedPlanes.push_back(plane.ID);
             }
-
-            // Update the center pose.
-            plane.Center = newCenter;
-
-            // Swap the old polygon with the new one.
-            plane.Polygon.swap(newPolygon);
-
-            // Set the polygon size, and format.
-            plane.PolygonSize = polygonSize / 2;
-            plane.PolygonFormat = PolygonFormat::XZ;
-            updatedPlanes.push_back(plane.ID);
         }
     };
 

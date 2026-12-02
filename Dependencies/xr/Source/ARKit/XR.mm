@@ -1481,20 +1481,15 @@ namespace xr {
 
                     // Update the existing plane if it exists, otherwise create a new plane, and add it to our list of planes.
                     const std::string planeKey{[updatedPlane.identifier.UUIDString UTF8String]};
-                    auto planeIterator = planeMap.find(planeKey);
-                    if (planeIterator != planeMap.end()) {
-                        auto& plane = GetPlaneByID(planeIterator->second);
-                        UpdatePlane(updatedPlanes, plane, updatedPlane, planePolygonBuffer, polygonSize);
-                        UpdatePlaneSceneObject(updatedSceneObjects, plane, updatedPlane, planeKey);
-                    } else {
-                        // This is a new plane, create it and initialize its values.
-                        Planes.emplace_back();
-                        auto& plane = Planes.back();
-                        planeMap.insert({planeKey, plane.ID});
-
-                        // Fill in the polygon and center pose.
-                        UpdatePlane(updatedPlanes, plane, updatedPlane, planePolygonBuffer, polygonSize);
-                        UpdatePlaneSceneObject(updatedSceneObjects, plane, updatedPlane, planeKey);
+                    const auto it = planeMap.find(planeKey);
+                    const bool created = it == planeMap.end();
+                    auto& plane = created ? Planes.emplace_back() : GetPlaneByID(it->second);
+                    if (created) {
+                        planeMap.emplace(planeKey, plane.ID);
+                    }
+                    const bool classificationChanged = UpdatePlaneSceneObject(updatedSceneObjects, plane, updatedPlane, planeKey);
+                    if (UpdateTrackedPlane(plane, TransformToPose(updatedPlane.transform), planePolygonBuffer, PolygonFormat::XYZ, classificationChanged)) {
+                        updatedPlanes.push_back(plane.ID);
                     }
                 }
 
@@ -2021,7 +2016,7 @@ namespace xr {
             return SceneObjectType::Inferred;
         }
 
-        void UpdatePlaneSceneObject(std::vector<Frame::SceneObject::Identifier>& updatedSceneObjects, Frame::Plane& plane, ARPlaneAnchor* planeAnchor, const std::string& planeKey) {
+        bool UpdatePlaneSceneObject(std::vector<Frame::SceneObject::Identifier>& updatedSceneObjects, Frame::Plane& plane, ARPlaneAnchor* planeAnchor, const std::string& planeKey) {
             auto sceneObjectIterator = planeSceneObjectMap.find(planeKey);
             bool sceneObjectCreated = false;
             if (sceneObjectIterator == planeSceneObjectMap.end()) {
@@ -2037,25 +2032,9 @@ namespace xr {
             if (sceneObjectCreated || sceneObject.Type != type) {
                 sceneObject.Type = type;
                 updatedSceneObjects.push_back(sceneObject.ID);
+                return true;
             }
-        }
-
-        void UpdatePlane(std::vector<Frame::Plane::Identifier>& updatedPlanes, Frame::Plane& plane, ARPlaneAnchor* planeAnchor, std::vector<float>& newPolygon, size_t polygonSize) {
-            Pose newCenter = TransformToPose(planeAnchor.transform);
-
-            // If the plane was not actually updated, free the polygon buffer, and return.
-            if (!CheckIfPlaneWasUpdated(plane, newPolygon, newCenter)) {
-                return;
-            }
-
-            // Update the center of the plane
-            plane.Center = newCenter;
-
-            // Store the polygon.
-            plane.Polygon.swap(newPolygon);
-            plane.PolygonSize = polygonSize;
-            plane.PolygonFormat = PolygonFormat::XYZ;
-            updatedPlanes.push_back(plane.ID);
+            return false;
         }
         
         void UpdateImageTrackingResult(std::vector<Frame::ImageTrackingResult::Identifier>& updatedImageTrackingResults, Frame::ImageTrackingResult& imageTrackingResult, ARImageAnchor* imageAnchor) {
