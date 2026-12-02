@@ -251,24 +251,21 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
     let size = vec2f(dimensions);
     let center = input.vUV * size;
     let quarter = 0.25 * size * vec2f(abs(dpdx(input.vUV.x)), abs(dpdy(input.vUV.y)));
+    let lo = clamp(vec2i(center - quarter), vec2i(0), dimensions - 1);
+    let hi = clamp(vec2i(center + quarter), vec2i(0), dimensions - 1);
     var positions: array<vec3f, 4>;
-    var normals: array<vec3f, 4>;
-    var depths: array<f32, 4>;
+    var depths = vec4f(0.0);
     var farIndex = -1;
     var farDepth = 0.0;
     var depthSign = 1.0;
     for (var i = 0; i < 4; i++) {
-        let offset = vec2f(select(-1.0, 1.0, (i & 1) == 1), select(-1.0, 1.0, i >= 2)) * quarter;
-        let pixel = clamp(vec2i(center + offset), vec2i(0), dimensions - 1);
+        let pixel = select(lo, hi, vec2<bool>((i & 1) != 0, i >= 2));
         let signedDepth = textureLoad(depthSampler, pixel, 0).r;
-        var depth = abs(signedDepth);
-        if (depth >= uniforms.maxZ) { depth = 0.0; }
-        depths[i] = depth;
-        // An empty or clipped tap cannot select the plane or contribute to its normal.
-        if (depth == 0.0) { continue; }
+        let depth = abs(signedDepth);
+        if (!(depth > 0.0 && depth < uniforms.maxZ)) { continue; }
         let tapSign = select(1.0, -1.0, signedDepth < 0.0);
+        depths[i] = depth;
         positions[i] = portalViewPosition((vec2f(pixel) + 0.5) / size, depth, tapSign);
-        normals[i] = uniforms.normalToView * textureLoad(normalSampler, pixel, 0).xyz;
         if (depth > farDepth) {
             farDepth = depth;
             farIndex = i;
@@ -279,7 +276,8 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         fragmentOutputs.color = vec4f(0.0);
         return fragmentOutputs;
     }
-    let farNormal = normals[farIndex];
+    let farPixel = select(lo, hi, vec2<bool>((farIndex & 1) != 0, farIndex >= 2));
+    let farNormal = uniforms.normalToView * textureLoad(normalSampler, farPixel, 0).xyz;
     let farLength = length(farNormal);
     // Depth is written where a cutout's alpha exceeds the pre-pass threshold of
     // 0.4, which leaves less than 0.6 of the normal behind it.
@@ -295,8 +293,13 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
     var count = 0.0;
     for (var i = 0; i < 4; i++) {
         if (depths[i] > 0.0 && abs(dot(plane, positions[i] - positions[farIndex])) <= tolerance) {
+            var tapNormal = farNormal;
+            if (i != farIndex) {
+                let pixel = select(lo, hi, vec2<bool>((i & 1) != 0, i >= 2));
+                tapNormal = uniforms.normalToView * textureLoad(normalSampler, pixel, 0).xyz;
+            }
             reciprocal += 1.0 / depths[i];
-            normal += normals[i];
+            normal += tapNormal;
             point += positions[i];
             count += 1.0;
         }
