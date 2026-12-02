@@ -538,6 +538,20 @@ Java_com_babylonjs_embedding_BabylonNative_viewDetach(JNIEnv*, jclass, jlong han
     delete reinterpret_cast<AndroidView*>(handle);
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_babylonjs_embedding_BabylonNative_viewAttachOffscreen(JNIEnv*, jclass, jlong runtimeHandle)
+{
+    try
+    {
+        auto view = std::make_unique<AndroidView>(*AsRuntime(runtimeHandle), OwnedWindow{nullptr, &ANativeWindow_release});
+        return reinterpret_cast<jlong>(view.release());
+    }
+    catch (const std::exception&)
+    {
+        return 0;
+    }
+}
+
 JNIEXPORT void JNICALL
 Java_com_babylonjs_embedding_BabylonNative_viewRenderFrame(JNIEnv*, jclass, jlong handle)
 {
