@@ -6,7 +6,7 @@
 
 #include <Babylon/Graphics/DeviceContext.h>
 #include <Babylon/Graphics/WgpuInterop.h>
-#include <Babylon/Plugins/NativeWebGPU.h>
+#include <Babylon/Plugins/NativeWgpu.h>
 #include <napi/napi.h>
 #include <arcana/threading/task.h>
 #include <arcana/tracing/trace_region.h>
@@ -738,12 +738,12 @@ namespace Babylon
 
                     const auto eyeCount = std::max<uint32_t>(1, static_cast<uint32_t>(viewConfig.ViewTextureSize.Depth));
                     viewConfig.RenderTargets.resize(eyeCount);
-                    auto jsColorTexture = Plugins::NativeWebGPU::CreateTextureFromNativeId(
+                    auto jsColorTexture = Plugins::NativeWgpu::CreateTextureFromNativeId(
                         m_env, colorTextureId, "NativeXR.color", colorFormat, textureWidth, textureHeight, textureLayers, colorUsage);
                     Napi::Value jsDepthTexture = m_env.Null();
                     if (useDepth)
                     {
-                        jsDepthTexture = Plugins::NativeWebGPU::CreateTextureFromNativeId(
+                        jsDepthTexture = Plugins::NativeWgpu::CreateTextureFromNativeId(
                             m_env, depthTextureId, "NativeXR.depth", depthFormat, textureWidth, textureHeight, textureLayers, depthUsage);
                     }
                     for (auto& renderTarget : viewConfig.RenderTargets)
@@ -814,7 +814,7 @@ namespace Babylon
                     const auto descriptor = MakeTextureDescriptorJson(label, images.Width, images.Height, images.Views, format, usage);
                     id = babylon_wgpu_native_import_openxr_data_texture(image.Image, images.Width, images.Height, image.Format, descriptor.c_str());
                     if (!id) throw std::runtime_error{"Could not import OpenXR space-warp attachment: " + GetLastWgpuError()};
-                    js = Napi::Persistent(NativeWebGPU::CreateTextureFromNativeId(m_env, id, label, format, images.Width, images.Height, images.Views, usage));
+                    js = Napi::Persistent(NativeWgpu::CreateTextureFromNativeId(m_env, id, label, format, images.Width, images.Height, images.Views, usage));
                 };
                 if (target.JsColorTexture.IsEmpty())
                     bind(images.Motion, "XRProjectionLayer.motion", "rgba16float", target.ColorTextureId, target.JsColorTexture);
@@ -839,14 +839,14 @@ namespace Babylon
                 const auto descriptor = MakeTextureDescriptorJson("XRCompositionLayer", width, height, slices, format.c_str(), usage | 2);
                 target.ColorTextureId = babylon_wgpu_native_import_vulkan_texture(image.Image, width, height, image.Format, descriptor.c_str(), image.RightCubeImage);
                 if (!target.ColorTextureId) throw std::runtime_error{"Could not import OpenXR compositor image: " + GetLastWgpuError()};
-                target.JsColorTexture = Napi::Persistent(NativeWebGPU::CreateTextureFromNativeId(
+                target.JsColorTexture = Napi::Persistent(NativeWgpu::CreateTextureFromNativeId(
                     m_env, target.ColorTextureId, "XRCompositionLayer", format.c_str(), width, height, slices, usage));
                 if (!depthFormat.empty())
                 {
                     const auto depth = MakeTextureDescriptorJson("XRCompositionLayer.depth", width, height, slices, depthFormat.c_str(), WEBGPU_TEXTURE_USAGE_RENDER_ATTACHMENT);
                     target.DepthTextureId = babylon_wgpu_native_create_texture(depth.c_str());
                     if (!target.DepthTextureId) throw std::runtime_error{"Could not create layer depth: " + GetLastWgpuError()};
-                    target.JsDepthTexture = Napi::Persistent(NativeWebGPU::CreateTextureFromNativeId(
+                    target.JsDepthTexture = Napi::Persistent(NativeWgpu::CreateTextureFromNativeId(
                         m_env, target.DepthTextureId, "XRCompositionLayer.depth", depthFormat.c_str(), width, height, slices, WEBGPU_TEXTURE_USAGE_RENDER_ATTACHMENT));
                 }
             }

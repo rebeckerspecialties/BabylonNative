@@ -130,7 +130,7 @@ Use the configured build caches, retaining their platform/toolchain settings:
 
 ```sh
 export PATH=/Users/matt/.rustup/toolchains/1.94.1-aarch64-apple-darwin/bin:$PATH
-cmake --build build_int_macos --target Playground UnitTests JsRuntimeHostUnitTests NativeWebGPUAsyncTests --parallel 8
+cmake --build build_int_macos --target Playground UnitTests JsRuntimeHostUnitTests NativeWgpuAsyncTests --parallel 8
 cmake --build build_int_ios --target Playground --config Release --parallel 8 -- 'CODE_SIGN_IDENTITY=Apple Development' PRODUCT_BUNDLE_IDENTIFIER=com.rebeckerspecialties.BabylonNative.Playground
 node --test Patches/testApplyPatch.mjs Apps/scripts/testReadinessFrameBoundaries.mjs Apps/scripts/testValidationSceneLifetime.mjs
 node Apps/scripts/applyBabylonJsPatchStack.js --check

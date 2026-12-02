@@ -13,7 +13,7 @@ set(BABYLON_SCRIPTS
     "../node_modules/babylonjs-procedural-textures/babylonjs.proceduralTextures.js"
     "../node_modules/earcut/dist/earcut.min.js")
 
-if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
+if(BABYLON_NATIVE_PLUGIN_NATIVEWGPU)
     list(APPEND BABYLON_SCRIPTS
         "../node_modules/babylonjs/babylon.native-build.json"
         "../node_modules/babylonjs/babylon.accessor-report.json")

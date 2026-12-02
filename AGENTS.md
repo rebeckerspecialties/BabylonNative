@@ -89,7 +89,7 @@ Validation harness lessons:
 - The replacement wgpu-native PRs are runtime #630 and dependent tests #631.
   Both currently need maintainer Actions approval. Empty-pop/Internal-filter C
   API fixes must remain a separate follow-up after both replacements pass CI.
-- NativeWebGPU CTS lives in `Plugins/NativeWebGPU/Tests/CTS/README.md`. The
+- NativeWgpu CTS lives in `Plugins/NativeWgpu/Tests/CTS/README.md`. The
   original 25-case operation selection and the 75-case error/mapping selection
   now pass natively on M4 Metal. Keep the packaged Dawn control's eight mapping
   failures visible; no CTS assertions or screenshot thresholds were relaxed.
@@ -148,23 +148,23 @@ preserve author/email/date plus source-commit provenance when reshaping tests.
   - `Texture Repetition - PBR Material` currently has a real native mismatch
     (`7,808` pixels, about `3.25%`), so its native `errorRatio` is tightened to
     `1.0` to keep it failing until root-caused.
-- `Lighting Volume` was force-run with NativeWebGPU and only differed by
+- `Lighting Volume` was force-run with NativeWgpu and only differed by
   `22` pixels; do not tighten it without new visual evidence of missing
   semantic content.
-- Refraction and material-plugin coverage now has useful NativeWebGPU signal:
+- Refraction and material-plugin coverage now has useful NativeWgpu signal:
   - `131` Simple refraction
   - `249` PBR refraction
   - `314` Refraction local cube map STD
   - `315` Refraction local cube map PBR
   - `376` MeshDebugPluginMaterial
-- GLSL-only samples should stay explicitly excluded from NativeWebGPU unless they gain WGSL implementations:
+- GLSL-only samples should stay explicitly excluded from NativeWgpu unless they gain WGSL implementations:
   - `337` Material Plugin uses GLSL-only custom MaterialPlugin code.
   - `656` Particles - Effects uses custom GLSL `createEffectForParticles`.
 - Particle ramp-gradient tests are passing:
   - `649` Particles - Ramp Gradient
   - `650` Particles - Ramp Gradient Remap
   - `651` Particles - Ramp Gradient Remap Alpha
-- GUI gradient tests are not resolved. Forced NativeWebGPU runs still fail with large diffs:
+- GUI gradient tests are not resolved. Forced NativeWgpu runs still fail with large diffs:
   - `354` GUI Gradient Linear: about 22k differing pixels
   - `355` GUI Gradient Radial: about 60k differing pixels
   - `356` GUI Gradient Linear with transparency: about 50k differing pixels
@@ -462,11 +462,11 @@ Where the AR portal's frame time actually goes (iPhone 12, measured 2026-08-22):
   its geometry buffer re-renders the scene: 81 draws per frame with it, 47
   without.
 - The WebGPU render-command batcher (Babylon.js `WebGPUEngine.renderPassCommandRecorderProvider`,
-  upstream since 9.33) is installed by default since 2026-11-10. NativeWebGPU defines one provider,
+  upstream since 9.33) is installed by default since 2026-11-10. NativeWgpu defines one provider,
   `navigator.gpu.__babylonNativeRenderPassCommandRecorderProvider` (`recordsAtomically: true`,
   `onDisabled` reports into `_backendStats()`), and installs it after `initAsync` on every engine
   created from the `BABYLON` UMD global (`InstallRenderPassCommandRecorderProviderByDefault` in
-  `Plugins/NativeWebGPU/Source/NativeWebGPU.cpp`). Module-bundled apps (no `BABYLON` global) call
+  `Plugins/NativeWgpu/Source/NativeWgpu.cpp`). Module-bundled apps (no `BABYLON` global) call
   `navigator.gpu._installRenderPassCommandRecorderProvider(WebGPUEngine)` once, or assign the
   provider themselves. To compare without it, set `engine.renderPassCommandRecorderProvider = null`.
   Confirm with `navigator.gpu._backendStats()`: `renderPassCommandStreamCount` advances once per
@@ -504,6 +504,6 @@ Open NativeXR portal questions for the next optimization session:
 
 ## Error Handling Expectations
 
-- NativeWebGPU does not ship glslang/twgsl. If Babylon.js code asks WebGPU to compile GLSL, surface an actionable JS error that names the shader/effect and says the path needs WGSL or an explicit NativeWebGPU exclusion.
+- NativeWgpu does not ship glslang/twgsl. If Babylon.js code asks WebGPU to compile GLSL, surface an actionable JS error that names the shader/effect and says the path needs WGSL or an explicit NativeWgpu exclusion.
 - Async shader preparation rejection must propagate into Babylon.js effect compilation errors with a useful stack. Do not let readiness pumps turn those into anonymous timeouts.
 - Keep screenshot validation failures diagnostic-first: capture the scene readiness state, native backend stats, and saved result/error images instead of adding sleeps or broad thresholds.

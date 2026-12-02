@@ -5,7 +5,7 @@
 
 // Shared C ABI declarations for the GraphicsWgpu Rust backend.
 // Keep this header as the single declaration source used by both
-// Core/GraphicsWgpu and Plugins/NativeWebGPU.
+// Core/GraphicsWgpu and Plugins/NativeWgpu.
 
 struct BabylonWgpuConfig final
 {
