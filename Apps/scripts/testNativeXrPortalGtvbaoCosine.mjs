@@ -369,11 +369,15 @@ for (const separateGeometry of [true, false]) {
     test("each eye binds current geometry and projection; separate geometry=" + separateGeometry, () => {
         const c = install();
         Object.assign(c.BABYLON, { GeometryBufferRenderer: B.GeometryBufferRenderer, Matrix: B.Matrix, PostProcess: class {} });
-        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
+        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable() });
         const ao = pass(), h = pass(), v = pass(), combine = pass();
         const left = B.Matrix.Identity(), right = B.Matrix.Identity();
         left.m[8] = -0.05;
         right.m[8] = 0.05;
+        left.m[0] = 2;
+        right.m[0] = 4;
+        left.m[5] = -4;
+        right.m[5] = 2;
         let eye = 0, installed;
         const camera = { mode: B.Camera.PERSPECTIVE_CAMERA, _postProcesses: [ao, h, v, combine],
             attachPostProcess: p => { installed = p; } };
@@ -392,6 +396,13 @@ for (const separateGeometry of [true, false]) {
             const bound = {};
             installed.onApply({ setTexture: (k, value) => { bound[k] = value; }, setMatrix: (k, value) => { bound[k] = value; }, setFloat() {}, setMatrix3x3() {} });
             assert.deepEqual(bound, { depthSampler: eye ? "R-depth" : "L-depth", normalSampler: eye ? "R-normal" : "L-normal", projection: eye ? right : left });
+            // The thin SSAO wrapper has just bound scales from camera.fov and the spectator aspect.
+            const kernel = { xViewport: 10, yViewport: 5, projection: null };
+            ao.onBeforeRenderObservable.notifyObservers({
+                setMatrix: (key, value) => { kernel[key] = value; },
+                setFloat: (key, value) => { kernel[key] = value; },
+            });
+            assert.deepEqual(kernel, { xViewport: eye ? 0.25 : 0.5, yViewport: eye ? 0.5 : -0.25, projection: eye ? right : left });
         }
         if (separateGeometry) {
             scene.activeCamera = camera;
@@ -404,7 +415,7 @@ for (const separateGeometry of [true, false]) {
 for (const retainColorCopy of [true, false]) {
     test("geometry feeds AO without replacing scene color; color copy=" + retainColorCopy, () => {
         const c = install();
-        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
+        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable() });
         const color = pass(), ssao = pass(), blurH = pass(), blurV = pass(), combine = pass();
         const chain = [...(retainColorCopy ? [color] : []), ssao, blurH, blurV, combine];
         const camera = { mode: B.Camera.PERSPECTIVE_CAMERA, _postProcesses: chain, attachPostProcess(p, i) { chain.splice(i, 0, p); } };
@@ -427,7 +438,7 @@ for (const mode of ["stereo", "supersampled", "downstream-pass", "scaled-viewpor
         c.__nativeArPortalSupersampleTownColor = mode !== "stereo";
         c.BABYLON.Matrix = B.Matrix;
         c.BABYLON.PostProcess = class {};
-        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
+        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable() });
         const [color, ao, h, v, combine] = Array.from({ length: 5 }, pass);
         let fragment;
         Object.assign(color, {
