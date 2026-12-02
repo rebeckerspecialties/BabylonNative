@@ -232,17 +232,17 @@ option(BABYLON_NATIVE_PLUGIN_NATIVEINPUT "Include Babylon Native Plugin NativeIn
 option(BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT "Include Babylon Native Plugin NativeMeshopt." OFF)
 option(BABYLON_NATIVE_PLUGIN_NATIVEOPTIMIZATIONS "Include Babylon Native Plugin NativeOptimizations." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVETRACING "Include Babylon Native Plugin NativeTracing." ON)
-option(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU "Include Babylon Native Plugin NativeWebGPU." ON)
+option(BABYLON_NATIVE_PLUGIN_NATIVEWGPU "Include Babylon Native Plugin NativeWgpu." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVEXR "Include Babylon Native Plugin XR." ON)
 option(BABYLON_NATIVE_PLUGIN_SHADERCACHE "Include Babylon Native Plugin ShaderCache." ON)
 option(BABYLON_NATIVE_PLUGIN_SHADERCOMPILER "Include Babylon Native Plugin ShaderCompiler." ON)
 option(BABYLON_NATIVE_PLUGIN_SHADERTOOL "Include Babylon Native Plugin ShaderTool." ON)
 option(BABYLON_NATIVE_PLUGIN_TESTUTILS "Include Babylon Native Plugin TestUtils." ON)
 option(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE "Use upstream wgpu-native as the Rust backend base (experimental)." OFF)
-# NativeWebGPU/Canvas options are hardwired ON for the wgpu branch (see FORCE overrides below).
+# NativeWgpu/Canvas options are hardwired ON for the wgpu branch (see FORCE overrides below).
 # TODO(bgfx-removal): Convert these back to user-facing option() toggles once the bgfx backend
 # is fully removed and the wgpu path is the only backend.
-option(BABYLON_NATIVE_BUILD_WEBGPU_TESTS "Build NativeWebGPU async bridge gtests on desktop hosts." OFF)
+option(BABYLON_NATIVE_BUILD_WEBGPU_TESTS "Build NativeWgpu async bridge gtests on desktop hosts." OFF)
 option(BABYLON_NATIVE_ENABLE_WEBGPU_DEVELOPER_FEATURES "Expose non-standard WebGPU developer hooks (Chromium/WebKit developer-features analog)." OFF)
 option(BABYLON_NATIVE_ENABLE_UNSAFE_WEBGPU "Expose non-standard unsafe WebGPU hooks (Chromium enable-unsafe-webgpu analog)." OFF)
 option(BABYLON_NATIVE_LTO_BITCODE_STATIC_LIBS "Compile native static libraries as LLVM bitcode and use Rust linker-plugin LTO for final whole-program optimization." OFF)
@@ -374,7 +374,7 @@ if(APPLE OR TARGET bimg)
 else()
     set(BABYLON_NATIVE_PLUGIN_NATIVEENCODING OFF CACHE BOOL "Include Babylon Native Plugin NativeEncoding." FORCE)
 endif()
-set(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU ON CACHE BOOL "Include Babylon Native Plugin NativeWebGPU." FORCE)
+set(BABYLON_NATIVE_PLUGIN_NATIVEWGPU ON CACHE BOOL "Include Babylon Native Plugin NativeWgpu." FORCE)
 set(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE ON CACHE BOOL "Use upstream wgpu-native as the Rust backend base." FORCE)
 set(BABYLON_NATIVE_WGPU_NATIVE_RLIB ON CACHE BOOL "Build wgpu-native in the shared Cargo graph instead of linking a second Rust staticlib." FORCE)
 set(BABYLON_NATIVE_POLYFILL_WINDOW ON CACHE BOOL "Include Babylon Native Polyfill Window." FORCE)
@@ -383,8 +383,8 @@ set(BABYLON_NATIVE_POLYFILL_CANVAS_WGPU ON CACHE BOOL "Use the wgpu/femtovg Canv
 
 # bgfx-dependent plugins: disabled on wgpu branch (no bgfx consumer exists).
 # ShaderCache/ShaderCompiler/ShaderTool use BgfxShaderInfo and bgfx shader binaries.
-# NativeEngine is the bgfx rendering backend replaced by NativeWebGPU.
-# NativeXr is enabled on supported mobile platforms through NativeWebGPU texture interop.
+# NativeEngine is the bgfx rendering backend replaced by NativeWgpu.
+# NativeXr is enabled on supported mobile platforms through NativeWgpu texture interop.
 # TODO(bgfx-removal): Remove these FORCE overrides when bgfx is fully removed.
 set(BABYLON_NATIVE_PLUGIN_EXTERNALTEXTURE OFF CACHE BOOL "" FORCE)
 set(BABYLON_NATIVE_PLUGIN_NATIVECAMERA OFF CACHE BOOL "" FORCE)
