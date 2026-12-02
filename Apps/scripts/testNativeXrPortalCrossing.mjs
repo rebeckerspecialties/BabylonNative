@@ -10,6 +10,16 @@ vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_babylon_po
 const tracker = () => context.createPortalCrossingTracker(0.62, 1.08, 0.05);
 const p = (z, x = 0, y = 0) => ({ x, y, z });
 
+test("a Babylon camera with a retained or emulated position is not a tracked head", () => {
+    const { TRACKING, TRACKING_LOST, NOT_TRACKING } = context.BABYLON.WebXRTrackingState;
+    const position = p(1), globalPosition = p(2);
+    for (const trackingState of [TRACKING_LOST, NOT_TRACKING]) {
+        assert.equal(context.trackedPortalHeadPosition({ trackingState, position, globalPosition }), null);
+    }
+    assert.equal(context.trackedPortalHeadPosition(null), null);
+    assert.equal(context.trackedPortalHeadPosition({ trackingState: TRACKING, position, globalPosition }), globalPosition);
+});
+
 for (const hz of [12, 36, 60, 72, 120]) {
     for (const sign of [-1, 1]) {
         test(`walk through and back at 1 m/s, ${hz} Hz, front sign ${sign}`, () => {

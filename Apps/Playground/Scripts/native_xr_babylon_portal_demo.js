@@ -207,6 +207,11 @@ function includeOnlyPortalMeshes(light, meshes) {
     });
 }
 
+function trackedPortalHeadPosition(camera) {
+    // Babylon retains camera coordinates when the pose disappears or only orientation is tracked.
+    return camera && camera.trackingState === BABYLON.WebXRTrackingState.TRACKING ? camera.globalPosition || camera.position : null;
+}
+
 function createPortalCrossingTracker(halfWidth, halfHeight, hysteresis) {
     var previous = new BABYLON.Vector3();
     var stableSide = 0;
@@ -2404,7 +2409,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 rootPilar.translate(BABYLON.Axis.Y, 1);
                 rootPilar.translate(BABYLON.Axis.X, -0.5);
                 rootPilar.translate(BABYLON.Axis.Z, 0.05);
-                updatePortalInsideState(currentCameraPosition());
+                updatePortalInsideState(trackedPortalHeadPosition(xrCamera));
                 reportStatus("native-xr-portal:crossing-reset:local=" + formatVector3(portalLastLocalCoordinates) +
                     ":frontSign=" + String(crossing.frontSign) + ":invertOccluder=" + String(nativeInvertOccluderSide));
                 tryCreatePortalAnchor(hitTest);
@@ -2498,6 +2503,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         });
         xr.baseExperience.sessionManager.onXRSessionEnded.add(function () {
             rectangle.isVisible = true;
+            crossing.update(null);
             referenceFloor = null;
             detectedFloorAim = false;
             nativeFloorPlanes = Object.create(null);
@@ -2593,7 +2599,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
             if (xrCamera !== undefined && portalPosition !== undefined) {
                 if (portalAppearded && globalThis.__nativeArPortalUseOfficialCrossingTest === true) {
-                    applyPortalOcclusionForInsideState(updatePortalInsideState(currentCameraPosition()));
+                    applyPortalOcclusionForInsideState(updatePortalInsideState(trackedPortalHeadPosition(xrCamera)));
                 }
             }
 
