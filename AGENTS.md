@@ -511,6 +511,20 @@ Open NativeXR portal questions for the next optimization session:
 <!-- quest-qualification-handoff -->
 ## Quest runtime qualification
 
+Reference spaces: test offsets using a moving viewer, not just stationary identity transforms.
+
+Start with the [shared Quest handoff](https://github.com/rebeckerspecialties/BabylonNative/blob/wgpu/Documentation/QuestRuntimeHandoff.md) for verified artifact pins, the camera ownership audit, and links to related PRs. Use normal logging, confirm both eyes on the physical display, and verify Home passthrough before and after a single test. Do not use compositor submission count as visual evidence or trigger hosted simulator screenshots for this handoff.
+
+- Implementation: Check nested offsets, ray direction and poses after recentering; avoid applying a view transform twice.
+- Device: Test panning and vertical translation on a tracking headset; validate hit/anchor on a device that actually supports them.
+
+XR animation timing and end events must follow session lifecycle, not request-handle numbering.
+
+Start with the [shared Quest handoff](https://github.com/rebeckerspecialties/BabylonNative/blob/wgpu/Documentation/QuestRuntimeHandoff.md) for verified artifact pins, the camera ownership audit, and links to related PRs. Use normal logging, confirm both eyes on the physical display, and verify Home passthrough before and after a single test. Do not use compositor submission count as visual evidence or trigger hosted simulator screenshots for this handoff.
+
+- Implementation: Audit cancellation, repeated sessions and exactly-once end delivery with queued callbacks.
+- Device: Run enter/end/re-enter, background/resume and normal Home handoff; check the clock stays monotonic.
+
 Session negotiation: reject unavailable required features, omit unavailable optional ones.
 
 Start with the [shared Quest handoff](https://github.com/rebeckerspecialties/BabylonNative/blob/wgpu/Documentation/QuestRuntimeHandoff.md) for verified artifact pins, the camera ownership audit, and links to related PRs. Use normal logging, confirm both eyes on the physical display, and verify Home passthrough before and after a single test. Do not use compositor submission count as visual evidence or trigger hosted simulator screenshots for this handoff.
