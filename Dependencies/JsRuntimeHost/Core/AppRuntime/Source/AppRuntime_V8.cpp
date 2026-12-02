@@ -1,6 +1,7 @@
 #include "AppRuntime.h"
 #include "V8Platform.h"
 #include <napi/env.h>
+#include "js_native_api_v8.h"
 
 #include <libplatform/libplatform.h>
 
@@ -116,6 +117,7 @@ namespace Babylon
             v8::Local<v8::Context> context = v8::Context::New(isolate);
             v8::Context::Scope context_scope{context};
 
+            // Finalizers queued by garbage collection drain on a dispatched task (see Napi::Attach).
             Napi::Env env = Napi::Attach(context, [this](std::function<void()> task) {
                 Dispatch([task = std::move(task)](Napi::Env) {
                     task();
@@ -161,5 +163,10 @@ namespace Babylon
     void AppRuntime::DrainMicrotasks(Napi::Env)
     {
         // V8 auto-drains microtasks. Foreground tasks run on AppRuntime's dispatcher.
+    }
+
+    void AppRuntime::RunDispatchLoop()
+    {
+        RunDispatcher();
     }
 }
