@@ -83,8 +83,7 @@ namespace Babylon
             // update the viewer pose here because we don't yet know the desired reference space.
             if (m_frame != frame)
             {
-                m_jsXRViewerPose.Reset();
-                m_viewerPoseSpace.Reset();
+                m_viewerPoses.Clear();
             }
             m_frame = frame;
 
@@ -190,22 +189,17 @@ namespace Babylon
             m_hasBegunTracking = true;
 
             const auto space = info[0].As<Napi::Object>();
-            if (!m_jsXRViewerPose.IsEmpty() && m_viewerPoseSpace.Value().StrictEquals(space))
+            if (const auto cached = m_viewerPoses.Find(space); !cached.IsEmpty())
             {
-                return m_jsXRViewerPose.Value();
+                return cached;
             }
             auto* referenceSpace = XRReferenceSpace::Unwrap(space);
             std::optional<xr::Pose> inverse;
             if (referenceSpace && (referenceSpace->HasOffset() || referenceSpace->IsViewer()))
                 inverse = InvertPose(referenceSpace->OriginInNativeFrame(ViewerOrigin()));
-            m_jsXRViewerPose = Napi::Persistent(XRViewerPose::New(info));
-            m_viewerPoseSpace = Napi::Persistent(space);
-            XRViewerPose::Unwrap(m_jsXRViewerPose.Value())->Update(
-                info,
-                m_frame,
-                inverse);
-
-            return m_jsXRViewerPose.Value();
+            const auto pose = XRViewerPose::New(info.Env(), m_createViewerPose.Value(), m_frame, inverse);
+            m_viewerPoses.Insert(space, pose);
+            return pose;
         }
 
         Napi::Value XRFrame::GetPose(const Napi::CallbackInfo& info)

@@ -650,6 +650,11 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                 } else {
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
                 }
+                // Resolve geometry coverage before either 1:1 or scaled color sampling.
+                // The AO textures and projection layer stay single-sampled.
+                if (engine.getCaps().maxMSAASamples >= 4 && globalThis.__nativeArPortalTownColorMSAA !== false) {
+                    original.samples = 4;
+                }
             }
             // This pass already owns the current eye's scene color. Reduce its separate
             // G-buffer directly into the AO input instead of copying color first.
@@ -675,6 +680,9 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             effect.setMatrix3x3("normalToView", normalToView);
         };
         ssao.onApply = function () {};
+        // ThinSSAO2PostProcess.bind runs after onApply and derives ray scales
+        // from the canvas aspect and camera.fov, not the current XR eye.
+        ssao.onBeforeRenderObservable.add(bindReconstruction);
         combinePass.onApplyObservable.add(function (effect) {
             bindGeometryInputs(effect, surfaceAwareUpsample);
             if (!surfaceAwareUpsample) return;
@@ -713,6 +721,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             ":samples=" + sampleLayout.slices * sampleLayout.steps * (sampleLayout.paired ? 2 : 1) + ":bits=32:precision=" + precision + ":noise=ordered-4x4:filter=box4*box2" +
             ":source=" + (prepass ? "pre-pass" : "geometry-buffer") + ":geometry=ao-resolution-plane-filtered:upsample=" + (surfaceAwareUpsample ? "surface-aware" : "bilinear") +
             ":scene-color=" + (retainEyeColor ? "eye-input" : "existing-chain") +
+            ":color-samples=" + (original ? original.samples : 1) +
             ":color-only-panes=" + panes.length + ":cutouts=" + cutouts + ":cutout-visibility=" + cutoutLiteral);
     }
 })();

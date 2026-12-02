@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../Playground/Scripts/native_xr_babylon_portal_demo.js", import.meta.url), "utf8");
 
-test("only calibrated-floor placement defers loading; a detected-plane runtime can load during scanning", () => {
+test("distinguish calibrated and detected floors before scheduling the town", () => {
     const ctx = vm.createContext({});
     vm.runInContext(source, ctx);
     for (const features of [undefined, [], ["hit-test"], ["hit-test", "plane-detection"], ["local-floor", "hit-test", "plane-detection"]]) {

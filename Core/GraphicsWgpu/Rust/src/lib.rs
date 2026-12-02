@@ -20,6 +20,8 @@ mod xr_eye_timing;
 #[cfg(any(target_os = "android", test))]
 mod xr_eye_sample;
 #[cfg(any(target_os = "android", test))]
+mod xr_direct_depth_clear;
+#[cfg(any(target_os = "android", test))]
 mod xr_warp_writes;
 mod canvas_snapshot;
 #[cfg(any(target_os = "android", test))]
@@ -2666,12 +2668,84 @@ mod upstream_wgpu_native {
         MayDiscard,
     }
 
+    #[cfg(target_os = "android")]
+    enum EyeTarget {
+        None,
+        Direct,
+        Resolve(crate::xr_eye_resolve::Target),
+    }
+
+    /// See `xr_direct_depth_clear`. Called only on the affected driver; every other device pays
+    /// for the caller's one flag test and nothing else.
+    #[cfg(target_os = "android")]
+    fn materialize_direct_eye_depth_clear(
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &WebGpuResourceTable,
+        descriptor: &RenderPassDescriptorCommand,
+        depth: Option<&mut wgpu::RenderPassDepthStencilAttachment<'_>>,
+        timestamps: &mut Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        use crate::xr_direct_depth_clear::{applies, split_timestamps, Color, Depth, Output, Pass};
+        let color = descriptor.color_attachments.first().and_then(Option::as_ref);
+        let clear = depth.as_deref().and_then(|depth| match depth.depth_ops {
+            Some(wgpu::Operations { load: wgpu::LoadOp::Clear(value), .. }) => Some(value),
+            _ => None,
+        });
+        let pass = Pass {
+            color_slots: descriptor.color_attachments.len(),
+            color: color.map(|color| Color { loads: color.load == wgpu::LoadOp::Load, resolves: color.resolve_target.is_some() }),
+            depth: depth.as_deref().map(|depth| {
+                let texture = depth.view.texture();
+                Depth {
+                    clears: clear.is_some(),
+                    format: texture.format(),
+                    layers: texture.depth_or_array_layers(),
+                    samples: texture.sample_count(),
+                    usage: texture.usage(),
+                }
+            }),
+            multiview: descriptor.multiview_mask.is_some(),
+        };
+        let output = || color.and_then(|color| resources.textures.get(&color.output_texture_id))
+            .map_or(Output::NotAnEye, TextureResource::eye_output);
+        let (Some(depth), Some(value)) = (depth, clear) else { return };
+        if !applies(&pass, output) {
+            return;
+        }
+
+        // Store the requested value first; the draw pass loads it and keeps the caller's store.
+        let query_set = timestamps.as_ref().map(|writes| writes.query_set);
+        let (clear_stamps, draw_stamps) = split_timestamps(
+            timestamps.as_ref().map_or((None, None), |writes| (writes.beginning_of_pass_write_index, writes.end_of_pass_write_index)));
+        let writes = |(beginning, end): (Option<u32>, Option<u32>)| {
+            query_set.filter(|_| beginning.is_some() || end.is_some()).map(|query_set| wgpu::RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: beginning,
+                end_of_pass_write_index: end,
+            })
+        };
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("XR direct eye depth clear"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth.view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(value), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: writes(clear_stamps),
+            ..Default::default()
+        }));
+        *timestamps = writes(draw_stamps);
+        if let Some(ops) = depth.depth_ops.as_mut() {
+            ops.load = wgpu::LoadOp::Load;
+        }
+    }
+
     struct TextureResource {
         xr_release: XrReleaseState,
         texture: wgpu::Texture,
         default_binding_view: std::sync::OnceLock<wgpu::TextureView>,
         #[cfg(target_os = "android")]
-        eye_target: Option<crate::xr_eye_resolve::Target>,
+        eye_target: EyeTarget,
         width: u32,
         height: u32,
         depth_or_array_layers: u32,
@@ -2679,6 +2753,18 @@ mod upstream_wgpu_native {
         sample_count: u32,
         dimension: wgpu::TextureDimension,
         format: wgpu::TextureFormat,
+    }
+
+    #[cfg(target_os = "android")]
+    impl TextureResource {
+        fn eye_output(&self) -> crate::xr_direct_depth_clear::Output {
+            use crate::xr_direct_depth_clear::Output;
+            match self.eye_target {
+                EyeTarget::Direct => Output::DirectEye { layers: self.depth_or_array_layers, samples: self.sample_count },
+                EyeTarget::Resolve(_) => Output::ResolvedEye,
+                EyeTarget::None => Output::NotAnEye,
+            }
+        }
     }
 
     struct CanvasTarget {
@@ -2694,7 +2780,6 @@ mod upstream_wgpu_native {
     struct TextureViewResource {
         #[cfg(target_os = "android")]
         base_array_layer: u32,
-        #[cfg(target_os = "android")]
         format: wgpu::TextureFormat,
         texture_id: u64,
         view: wgpu::TextureView,
@@ -3894,7 +3979,7 @@ mod upstream_wgpu_native {
             #[cfg(target_os = "android")]
             let needs_layered_depth_clear = {
                 let info = runtime.adapter.get_info();
-                info.vendor == 0x5143 && info.device == 0x05040001 && info.driver_info.contains("feb9270")
+                crate::xr_direct_depth_clear::affected_driver(info.vendor, info.device, &info.driver_info)
             };
             let render_target_format = runtime.render_target_format;
             let staging_belt = wgpu::util::StagingBelt::new(runtime.device.clone(), 1024 * 1024);
@@ -4696,7 +4781,7 @@ mod upstream_wgpu_native {
                     texture,
                     default_binding_view: Default::default(),
                     #[cfg(target_os = "android")]
-                    eye_target: None,
+                    eye_target: EyeTarget::None,
                     width: size.width,
                     height: size.height,
                     depth_or_array_layers: size.depth_or_array_layers,
@@ -4996,6 +5081,7 @@ mod upstream_wgpu_native {
                 return Err("OpenXR motion/depth images require a matching extent, format and supported usage; color conversion is not valid for data".into());
             }
             let resolve = !data_attachment && (size != extent || !output_format.is_srgb() || !external_usage.contains(usage));
+            self.eye_timer.report_target(size, extent, format, output_format, resolve);
             let wrapped_format = if resolve { output_format } else { format };
             let import_formats = if resolve { &[][..] } else { &view_formats };
             let hal_descriptor = wgpu::hal::TextureDescriptor {
@@ -5041,9 +5127,9 @@ mod upstream_wgpu_native {
                 let resolver = self.eye_resolvers.entry(output_format)
                     .or_insert_with(|| crate::xr_eye_resolve::Pipeline::new(device, output_format));
                 let target = resolver.target(device, &source, &texture, right_cube.as_ref());
-                (source, Some(target))
+                (source, EyeTarget::Resolve(target))
             } else {
-                (texture, None)
+                (texture, if data_attachment { EyeTarget::None } else { EyeTarget::Direct })
             };
             let id = self.resources.next();
             self.resources.textures.insert(
@@ -5224,7 +5310,6 @@ mod upstream_wgpu_native {
                     .and_then(Value::as_u64)
                     .map(|raw| raw.min(u64::from(u32::MAX)) as u32),
             });
-            #[cfg(target_os = "android")]
             let view_format = format.unwrap_or(texture.format);
             let id = self.resources.next();
             if crate::xr_depth_textures().lock().unwrap().contains(&texture_id) {
@@ -5235,7 +5320,6 @@ mod upstream_wgpu_native {
                 TextureViewResource {
                     #[cfg(target_os = "android")]
                     base_array_layer: json_u32(&descriptor, "baseArrayLayer", 0),
-                    #[cfg(target_os = "android")]
                     format: view_format,
                     texture_id,
                     view,
@@ -6954,13 +7038,19 @@ mod upstream_wgpu_native {
                     #[cfg(target_os = "android")]
                     let timestamp_writes = if self.eye_timer.active() {
                         let id = descriptor.color_attachments.iter().flatten().map(|a| (a.output_texture_id, a.output_layer))
-                            .find(|(id, _)| self.resources.textures.get(id).is_some_and(|t| t.eye_target.is_some()));
+                            .find(|(id, _)| self.resources.textures.get(id).is_some_and(|t| !matches!(t.eye_target, EyeTarget::None)));
                         id.and_then(|(id, layer)| {
                             use crate::xr_eye_sample::Target;
                             let target = if descriptor.multiview_mask.is_some() { Target::StereoArray(id) } else { Target::Slice(id, layer) };
                             self.eye_timer.pass(target, false, timestamp_writes.is_some())
                         }).or(timestamp_writes)
                     } else { timestamp_writes };
+                    #[cfg(target_os = "android")]
+                    let (mut depth_stencil_attachment, mut timestamp_writes) = (depth_stencil_attachment, timestamp_writes);
+                    #[cfg(target_os = "android")]
+                    if self.needs_layered_depth_clear {
+                        materialize_direct_eye_depth_clear(encoder, &self.resources, descriptor, depth_stencil_attachment.as_mut(), &mut timestamp_writes);
+                    }
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: descriptor.label.as_deref(),
                         color_attachments: &color_attachments,
@@ -6976,7 +7066,8 @@ mod upstream_wgpu_native {
                             if let Some(wgpu::Operations { load: wgpu::LoadOp::Clear(value), .. }) = depth.depth_ops {
                                 let depth_texture = depth.view.texture();
                                 if depth_texture.depth_or_array_layers() > 1 && depth_texture.sample_count() == 1 &&
-                                    color.resolve_target.is_none() && self.resources.textures.get(&color.output_texture_id).is_some_and(|t| t.eye_target.is_some()) {
+                                    color.resolve_target.is_none() && self.resources.textures.get(&color.output_texture_id).is_some_and(
+                                        |t| crate::xr_direct_depth_clear::layered_eye(depth_texture.format(), t.eye_output())) {
                                     let key = (color.format, depth_texture.format(), depth.stencil_ops.is_none(), descriptor.multiview_mask);
                                     let bundle = self.xr_depth_clears.entry(key).or_insert_with(|| crate::xr_depth_clear::bundle(&self.runtime.device, key.0, key.1, key.2, key.3));
                                     pass.set_viewport(0., 0., depth.width as f32, depth.height as f32, 0., value);
@@ -7327,7 +7418,11 @@ mod upstream_wgpu_native {
                     .ok_or_else(|| format!("NativeXR texture {texture_id} was not found"))?;
                 let texture = &resource.texture;
                 #[cfg(target_os = "android")]
-                if let Some(target) = &resource.eye_target {
+                if matches!(resource.eye_target, EyeTarget::Direct) {
+                    self.eye_timer.direct_release(*texture_id,texture.depth_or_array_layers());
+                }
+                #[cfg(target_os = "android")]
+                if let EyeTarget::Resolve(target) = &resource.eye_target {
                     for layer in 0..target.layers() {
                         target.encode(layer, &mut encoder, self.eye_timer.pass(crate::xr_eye_sample::Target::Slice(*texture_id, layer as u32), true, false));
                     }
@@ -7856,7 +7951,7 @@ mod upstream_wgpu_native {
                     texture: texture.clone(),
                     default_binding_view: Default::default(),
                     #[cfg(target_os = "android")]
-                    eye_target: None,
+                    eye_target: EyeTarget::None,
                     width,
                     height,
                     depth_or_array_layers: 1,
@@ -7944,7 +8039,7 @@ mod upstream_wgpu_native {
                 xr_release: XrReleaseState::FirstUse,
                 default_binding_view: Default::default(),
                 #[cfg(target_os = "android")]
-                eye_target: None,
+                eye_target: EyeTarget::None,
                 texture: frame.texture.clone(), width, height, depth_or_array_layers: 1,
                 mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
             });

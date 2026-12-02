@@ -27,9 +27,9 @@ namespace Babylon
             env.Global().Set(JS_CLASS_NAME, func);
         }
 
-        static Napi::Object New(const Napi::CallbackInfo& info)
+        static Napi::Object New(Napi::Env env)
         {
-            return info.Env().Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({});
+            return env.Global().Get(JS_CLASS_NAME).As<Napi::Function>().New({});
         }
 
         XRView(const Napi::CallbackInfo& info)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <napi/env.h>
 #include <array>
 #include <cstring>
 #include <cmath>
@@ -152,9 +153,34 @@ namespace Babylon
                     InstanceAccessor("position", &XRRigidTransform::Position, nullptr),
                     InstanceAccessor("orientation", &XRRigidTransform::Orientation, nullptr),
                     InstanceAccessor("matrix", &XRRigidTransform::Matrix, nullptr),
-                    InstanceAccessor("inverse", &XRRigidTransform::Inverse, nullptr),
+                    InstanceAccessor("inverse", &XRRigidTransform::Inverse, nullptr, napi_configurable),
                 });
 
+            // A live transform keeps its inverse alive, but an unreachable pair is collectible.
+            // Keep those edges outside the wrappers so inverse also works after Object.freeze.
+            // ES2015 only: this is evaluated on every supported engine.
+            Napi::Eval(env, R"JS(
+                (function (proto) {
+                    "use strict";
+                    var cache = new WeakMap();
+                    var get = cache.get.bind(cache), set = cache.set.bind(cache);
+                    var create = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(proto, "inverse").get);
+                    Object.defineProperty(proto, "inverse", { configurable: false, get: function () {
+                        var cached = get(this);
+                        if (cached !== undefined) return cached;
+                        var inverse;
+                        try {
+                            inverse = create(this);
+                        } catch (error) {
+                            // Engines disagree on what a foreign receiver raises; WebIDL requires TypeError.
+                            throw new TypeError("XRRigidTransform.inverse requires an XRRigidTransform");
+                        }
+                        set(this, inverse);
+                        set(inverse, this);
+                        return inverse;
+                    }});
+                })
+            )JS", "babylon-native://plugins/NativeXr/transformInverse.js").As<Napi::Function>().Call({func.Get("prototype")});
             env.Global().Set(JS_CLASS_NAME, func);
         }
 
@@ -195,9 +221,6 @@ namespace Babylon
                 for (auto& n : m_orientationValues)
                     n /= length;
             }
-            auto slot = Napi::Object::New(info.Env());
-            Value().DefineProperty(Napi::PropertyDescriptor::Value(Napi::Symbol::New(info.Env(), "XRRigidTransform inverse slot"), slot));
-            m_inverseSlot = Napi::Weak(slot);
         }
 
         void Update(XRRigidTransform* transform)
@@ -208,11 +231,13 @@ namespace Babylon
         void Update(const xr::Space& space, bool inverse)
         {
             UpdateValues(space, inverse);
-            if (m_hasInverse)
-            {
-                const auto cached = m_inverseSlot.Value().Get("value").As<Napi::Object>();
-                Unwrap(cached)->UpdateValues(xr::Space{InvertPose(space.Pose)}, inverse);
-            }
+            if (m_inversePeer)
+                m_inversePeer->UpdateValues(xr::Space{InvertPose(space.Pose)}, inverse);
+        }
+
+        ~XRRigidTransform()
+        {
+            Unpair();
         }
 
     private:
@@ -284,23 +309,30 @@ namespace Babylon
         Napi::ObjectReference m_position{};
         Napi::ObjectReference m_orientation{};
         Napi::Reference<Napi::Float32Array> m_matrix{};
-        Napi::ObjectReference m_inverseSlot{};
-        bool m_hasInverse{};
+        // The script-side cache owns the pair. This is only the route by which a native update
+        // reaches the cached inverse: no N-API reference, because a weak one cannot be read back
+        // on Chakra or QuickJS and a strong one would keep every queried transform alive. Each
+        // wrapper clears its peer's pointer when it is finalized, on the JavaScript thread.
+        XRRigidTransform* m_inversePeer{};
 
+        void Unpair()
+        {
+            if (m_inversePeer)
+            {
+                m_inversePeer->m_inversePeer = nullptr;
+                m_inversePeer = nullptr;
+            }
+        }
+
+        // Reached only through the caching accessor installed by Initialize, once per transform.
         Napi::Value Inverse(const Napi::CallbackInfo& info)
         {
-            if (m_hasInverse)
-            {
-                return m_inverseSlot.Value().Get("value");
-            }
             auto result = New(info.Env());
             auto* inverse = Unwrap(result);
             inverse->Update(InvertPose(GetNativePose()));
-            // JS owns both sides of this cycle. Persistent N-API references here
-            // would keep every queried transform alive for the runtime's lifetime.
-            m_inverseSlot.Value().Set("value", result);
-            inverse->m_inverseSlot.Value().Set("value", Value());
-            m_hasInverse = inverse->m_hasInverse = true;
+            Unpair();
+            m_inversePeer = inverse;
+            inverse->m_inversePeer = this;
             return result;
         }
 

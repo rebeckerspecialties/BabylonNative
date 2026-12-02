@@ -369,11 +369,15 @@ for (const separateGeometry of [true, false]) {
     test("each eye binds current geometry and projection; separate geometry=" + separateGeometry, () => {
         const c = install();
         Object.assign(c.BABYLON, { GeometryBufferRenderer: B.GeometryBufferRenderer, Matrix: B.Matrix, PostProcess: class {} });
-        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
+        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable() });
         const ao = pass(), h = pass(), v = pass(), combine = pass();
         const left = B.Matrix.Identity(), right = B.Matrix.Identity();
         left.m[8] = -0.05;
         right.m[8] = 0.05;
+        left.m[0] = 2;
+        right.m[0] = 4;
+        left.m[5] = -4;
+        right.m[5] = 2;
         let eye = 0, installed;
         const camera = { mode: B.Camera.PERSPECTIVE_CAMERA, _postProcesses: [ao, h, v, combine],
             attachPostProcess: p => { installed = p; } };
@@ -392,6 +396,13 @@ for (const separateGeometry of [true, false]) {
             const bound = {};
             installed.onApply({ setTexture: (k, value) => { bound[k] = value; }, setMatrix: (k, value) => { bound[k] = value; }, setFloat() {}, setMatrix3x3() {} });
             assert.deepEqual(bound, { depthSampler: eye ? "R-depth" : "L-depth", normalSampler: eye ? "R-normal" : "L-normal", projection: eye ? right : left });
+            // The thin SSAO wrapper has just bound scales from camera.fov and the spectator aspect.
+            const kernel = { xViewport: 10, yViewport: 5, projection: null };
+            ao.onBeforeRenderObservable.notifyObservers({
+                setMatrix: (key, value) => { kernel[key] = value; },
+                setFloat: (key, value) => { kernel[key] = value; },
+            });
+            assert.deepEqual(kernel, { xViewport: eye ? 0.25 : 0.5, yViewport: eye ? 0.5 : -0.25, projection: eye ? right : left });
         }
         if (separateGeometry) {
             scene.activeCamera = camera;
@@ -404,7 +415,7 @@ for (const separateGeometry of [true, false]) {
 for (const retainColorCopy of [true, false]) {
     test("geometry feeds AO without replacing scene color; color copy=" + retainColorCopy, () => {
         const c = install();
-        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
+        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable() });
         const color = pass(), ssao = pass(), blurH = pass(), blurV = pass(), combine = pass();
         const chain = [...(retainColorCopy ? [color] : []), ssao, blurH, blurV, combine];
         const camera = { mode: B.Camera.PERSPECTIVE_CAMERA, _postProcesses: chain, attachPostProcess(p, i) { chain.splice(i, 0, p); } };
@@ -421,13 +432,19 @@ for (const retainColorCopy of [true, false]) {
     });
 }
 
-for (const mode of ["stereo", "supersampled", "downstream-pass", "scaled-viewport", "mono", "multisample", "half-float", "shared-mrt", "other-first-pass"]) {
+for (const mode of ["stereo", "opt-out", "unsupported", "supersampled", "downstream-pass", "scaled-viewport", "mono", "multisample", "half-float", "shared-mrt", "other-first-pass"]) {
     test("retain only the matching separate stereo eye color: " + mode, () => {
         const c = install();
-        c.__nativeArPortalSupersampleTownColor = mode !== "stereo";
+        const nativeGrid = ["stereo", "opt-out", "unsupported"].includes(mode);
+        if (mode === "supersampled") {
+            vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_portal_contact_strength.js", import.meta.url), "utf8"), c);
+        } else {
+            c.__nativeArPortalSupersampleTownColor = !nativeGrid;
+        }
+        if (mode === "opt-out") c.__nativeArPortalTownColorMSAA = false;
         c.BABYLON.Matrix = B.Matrix;
         c.BABYLON.PostProcess = class {};
-        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable() });
+        const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable() });
         const [color, ao, h, v, combine] = Array.from({ length: 5 }, pass);
         let fragment;
         Object.assign(color, {
@@ -446,14 +463,16 @@ for (const mode of ["stereo", "supersampled", "downstream-pass", "scaled-viewpor
         const pipeline = { name: "native-xr-portal-ssao2", _thinSSAORenderingPipeline: thin, _originalColorPostProcess: color,
             _ssaoPostProcess: ao, _blurHPostProcess: h, _blurVPostProcess: v, _ssaoCombinePostProcess: combine,
             [mode === "shared-mrt" ? "_prePassRenderer" : "_geometryBufferRenderer"]: {} };
-        const scene = { activeCamera: camera, materials: [], getEngine: () => ({}),
+        const scene = { activeCamera: camera, materials: [], getEngine: () => ({ getCaps: () => ({ maxMSAASamples: mode === "unsupported" ? 1 : 4 }) }),
             postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
             onBeforeRenderObservable: { addOnce: cb => cb() }, onDisposeObservable: new B.Observable() };
         c.__nativeArPortalStartProfile(scene, () => {});
-        assert.equal(color.renderTargetSamplingMode, mode === "stereo" ? B.Constants.TEXTURE_NEAREST_SAMPLINGMODE : B.Constants.TEXTURE_BILINEAR_SAMPLINGMODE);
+        assert.equal(color.renderTargetSamplingMode, nativeGrid ? B.Constants.TEXTURE_NEAREST_SAMPLINGMODE : B.Constants.TEXTURE_BILINEAR_SAMPLINGMODE);
+        assert.equal(color.samples, ["stereo", "supersampled", "multisample"].includes(mode) ? 4 : 1);
+        for (const pass of [ao, h, v, combine]) assert.equal(pass.samples, undefined);
         assert.equal(color._options, mode === "supersampled" ? 1.25 : 1);
         assert.equal(ao._options, 0.5);
-        if (!["stereo", "supersampled", "downstream-pass", "scaled-viewport"].includes(mode)) {
+        if (!nativeGrid && !["supersampled", "downstream-pass", "scaled-viewport"].includes(mode)) {
             assert.equal(fragment, undefined);
             assert.equal(combine.onApply, undefined);
             assert.equal(chain.indexOf(ao), chain.indexOf(color) + 2);

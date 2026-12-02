@@ -44,7 +44,7 @@ namespace Babylon
 
         public:
             static void Initialize(Napi::Env env);
-            static Napi::Promise CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr);
+            static Napi::Promise CreateAsync(const Napi::CallbackInfo& info, std::shared_ptr<Plugins::NativeXr::Impl> nativeXr, const Napi::Function& createViewerPose);
 
             XRSession(const Napi::CallbackInfo& info);
             void InitializeXrLayer(Napi::Object layer);

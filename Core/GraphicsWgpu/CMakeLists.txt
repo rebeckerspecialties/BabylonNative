@@ -58,6 +58,7 @@ babylon_add_rust_static_crate(babylon_graphics_backend
         "${RUST_CRATE_DIR}/src/xr_depth_clear.rs"
         "${RUST_CRATE_DIR}/src/xr_eye_resolve.rs"
         "${RUST_CRATE_DIR}/src/xr_eye_resolve.wgsl"
+        "${RUST_CRATE_DIR}/src/xr_direct_depth_clear.rs"
         "${RUST_CRATE_DIR}/src/xr_eye_sample.rs"
         "${RUST_CRATE_DIR}/src/xr_eye_timing.rs"
         "${RUST_CRATE_DIR}/src/presentation_retirement.rs"
