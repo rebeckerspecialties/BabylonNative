@@ -5,6 +5,15 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
 
 ## Known-good inputs
 
+- **Quest 1 passthrough projection:** check an entire fixed-pose, post-placement
+  side-by-side display recording with `node Apps/scripts/checkQuestPortalEyes.mjs capture.mp4`.
+  The asynchronous baseline lost the complete right doorway in 31/186 frames.
+  A GPU memory barrier still lost 32/361 complete and 20 partial right doorways.
+  Waiting outside the context mutex for the final projection submission had
+  zero complete or partial losses in 1,559 captured frames (22 seconds).
+  The app was rendering only 4–5 new frames/s. Separately test floor lock
+  under translation; compositor frames are not independent app frames.
+
 - To make the Playground icon launch Hill Valley, build Android Release with
   `"-PplaygroundDefaultArgs=$(sh Apps/scripts/runPortalAr.sh print:quest1)"`.
   Explicit intent arguments still win. Test the icon with a normal MAIN launch:
@@ -51,7 +60,7 @@ failed with a black left eye. Qualify each new APK independently, including norm
 
 ## Upstream runtime audit
 
-- [N-API v7 #2100](https://github.com/BabylonJS/BabylonNative/pull/2100), audited `5f04b149`: JSC length-only queries avoid requesting the native byte pointer; detach verifies its postcondition and refreshes wrapper metadata. `DetachNeverReportsSuccessForPinnedBuffer`, `ArrayBufferWrapperRefreshesInfoAfterDetach`, fallback/empty buffer and V8 finalizer tests are present. NativeWebGPU's actual GPUBuffer range ownership/unmap/reattach tests remain renderer tests. Keep [Intl-enabled Android V8 #2107](https://github.com/BabylonJS/BabylonNative/pull/2107) separate.
+- [N-API v7 #2100](https://github.com/BabylonJS/BabylonNative/pull/2100), audited `5f04b149`: JSC length-only queries avoid requesting the native byte pointer; detach verifies its postcondition and refreshes wrapper metadata. `DetachNeverReportsSuccessForPinnedBuffer`, `ArrayBufferWrapperRefreshesInfoAfterDetach`, fallback/empty buffer and V8 finalizer tests are present. NativeWgpu's actual GPUBuffer range ownership/unmap/reattach tests remain renderer tests. Keep [Intl-enabled Android V8 #2107](https://github.com/BabylonJS/BabylonNative/pull/2107) separate.
 - [Workers #2101](https://github.com/BabylonJS/BabylonNative/pull/2101), audited `2b0d9d51`: parent teardown stress, same-task close ordering, retained scheduler, structured-message transfer and failed-getter/no-detach tests exist. Android's WPT runner installs a custom `Options.ScriptResolver`. Its default `LoadSource(app:...)` uses a filesystem path; the tested fork instead reads APK assets in the worker ([cfd12e0e](https://github.com/rebeckerspecialties/BabylonNative/commit/cfd12e0e)). Do not replace the upstream resolver/close/error work wholesale. Also absent at this head: fork's global same-realm `structuredClone` and its cyclic/alias/invalid-date/getter/transfer tests ([ff30a3a7](https://github.com/rebeckerspecialties/BabylonNative/commit/ff30a3a7)); distinguish it from postMessage cloning. No direct structuredClone call was found in the checked Factotum visualization/libs sources.
 - Retested the Node Lite `test/js-native-api/test_typedarray/test.js` addon on physical Quest V8 at #2100's head, including detachment of every typed-array kind; exit 0. Pass the absolute path to the JS entry in this Android harness. Test JSC pointer pinning on JSC, not with this V8 executable.
 - Worker #2101 implements transfer semantics, not zero-copy transport. Its JS serializer snapshots with `buffer.slice(0)`; `Serialize` copies into a native vector and `Deserialize` copies into the receiving realm. Do not remove the JSC snapshot without preserving detachment and lifetime rules. Benchmark archive-size transfers and peak memory against [webapp #1323](https://github.com/rebeckerspecialties/webapp/pull/1323) before changing the portable fallback.
@@ -64,7 +73,7 @@ Per-PR ownership, implementation reminders and physical acceptance criteria. Con
 
 | Fork PR | Scope | Next implementation check | Next device check |
 |---|---|---|---|
-| [BabylonNative #28](https://github.com/rebeckerspecialties/BabylonNative/pull/28) | N-API v7: JSC detached-buffer metadata and pinned-pointer postcondition are present on upstream #2100. | Keep renderer-specific mapping ownership out of Node-API; reconcile V8 14 support with #2107. | Run detach, zero-length, finalizer and transfer failures on the exact adapter heads; run mapped write/unmap in NativeWebGPU separately. |
+| [BabylonNative #28](https://github.com/rebeckerspecialties/BabylonNative/pull/28) | N-API v7: JSC detached-buffer metadata and pinned-pointer postcondition are present on upstream #2100. | Keep renderer-specific mapping ownership out of Node-API; reconcile V8 14 support with #2107. | Run detach, zero-length, finalizer and transfer failures on the exact adapter heads; run mapped write/unmap in NativeWgpu separately. |
 | [BabylonNative #29](https://github.com/rebeckerspecialties/BabylonNative/pull/29) | Dedicated Workers: distinguish production APK assets from the Android WPT custom ScriptResolver. | Supply and pin a default APK asset path for app:/// entry and relative importScripts; compare same-realm structuredClone with the fork. Preserve parent-realm FIFO shutdown/error delivery. | Without an injected resolver, load nested APK scripts, transfer real bytes, terminate during delivery, and replay education then react-native. |
 | [BabylonNative #30](https://github.com/rebeckerspecialties/BabylonNative/pull/30) | XRRigidTransform: portable dictionary defaults; keep independent of the Vulkan renderer. | Keep defaults independent for omitted translation/orientation and cover invalid and partial dictionaries. | Verify identical left/right poses under translation-only and rotation-only transforms, followed by session re-entry. |
 | [BabylonNative #31](https://github.com/rebeckerspecialties/BabylonNative/pull/31) | Reference spaces: test offsets using a moving viewer, not just stationary identity transforms. | Check nested offsets, ray direction and poses after recentering; avoid applying a view transform twice. | Test panning and vertical translation on a tracking headset; validate hit/anchor on a device that actually supports them. |
@@ -96,6 +105,21 @@ Per-PR ownership, implementation reminders and physical acceptance criteria. Con
 | [femtovg #12](https://github.com/rebeckerspecialties/femtovg/pull/12) | Correct contour holes before attributing missing glyph details to XR downsampling. | Verify nested/touching contour cases; pair accuracy and performance checks rather than tuning screenshot thresholds. | Compare text counters and glyph holes at full native label resolution before stereo downsample. |
 
 ### Historical runtime and transport branches
+
+The handoff-only commits on the obsolete forks were UrlLib #2 `5fc844f47`
+and #3 `b2c781855`; JsRuntimeHost #4 `bae163f8`, #8 `5fcab45b`,
+#9 `0ab421e2`, #10 `7afdcc92`, #11 `d4291d3f`, and #12 `336d59cb`.
+Use the table below in this monorepo, not those copies, for follow-up.
+The HTTP/3 option and its HTTP semantics tests are in `Dependencies/UrlLib`.
+JsRuntimeHost #13 (`be360c65`) is different: it contains a bounded-drain
+prototype. Its scheduling predates the maintained runtime's post-GC task;
+do not cherry-pick the old polling loop. Measure finalizer producers and
+validate teardown on `Dependencies/JsRuntimeHost` before changing scheduling.
+
+Use the [maintained finalizer probe](https://github.com/rebeckerspecialties/BabylonNative/pull/37)
+for post-GC timing and the [allocation comparison](https://github.com/rebeckerspecialties/BabylonNative/pull/39)
+for producer counts. The [XR teardown test](https://github.com/rebeckerspecialties/BabylonNative/pull/43)
+checks owner-thread release before environment shutdown; timing alone does not test teardown.
 
 | Fork PR | Scope | Next implementation check | Next device check |
 |---|---|---|---|
@@ -131,6 +155,100 @@ To correlate GC, enable `debug.babylon.gc=1` for a separate run, retain
 and restart before timing. A 24/72 direct VP9 run had nine steady render-isolate
 collections but none overlapping its four late callbacks or dispatch waits.
 The decoder wrote to the compositor Surface; there were zero app movie uploads.
+
+V8 drains Node-API finalizers in a separate runtime task after GC (#2056).
+For a diagnostic process, set `debug.babylon.finalizers=1` before launch and retain
+the `BabylonFinalize` tag. Group by PID and render-isolate TID, not the compositor
+thread. Run `node Apps/scripts/summarizeQuestFinalizers.mjs LOG PID TID "Education checkpoint"`.
+Use `debug.babylon.fin_detail=1` (callback clocks and ELF offsets) and
+`debug.babylon.fin_heap=1` (process-wide net allocator bytes) only in a separate
+attribution run. Restore the properties and restart before ordinary timing.
+On Quest 1, 20 batch-only drains after the education checkpoint cost 4.01–9.34 ms
+wall (median 7.37 ms; median thread CPU 7.28 ms). Their median initial queue
+was 2,873 entries; the drain began a median 13.53 ms after V8's GC epilogue.
+In a separate detailed capture, no single callback exceeded 0.672 ms. The most expensive callbacks in some batches
+resolved to native GPU handles or XR subimages; a slowest-callback address
+does not identify the most frequent allocation type. Compare against XR frame
+intervals: most of the first 24 predicted gaps did not overlap a drain.
+
+Run the same packaged Hill Valley scene with `sh Apps/scripts/runPortalAr.sh
+adb:SERIAL` on Android or the iOS UDID on Apple. With detected planes it
+settles on a semantic floor; without them a tracked-pointer select confirms
+the position on local-floor. A reference floor is not a detected plane.
+The XS Max placed with shared-prepass GT-VBAO and passed physical inspection.
+Quest 1 defaults to `gt-vbao-geometry`: the same 12-sample cosine shader
+and R8 filter, with separate geometry-buffer inputs. On the Release desk
+comparison, the doorway had 9,290/9,320 pixels left/right (see the check
+below for the exact count on each new capture). The car, road, storefront
+and passthrough were visible. The packaged APK had one 9,429/0 startup capture,
+later 9,448/9,348; seven captures on the next cold launch had both eyes.
+Keep the startup failure open. Desk placement does not establish floor lock.
+**Quest placement crash: single-target mesh draw (Nov 26).** The Nov 24 tombstone
+(PID 27819, TID 27849, embedding ELF build ID
+`d743a6213cf0435dd663f298a661eb24d1906cae`) faults inside Qualcomm's
+graphics compiler during synchronous render-pipeline creation. The native call
+retains a 1,020-byte serialized descriptor (libc++ string in frame 23),
+render-pipeline ID (13, epoch 1), a 69-byte label, one color target, three
+vertex bindings and reverse-depth comparison. The partial JSON includes a
+12-byte vertex stride and location 0 as float32x3. No shader source or
+physical select was logged by this PID. The later N-API teardown crash has a different PID.
+On the same Quest, forcing the **shared pre-pass** gave these controls:
+
+| Native renderer / JS | Placement and coverage | Instrumented calls returned |
+| --- | --- | ---: |
+| Installed `03c8116bd56ed2ad7a5630b379d0fe673ff1c64b` / installed | Desk placement | 26/26 |
+| Recovered Nov 24 renderer / installed | Desk placement | 27/27 |
+| Recovered renderer / archived Nov 24 Babylon and AO scripts | Two-minute warm-up; then off-frustum materials included | 28/28 |
+| Same archived stack | Render marker, replay page select in an XR frame | 30/30 |
+| Same archived stack | Same select with official right Touch GLB visible | 43/43 |
+| Same archived stack | Babylon Touch v2 profile, pointer observers, gamepad press/release and page select | 46/46 |
+
+All six runs reached post-placement frame submissions. The 108 compared scene
+inputs, including the Hill Valley GLB and KTX textures, matched the archived
+iOS build byte-for-byte. The visibility fragment
+(`b0859a94`), geometry reduction (`47ca077a`), both R8 blurs (`8c799275`,
+`84527396`) and surface combine (`7ecb0c0d`) returned in the archived
+selection replay. The only matches for the surviving vertex layout, label
+length and target count in the full Touch replay were the two windings of
+`skel_controller_materials_controllerMTL` (PBR `29beac44` / `ab631d1b`,
+RGBA8 + depth24plus-stencil8, 1 sample, cull none). Hill Valley's packed
+meshes use snorm16x4 at location 0. Do not equate a replay sequence number
+with the original wgpu registry ID, or call winding or three bindings causal:
+both stock variants also compiled. These are finished-WGSL fingerprints, not
+driver cache keys.
+
+Candidate mitigation: run `node Apps/scripts/diagnostics/interleaveQuestTouch.mjs
+INPUT.glb OUTPUT.glb` on the original Touch v2 left/right profile assets.
+This interleaves just the Touch GLB (POSITION/NORMAL/TEXCOORD_0,
+stride 32, offsets 0/12/24). On Quest this preserved both PBR hashes and all
+23 accessors and two embedded images byte-for-byte per hand, with one binding instead
+of three. Both controller modules passed Naga 30.0.2 and offline SPIR-V 1.3
+validation for Vulkan 1.1. The fragment uses front-facing for two-sided
+normals; do not merge the two windings. On the original embedding, all 46
+instrumented pipelines returned after replaying the Touch input with the
+interleaved model. Startup also reports an unrelated internal-video pipeline
+validation error (TEXTURE_EXTERNAL). The regular geometry-buffer GT-VBAO run passed the doorway pixel
+check (7,289 left / 7,573 right); a shared-prepass capture had zero in both.
+These desk replays had no physical input source. Do not ship a global shader
+change or disable AO on this evidence. A stereo capture also showed a doubled doorway
+on the right despite passing the doorway-presence check. Keep that separate.
+
+To capture an actual trigger without rebuilding, push
+`Apps/scripts/diagnostics/portalPipelineReceipts.js` to
+`/sdcard/Android/data/com.android.babylonnative.playground/files/`; insert its
+`file:///sdcard/Android/data/com.android.babylonnative.playground/files/portalPipelineReceipts.js`
+URL after the manual prelude in the explicit `gt-vbao` launch. Start
+`adb logcat -T 1 -v threadtime -s BabylonNative libc DEBUG` **before** launch;
+require `portal-pipeline:installed`, capture through placement, and pair
+`begin`/`returned` by PID and ID. A returned pipeline alone is not validation
+success; check WebGPU errors and subsequent submissions. Do not enable the
+logger for performance runs. Patch 0011 remains necessary to bind the right eye.
+With stock shared-prepass SSAO2
+the main MRT contains color, normals and depth for both eyes, but the doorway
+is missing from the display. The combine's saved scene color and AO are nonzero;
+a constant-color marker in its final shader is also missing. Direct WebGPU commands,
+per-eye clears and resizing did not restore it. For the fixed desk view, run
+`node Apps/scripts/checkQuestPortalEyes.mjs CAPTURE.png` (requires FFmpeg).
 Do not launch Factotum over a still-active Samples
 session for the education check: Android can resume Factotum and advance the
 tour while the display continues showing Samples. Test normal app handoff
