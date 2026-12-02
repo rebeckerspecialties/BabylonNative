@@ -59,6 +59,14 @@ if (project.hasProperty("importHostCompilers")) {
     cmakeArguments.add("-DIMPORT_HOST_COMPILERS=${project.property('importHostCompilers')}")
 }
 
+// NativeWebGPU (WebGPU/Dawn, Vulkan backend) build. The Android app native lib has no Dawn code
+// path, so restrict the CMake build to the NativeWebGPU plugin target (see the
+// `targets` call below) to validate it compiles/links.
+def nativeWebGPU = project.hasProperty("NativeWebGPU") && project.property("NativeWebGPU") == "ON"
+if (nativeWebGPU) {
+    cmakeArguments.add("-DBABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON")
+}
+
 // Forward explicit build options without overriding the CMake defaults.
 ["BABYLON_NATIVE_PLUGIN_NATIVEDRACO", "BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT", "BABYLON_NATIVE_WGPU_PIPELINE_CACHE"].each { option ->
     if (project.hasProperty(option)) {
@@ -90,6 +98,9 @@ android {
                     abiFilters "arm64-v8a", "armeabi-v7a", "x86", "x86_64"
                 }
                 arguments(*cmakeArguments)
+                if (nativeWebGPU) {
+                    targets "NativeWebGPU"
+                }
                 cppFlags += ["-Wno-deprecated-literal-operator"]
             }
         }
