@@ -1,6 +1,6 @@
 #include <Babylon/AppRuntime.h>
 #include <Babylon/Graphics/WgpuInterop.h>
-#include <Babylon/Plugins/NativeWebGPU.h>
+#include <Babylon/Plugins/NativeWgpu.h>
 #include <Babylon/Polyfills/Window.h>
 #include <Babylon/ScriptLoader.h>
 
@@ -37,7 +37,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::cerr << "Usage: NativeWebGPUCtsRunner bundle.js [timeout-seconds [CTS-query...]]\n";
+        std::cerr << "Usage: NativeWgpuCtsRunner bundle.js [timeout-seconds [CTS-query...]]\n";
         return 2;
     }
 
@@ -90,7 +90,7 @@ int main(int argc, char** argv)
         }
         runtime.Dispatch([completion, queries = std::move(queries)](Napi::Env env) {
             Babylon::Polyfills::Window::Initialize(env);
-            Babylon::Plugins::NativeWebGPU::Initialize(env);
+            Babylon::Plugins::NativeWgpu::Initialize(env);
             env.Global().Set("__ctsLog", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
                 if (info.Length() > 0)
                 {

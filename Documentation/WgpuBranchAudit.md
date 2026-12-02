@@ -183,7 +183,7 @@ build directories have LTO disabled and are not performance baselines.
 | Node-API executable suite | 16 passed; one existing `test_reference_double_free/test_wrap.js` quarantine remains skipped |
 | Child-process output tests | 3 passed; earlier stress repeated all three 20 times |
 | UrlLib | 33 passed |
-| NativeWebGPU async/ownership/Metal interop | 21 passed |
+| NativeWgpu async/ownership/Metal interop | 21 passed |
 | Native integration under `JSC_collectContinuously=true` | 23 passed, including 55 WebGPU JavaScript cases and XR compositor/image ownership |
 | Patch-stack, readiness, scene lifetime, installed UMD and platform guards | 37 Node tests passed |
 | M4 Metal screenshots | 10 passed with unchanged thresholds: GUI3D SpherePanel, GUI Slate, both SOGS SH variants, Simple/PBR refraction, Standard/PBR texture repetition, Prepass SSAO + instances, FAST snapshot CPU particles |
