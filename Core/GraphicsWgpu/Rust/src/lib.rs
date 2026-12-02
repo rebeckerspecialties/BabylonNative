@@ -2747,7 +2747,6 @@ mod upstream_wgpu_native {
     struct TextureViewResource {
         #[cfg(target_os = "android")]
         base_array_layer: u32,
-        #[cfg(target_os = "android")]
         format: wgpu::TextureFormat,
         texture_id: u64,
         view: wgpu::TextureView,
@@ -5278,7 +5277,6 @@ mod upstream_wgpu_native {
                     .and_then(Value::as_u64)
                     .map(|raw| raw.min(u64::from(u32::MAX)) as u32),
             });
-            #[cfg(target_os = "android")]
             let view_format = format.unwrap_or(texture.format);
             let id = self.resources.next();
             if crate::xr_depth_textures().lock().unwrap().contains(&texture_id) {
@@ -5289,7 +5287,6 @@ mod upstream_wgpu_native {
                 TextureViewResource {
                     #[cfg(target_os = "android")]
                     base_array_layer: json_u32(&descriptor, "baseArrayLayer", 0),
-                    #[cfg(target_os = "android")]
                     format: view_format,
                     texture_id,
                     view,
