@@ -914,8 +914,14 @@
         if (t.excludedGraphicsApis && t.excludedGraphicsApis.includes(validationApi)) {
             return "excludedGraphicsApis: " + validationApi;
         }
-        if (t.excludedPlatforms && t.excludedPlatforms.includes(TestUtils.getPlatformName())) {
-            return "excludedPlatforms: " + TestUtils.getPlatformName();
+        // Entries are a platform ("Unix") or a platform/engine pair ("Android/JavaScriptCore").
+        const platform = TestUtils.getPlatformName();
+        const platformEngine = platform + "/" + TestUtils.getJavaScriptEngineName();
+        if (t.excludedPlatforms && t.excludedPlatforms.includes(platform)) {
+            return "excludedPlatforms: " + platform;
+        }
+        if (t.excludedPlatforms && t.excludedPlatforms.includes(platformEngine)) {
+            return "excludedPlatforms: " + platformEngine;
         }
         return null;
     }
