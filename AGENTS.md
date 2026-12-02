@@ -1,5 +1,16 @@
 # BabylonNative wgpu Branch Notes
 
+For Quest projection changes, verify a fixed-pose stereo recording with
+`Apps/scripts/checkQuestPortalEyes.mjs`. A single good screenshot or a
+COPY_SRC readback can hide intermittent loss; see the Quest runtime handoff.
+
+Android frame-owner experiment: start Playground with `--ez xrFrameThread true` and
+`--es args app:///Scripts/native_xr_wgpu_smoke.js`; omit the boolean for the
+ordinary pre-armed callback. Check for a focused stereo submission in the same PID
+and the dedicated-owner TID before comparing VrApi FPS and stale counts. Keep the
+switch off by default: two matched 25-second Quest 1 windows per mode averaged
+71.66/71.64 fps (pre-armed/dedicated), with 26 stale counts in each pair.
+
 For physical Quest acceptance, use the [runtime handoff](Documentation/QuestRuntimeHandoff.md):
 verify both eyes and education playback separately from timed layer runs. Importing
 a decoder buffer is not a sampling test. Keep hosted simulator screenshots opt-in.
@@ -11,6 +22,8 @@ This branch is a durable WebGPU/wgpu-native fork, not an upstream bgfx replaceme
 - Canonical BabylonNative checkout: `/Users/matt/src/BabylonNative` on branch `wgpu`.
 - Babylon.js fork checkout used for staged upstream fixes: `/Users/matt/src/Babylon.js` on branch `codex/webgpu-wgsl-gui3d-particles`.
 - Prefer the canonical checkouts above. Codex worktrees under `/Users/matt/.codex/worktrees/...` may be detached and stale.
+- Runtime changes, tests and handoffs for JsRuntimeHost, AndroidExtensions and UrlLib belong in this monorepo. The old forks are for provenance only. The [handoff ledger](Documentation/QuestRuntimeHandoff.md) maps their historical PRs to the maintained ones.
+- Keep one active Quest installation per app. Before replacing a differently signed package, confirm which app's data may be cleared. Retain CI run links, APK hashes and compact device receipts; remove superseded local APKs and test-only installs after qualification.
 - Use Rust through rustup, especially `/Users/matt/.rustup/toolchains/1.94.1-aarch64-apple-darwin/bin`, so Rust LLVM stays aligned with the Xcode 26.5/LTO work.
 - Do not commit build outputs or generated dependency trees. Build artifacts should stay under top-level build directories.
 
@@ -76,7 +89,7 @@ Validation harness lessons:
 - The replacement wgpu-native PRs are runtime #630 and dependent tests #631.
   Both currently need maintainer Actions approval. Empty-pop/Internal-filter C
   API fixes must remain a separate follow-up after both replacements pass CI.
-- NativeWebGPU CTS lives in `Plugins/NativeWebGPU/Tests/CTS/README.md`. The
+- NativeWgpu CTS lives in `Plugins/NativeWgpu/Tests/CTS/README.md`. The
   original 25-case operation selection and the 75-case error/mapping selection
   now pass natively on M4 Metal. Keep the packaged Dawn control's eight mapping
   failures visible; no CTS assertions or screenshot thresholds were relaxed.
@@ -135,23 +148,23 @@ preserve author/email/date plus source-commit provenance when reshaping tests.
   - `Texture Repetition - PBR Material` currently has a real native mismatch
     (`7,808` pixels, about `3.25%`), so its native `errorRatio` is tightened to
     `1.0` to keep it failing until root-caused.
-- `Lighting Volume` was force-run with NativeWebGPU and only differed by
+- `Lighting Volume` was force-run with NativeWgpu and only differed by
   `22` pixels; do not tighten it without new visual evidence of missing
   semantic content.
-- Refraction and material-plugin coverage now has useful NativeWebGPU signal:
+- Refraction and material-plugin coverage now has useful NativeWgpu signal:
   - `131` Simple refraction
   - `249` PBR refraction
   - `314` Refraction local cube map STD
   - `315` Refraction local cube map PBR
   - `376` MeshDebugPluginMaterial
-- GLSL-only samples should stay explicitly excluded from NativeWebGPU unless they gain WGSL implementations:
+- GLSL-only samples should stay explicitly excluded from NativeWgpu unless they gain WGSL implementations:
   - `337` Material Plugin uses GLSL-only custom MaterialPlugin code.
   - `656` Particles - Effects uses custom GLSL `createEffectForParticles`.
 - Particle ramp-gradient tests are passing:
   - `649` Particles - Ramp Gradient
   - `650` Particles - Ramp Gradient Remap
   - `651` Particles - Ramp Gradient Remap Alpha
-- GUI gradient tests are not resolved. Forced NativeWebGPU runs still fail with large diffs:
+- GUI gradient tests are not resolved. Forced NativeWgpu runs still fail with large diffs:
   - `354` GUI Gradient Linear: about 22k differing pixels
   - `355` GUI Gradient Radial: about 60k differing pixels
   - `356` GUI Gradient Linear with transparency: about 50k differing pixels
@@ -449,11 +462,11 @@ Where the AR portal's frame time actually goes (iPhone 12, measured 2026-08-22):
   its geometry buffer re-renders the scene: 81 draws per frame with it, 47
   without.
 - The WebGPU render-command batcher (Babylon.js `WebGPUEngine.renderPassCommandRecorderProvider`,
-  upstream since 9.33) is installed by default since 2026-11-10. NativeWebGPU defines one provider,
+  upstream since 9.33) is installed by default since 2026-11-10. NativeWgpu defines one provider,
   `navigator.gpu.__babylonNativeRenderPassCommandRecorderProvider` (`recordsAtomically: true`,
   `onDisabled` reports into `_backendStats()`), and installs it after `initAsync` on every engine
   created from the `BABYLON` UMD global (`InstallRenderPassCommandRecorderProviderByDefault` in
-  `Plugins/NativeWebGPU/Source/NativeWebGPU.cpp`). Module-bundled apps (no `BABYLON` global) call
+  `Plugins/NativeWgpu/Source/NativeWgpu.cpp`). Module-bundled apps (no `BABYLON` global) call
   `navigator.gpu._installRenderPassCommandRecorderProvider(WebGPUEngine)` once, or assign the
   provider themselves. To compare without it, set `engine.renderPassCommandRecorderProvider = null`.
   Confirm with `navigator.gpu._backendStats()`: `renderPassCommandStreamCount` advances once per
@@ -491,6 +504,6 @@ Open NativeXR portal questions for the next optimization session:
 
 ## Error Handling Expectations
 
-- NativeWebGPU does not ship glslang/twgsl. If Babylon.js code asks WebGPU to compile GLSL, surface an actionable JS error that names the shader/effect and says the path needs WGSL or an explicit NativeWebGPU exclusion.
+- NativeWgpu does not ship glslang/twgsl. If Babylon.js code asks WebGPU to compile GLSL, surface an actionable JS error that names the shader/effect and says the path needs WGSL or an explicit NativeWgpu exclusion.
 - Async shader preparation rejection must propagate into Babylon.js effect compilation errors with a useful stack. Do not let readiness pumps turn those into anonymous timeouts.
 - Keep screenshot validation failures diagnostic-first: capture the scene readiness state, native backend stats, and saved result/error images instead of adding sleeps or broad thresholds.

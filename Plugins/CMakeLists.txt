@@ -38,8 +38,8 @@ if(BABYLON_NATIVE_PLUGIN_NATIVETRACING)
     add_subdirectory(NativeTracing)
 endif()
 
-if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
-    add_subdirectory(NativeWebGPU)
+if(BABYLON_NATIVE_PLUGIN_NATIVEWGPU)
+    add_subdirectory(NativeWgpu)
 endif()
 
 if(BABYLON_NATIVE_PLUGIN_NATIVEXR AND (ANDROID OR IOS))

@@ -12,7 +12,7 @@
 - `Core/GraphicsWgpu`:
   owns backend lifetime (instance/surface/device/queue/present path) and exports
   the shared Rust C ABI (`babylon_graphics_backend`).
-- `Plugins/NativeWebGPU`:
+- `Plugins/NativeWgpu`:
   owns JS-facing `navigator.gpu` module surface and forwards WebGPU/interop calls
   to the shared GraphicsWgpu ABI.
 - `Polyfills/CanvasWgpu`:
@@ -20,7 +20,7 @@
   Canvas draw operations to Rust/femtovg; `getCanvasTexture()` returns a native
   texture handle consumed by `GPUQueue.copyExternalImageToTexture(...)`.
 - Relationship:
-  `NativeWebGPU` and `CanvasWgpu` are peer JS modules; both use
+  `NativeWgpu` and `CanvasWgpu` are peer JS modules; both use
   `Core/GraphicsWgpu` as the single backend target so the process links one
   wgpu runtime graph.
 
@@ -52,14 +52,14 @@
   that source-of-truth header path instead of relying on nested vendored copies.
 - Added a shared internal C ABI declaration header
   (`Core/GraphicsWgpu/InternalInclude/Babylon/Graphics/WgpuInterop.h`) so
-  `Core/GraphicsWgpu` and `Plugins/NativeWebGPU` consume one declaration source
+  `Core/GraphicsWgpu` and `Plugins/NativeWgpu` consume one declaration source
   for Rust-exported `babylon_wgpu_*` entry points instead of duplicating local
   extern declarations.
 - Added canvas-prefixed texture-import/stats C ABI entry points
   (`babylon_wgpu_import_canvas_texture_from_native` and
-  `babylon_wgpu_get_canvas_texture_*`) and switched NativeWebGPU to those names
+  `babylon_wgpu_get_canvas_texture_*`) and switched NativeWgpu to those names
   while retaining debug-prefixed aliases for compatibility.
-- Replaced NativeWebGPU `GPUQueue.copyExternalImageToTexture` no-op with a
+- Replaced NativeWgpu `GPUQueue.copyExternalImageToTexture` no-op with a
   standards-aligned bridge that accepts Canvas-like external image sources and
   routes them through the shared canvas texture import path.
 - Gated non-standard `navigator.gpu` hooks behind Chromium/WebKit-style
@@ -81,7 +81,7 @@
   treat `WGPUFuture` IDs from adapter/device/map/error-scope/pipeline async calls
   as optional metadata (`NULL_FUTURE` is expected today), and rely on callback
   completion + `wgpuInstanceProcessEvents` instead of `wgpuInstanceWaitAny`.
-- Removed production `std::async` usage from NativeWebGPU Promise APIs (kept only
+- Removed production `std::async` usage from NativeWgpu Promise APIs (kept only
   under test hooks) and switched to JS-runtime deferred dispatch to cut thread
   churn and hot-path heap pressure.
 - Optimized debug canvas texture import path to reuse GPU texture resources when
@@ -93,7 +93,7 @@
   recreation when width/height/DPI are unchanged across `nvgBeginFrame`.
 - Added native `destroy` aliases for CanvasWgpu `Canvas` and `Context` objects,
   and wired disposal to release retained JS context references.
-- Reduced NativeWebGPU per-frame JS wrapper churn by caching shared no-op and
+- Reduced NativeWgpu per-frame JS wrapper churn by caching shared no-op and
   draw-marker callbacks instead of creating new function objects repeatedly.
 - Reworked local fallback compute dispatch to reuse a persistent device/queue
   and cached compute pipeline, removing per-dispatch adapter/device setup.
@@ -286,7 +286,7 @@
   - Reconfigured `build_wgpu_29_release_lto_bitcode` with Rust `1.94.1`
     (`rustc 1.94.1`, LLVM `21.1.8`) and
     `BABYLON_NATIVE_LTO_BITCODE_STATIC_LIBS=ON`.
-  - Built `Playground`, `UnitTests`, and `NativeWebGPUAsyncTests`.
+  - Built `Playground`, `UnitTests`, and `NativeWgpuAsyncTests`.
   - Final stripped Playground size changed from `5,417,720` bytes to
     `4,880,648` bytes, a reduction of `537,072` bytes (`9.91%`).
   - Raw Playground size changed from `6,616,872` bytes to `6,001,752` bytes,
@@ -300,9 +300,9 @@
 - Tests and smoke validation:
   - `ctest --test-dir build_wgpu_29_release_lto_bitcode --output-on-failure`
     passed, including the new Canvas `Image` data URL decode/reject tests.
-  - `NativeWebGPUAsyncTests` passed all 8 tests.
+  - `NativeWgpuAsyncTests` passed all 8 tests.
   - Refreshed macOS ASan/UBSan and ThreadSanitizer builds passed `UnitTests`,
-    `NativeWebGPUAsyncTests`, and Playground log smoke. Both sanitizer
+    `NativeWgpuAsyncTests`, and Playground log smoke. Both sanitizer
     Playgrounds decoded the PNG data URL, rejected the invalid image data URL,
     drew the decoded image into the CanvasWgpu texture, and reported the
     BabylonJS WebGPU path without sanitizer diagnostics.
@@ -354,18 +354,18 @@
     `wgpu-native`; the only duplicate shown is non-wgpu `hashbrown`.
 - macOS build:
   - After the `wgpu-native` rlib fix, `build_wgpu_29_debug` rebuilt
-    `Playground`, `UnitTests`, and `NativeWebGPUAsyncTests` successfully.
+    `Playground`, `UnitTests`, and `NativeWgpuAsyncTests` successfully.
     Archive inspection showed one `raw_window_metal` object, one `wgpu-hal`
     object hash, one `wgpu-core` object hash, and exported `wgpu-native` C ABI
     symbols (`wgpuGetVersion`, `wgpuCreateInstance`) in
     `libbabylon_graphics_backend.a`.
   - `build_wgpu_29_debug` configured and built `Playground`, `UnitTests`, and
-    `NativeWebGPUAsyncTests` successfully after the wgpu 29.0.3/femtovg update.
+    `NativeWgpuAsyncTests` successfully after the wgpu 29.0.3/femtovg update.
   - `build_wgpu_29_asan_ubsan` configured with `ENABLE_SANITIZERS=ON` and
-    built `UnitTests` + `NativeWebGPUAsyncTests` successfully.
+    built `UnitTests` + `NativeWgpuAsyncTests` successfully.
   - `build_wgpu_29_tsan` configured with AppleClang
     `-fsanitize=thread -fno-omit-frame-pointer` C/C++ flags and built
-    `UnitTests` + `NativeWebGPUAsyncTests` successfully. Rust code in this
+    `UnitTests` + `NativeWgpuAsyncTests` successfully. Rust code in this
     build is not TSan-instrumented; this validates the C/C++/ObjC++ side and
     link/runtime compatibility with the Rust staticlib.
   - Old intermediate build directories were removed. Current optimized
@@ -391,7 +391,7 @@
     (`build_wgpu_29_release_baseline`) to `5,417,720` bytes
     (`build_wgpu_29_release_lto_bitcode`), a reduction of `6,804,744` bytes.
   - `build_wgpu_29_release_lto_bitcode` passed `UnitTests` and all 8
-    `NativeWebGPUAsyncTests`.
+    `NativeWgpuAsyncTests`.
 - macOS visible smoke:
   - After the `wgpu-native` rlib fix, Debug Playground rendered a non-blank
     BabylonJS WebGPU spinning cube with visible CanvasWgpu gradient/text.
@@ -462,14 +462,14 @@
     memory growth.
 - macOS sanitizer tests:
   - ASan+UBSan: `ctest --test-dir build_wgpu_29_asan_ubsan -R UnitTests`
-    passed. `NativeWebGPUAsyncTests` passed with
+    passed. `NativeWgpuAsyncTests` passed with
     `ASAN_OPTIONS=detect_leaks=0:abort_on_error=1` and
     `UBSAN_OPTIONS=halt_on_error=1`; Apple ASan reported that
     `detect_leaks=1` is unsupported on this platform.
   - ThreadSanitizer: `ctest --test-dir build_wgpu_29_tsan -R UnitTests`
-    passed and `NativeWebGPUAsyncTests` passed with
+    passed and `NativeWgpuAsyncTests` passed with
     `TSAN_OPTIONS=halt_on_error=1`.
-- macOS NativeWebGPU screenshot evidence from the ASan+UBSan Playground
+- macOS NativeWgpu screenshot evidence from the ASan+UBSan Playground
   (`build_wgpu_29_asan_ubsan`, Apple M4 Max Metal backend, May 16, 2026):
   - `GUI Slate` previously passed only because `errorRatio: 0.25` allowed the
     `377`-pixel diff (`0.157%`). Magnified crops show the slate header and
@@ -481,7 +481,7 @@
     visual catalog with its reference image and passed natively with only
     `2` differing pixels.
   - `Texture Repetition - PBR Material` was imported from the Babylon.js
-    visual catalog with its reference image. NativeWebGPU produced `7,808`
+    visual catalog with its reference image. NativeWgpu produced `7,808`
     differing pixels, about `3.25%`, under the upstream browser-side
     `errorRatio: 7.5`; the native config now uses `errorRatio: 1.0` so this
     remains a failure-driving test.
@@ -491,7 +491,7 @@
   - Other nearby force-run results: `Default pipeline` passed with `1`
     differing pixel, and `Prepass SSAO + default pipeline` passed with `0`
     differing pixels, so their old native quarantine notes are likely stale.
-  - `Fluid rendering particle system` still fails with a real NativeWebGPU
+  - `Fluid rendering particle system` still fails with a real NativeWgpu
     validation issue: `wgpu` rejects binding
     `RenderPipeline_nooutput_depth32float_samples1_textureState1` because the
     render pass and render pipeline color attachment formats are incompatible.
@@ -507,7 +507,7 @@
     completed in this pass.
   - The macOS Playground validation path now loads
     `validation_webgpu_native.js` before `validation_native.js` for CLI
-    validation intent, so filtered screenshot runs are a useful NativeWebGPU
+    validation intent, so filtered screenshot runs are a useful NativeWgpu
     diagnostic signal. The catalog still contains many legacy quarantine notes
     that must be rechecked as WebGPU coverage improves.
 
@@ -534,7 +534,7 @@
 - Android emulator validation indicates the practical floor is currently API 31
   for stable Vulkan behavior in this environment; API 29/30 emulator images
   expose adapter/device-loss issues that are likely emulator-stack specific.
-- `Plugins/NativeWebGPU` still contains temporary stubbed draw-path bridging:
+- `Plugins/NativeWgpu` still contains temporary stubbed draw-path bridging:
   WebGPU JS draw activity currently marks draw intent/counters, while actual
   frame rendering is still executed by `DebugCubeRenderer` in
   `Core/GraphicsWgpu/Rust/src/lib.rs`. Full BabylonJS command-stream execution
@@ -562,9 +562,9 @@
 - [ ] Windows validation snapshot — no Win32 D3D12 data in current results.
 - [ ] Vulkan-backend CI coverage on Windows (currently D3D12 only).
 - [ ] Android runtime test automation (currently commented out in CI).
-- [ ] Fix `GUI Slate` NativeWebGPU header/control opacity mismatch now exposed
+- [ ] Fix `GUI Slate` NativeWgpu header/control opacity mismatch now exposed
   by `errorRatio: 0.1`.
-- [ ] Fix `Texture Repetition - PBR Material` NativeWebGPU mismatch now exposed
+- [ ] Fix `Texture Repetition - PBR Material` NativeWgpu mismatch now exposed
   by `errorRatio: 1.0`.
 - [ ] Add native `fetch` / KTX2 transcoder loading support or otherwise provide
   a browser-compatible path for `GLTF Serializer un/compressed texture
@@ -582,12 +582,12 @@
 | Canvas `drawImage` 9-arg | Source rect parameters ignored | Medium |
 | Canvas RTL text | Byte-reversed (incorrect for multi-byte UTF-8) | Medium |
 | Canvas `roundRect` elliptic | Averages x/y radius (approximation) | Low |
-| NativeWebGPU error scopes | `pushErrorScope`/`popErrorScope` are no-ops | Medium |
-| NativeWebGPU `device.lost` | Never-resolving promise | Low |
-| NativeWebGPU adapter limits | Hardcoded, not queried from GPU | Medium |
-| NativeWebGPU cached encoder | Object-identity diverges from W3C spec | Low |
-| NativeWebGPU `GPUCanvasContext` | Non-standard `_createCanvasContext` only | Medium |
-| NativeWebGPU features | `adapter.features` and `device.features` are empty Sets | Medium |
+| NativeWgpu error scopes | `pushErrorScope`/`popErrorScope` are no-ops | Medium |
+| NativeWgpu `device.lost` | Never-resolving promise | Low |
+| NativeWgpu adapter limits | Hardcoded, not queried from GPU | Medium |
+| NativeWgpu cached encoder | Object-identity diverges from W3C spec | Low |
+| NativeWgpu `GPUCanvasContext` | Non-standard `_createCanvasContext` only | Medium |
+| NativeWgpu features | `adapter.features` and `device.features` are empty Sets | Medium |
 | Smoke test pixel validation | Counter-based only; no pixel comparison | Medium |
 | Compute shader validation | No-op shader only; no output verification | Low |
 
@@ -598,7 +598,7 @@ Phases 3-6. Search for `TODO(bgfx-removal)` comments in the codebase.
 - `Plugins/NativeEngine/` — shader binaries, pipeline state mapping, texture formats, draw submission.
 - `Plugins/NativeXr/` — swapchain texture wrapping via `bgfx::overrideInternal`.
 - `Plugins/ExternalTexture/` and `Plugins/NativeCamera/` — native texture interop assumes bgfx handles.
-- `CMakeLists.txt` root — `option()` toggles for NativeWebGPU/Canvas are hardwired ON with `FORCE` overrides.
+- `CMakeLists.txt` root — `option()` toggles for NativeWgpu/Canvas are hardwired ON with `FORCE` overrides.
 - `WgpuInterop.h` — legacy `debug_texture` aliases should be removed.
 - `validation_native.js` — still uses `BABYLON.NativeEngine()`, not WebGPU engine.
 - CI templates — Linux still references `OpenGL_GL_PREFERENCE=GLVND` (bgfx-era flag).
@@ -718,7 +718,7 @@ Phases 3-6. Search for `TODO(bgfx-removal)` comments in the codebase.
 - [ ] Migrate remaining local `create_context` render/surface pipeline setup
   into shim-managed upstream handles in reversible slices.
 - [ ] Replace temporary DebugCubeRenderer submit path with real
-  NativeWebGPU -> `wgpu-native` command ownership.
+  NativeWgpu -> `wgpu-native` command ownership.
 - [x] Continue collapsing local render-resource ownership into shim-managed
   runtime primitives (depth/offscreen target lifecycle + size/format guards).
 - [ ] Port queue submit + present path to upstream ABI.
