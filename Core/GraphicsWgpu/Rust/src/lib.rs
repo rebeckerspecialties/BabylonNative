@@ -20,6 +20,8 @@ mod xr_eye_timing;
 #[cfg(any(target_os = "android", test))]
 mod xr_eye_sample;
 #[cfg(any(target_os = "android", test))]
+mod xr_direct_depth_clear;
+#[cfg(any(target_os = "android", test))]
 mod xr_warp_writes;
 mod canvas_snapshot;
 #[cfg(any(target_os = "android", test))]
@@ -2673,6 +2675,8 @@ mod upstream_wgpu_native {
         Resolve(crate::xr_eye_resolve::Target),
     }
 
+    /// See `xr_direct_depth_clear`. Called only on the affected driver; every other device pays
+    /// for the caller's one flag test and nothing else.
     #[cfg(target_os = "android")]
     fn materialize_direct_eye_depth_clear(
         encoder: &mut wgpu::CommandEncoder,
@@ -2681,28 +2685,50 @@ mod upstream_wgpu_native {
         depth: Option<&mut wgpu::RenderPassDepthStencilAttachment<'_>>,
         timestamps: &mut Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        let ([Some(color)], Some(depth)) = (descriptor.color_attachments.as_slice(), depth) else { return };
-        let Some(ops) = depth.depth_ops.as_mut() else { return };
-        let wgpu::LoadOp::Clear(value) = ops.load else { return };
-        let tex = depth.view.texture();
-        if descriptor.multiview_mask.is_some() || color.resolve_target.is_some() || color.load != wgpu::LoadOp::Load
-            || tex.format() != wgpu::TextureFormat::Depth32Float || tex.depth_or_array_layers() != 1
-            || tex.sample_count() != 1 || tex.usage().contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT)
-            || !resources.textures.get(&color.output_texture_id).is_some_and(|t|
-                matches!(t.eye_target, EyeTarget::Direct) && t.depth_or_array_layers == 2 && t.sample_count == 1)
-        {
+        use crate::xr_direct_depth_clear::{applies, split_timestamps, Color, Depth, Output, Pass};
+        let color = descriptor.color_attachments.first().and_then(Option::as_ref);
+        let clear = depth.as_deref().and_then(|depth| match depth.depth_ops {
+            Some(wgpu::Operations { load: wgpu::LoadOp::Clear(value), .. }) => Some(value),
+            _ => None,
+        });
+        let pass = Pass {
+            color_slots: descriptor.color_attachments.len(),
+            color: color.map(|color| Color { loads: color.load == wgpu::LoadOp::Load, resolves: color.resolve_target.is_some() }),
+            depth: depth.as_deref().map(|depth| {
+                let texture = depth.view.texture();
+                Depth {
+                    clears: clear.is_some(),
+                    format: texture.format(),
+                    layers: texture.depth_or_array_layers(),
+                    samples: texture.sample_count(),
+                    usage: texture.usage(),
+                }
+            }),
+            multiview: descriptor.multiview_mask.is_some(),
+        };
+        let output = || match color.and_then(|color| resources.textures.get(&color.output_texture_id)) {
+            Some(TextureResource { eye_target: EyeTarget::Direct, depth_or_array_layers, sample_count, .. }) => {
+                Output::DirectEye { layers: *depth_or_array_layers, samples: *sample_count }
+            }
+            Some(TextureResource { eye_target: EyeTarget::Resolve(_), .. }) => Output::ResolvedEye,
+            _ => Output::NotAnEye,
+        };
+        let (Some(depth), Some(value)) = (depth, clear) else { return };
+        if !applies(&pass, output) {
             return;
         }
 
-        // Adreno 540 feb9270 loses tiles when loading direct eye color and clearing D32 in
-        // the same pass. Store the requested value first; preserve the caller's final store.
-        let begin = timestamps.as_mut().and_then(|w| {
-            Some(wgpu::RenderPassTimestampWrites {
-                query_set: w.query_set,
-                beginning_of_pass_write_index: Some(w.beginning_of_pass_write_index.take()?),
-                end_of_pass_write_index: None,
+        // Store the requested value first; the draw pass loads it and keeps the caller's store.
+        let query_set = timestamps.as_ref().map(|writes| writes.query_set);
+        let (clear_stamps, draw_stamps) = split_timestamps(
+            timestamps.as_ref().map_or((None, None), |writes| (writes.beginning_of_pass_write_index, writes.end_of_pass_write_index)));
+        let writes = |(beginning, end): (Option<u32>, Option<u32>)| {
+            query_set.filter(|_| beginning.is_some() || end.is_some()).map(|query_set| wgpu::RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: beginning,
+                end_of_pass_write_index: end,
             })
-        });
+        };
         drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("XR direct eye depth clear"),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -2710,13 +2736,13 @@ mod upstream_wgpu_native {
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(value), store: wgpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
-            timestamp_writes: begin,
+            timestamp_writes: writes(clear_stamps),
             ..Default::default()
         }));
-        if timestamps.as_ref().is_some_and(|w| w.end_of_pass_write_index.is_none()) {
-            *timestamps = None;
+        *timestamps = writes(draw_stamps);
+        if let Some(ops) = depth.depth_ops.as_mut() {
+            ops.load = wgpu::LoadOp::Load;
         }
-        ops.load = wgpu::LoadOp::Load;
     }
 
     struct TextureResource {
@@ -3946,7 +3972,7 @@ mod upstream_wgpu_native {
             #[cfg(target_os = "android")]
             let needs_layered_depth_clear = {
                 let info = runtime.adapter.get_info();
-                info.vendor == 0x5143 && info.device == 0x05040001 && info.driver_info.contains("feb9270")
+                crate::xr_direct_depth_clear::affected_driver(info.vendor, info.device, &info.driver_info)
             };
             let render_target_format = runtime.render_target_format;
             let staging_belt = wgpu::util::StagingBelt::new(runtime.device.clone(), 1024 * 1024);
