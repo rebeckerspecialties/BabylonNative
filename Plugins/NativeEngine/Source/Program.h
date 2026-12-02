@@ -8,8 +8,10 @@
 #include <bgfx/bgfx.h>
 #include <gsl/gsl>
 
+#include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -42,11 +44,9 @@ namespace Babylon
     public:
         Program(Graphics::DeviceContext& deviceContext);
 
-        // Copy semantics
         Program(const Program&) = delete;
         Program& operator=(const Program&) = delete;
 
-        // Move semantics
         Program(Program&&) = delete;
         Program& operator=(Program&&) = delete;
 
@@ -54,7 +54,6 @@ namespace Babylon
 
         void Initialize(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo);
 
-        // Creates a bgfx compute program (single CSH shader) from shaderInfo->ComputeBytes.
         void InitializeCompute(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo);
 
         // Creates the compute program that emulates a transform feedback vertex shader (see
@@ -67,9 +66,9 @@ namespace Babylon
         uint32_t TransformFeedbackInputCount() const { return m_transformFeedbackInputCount; }
 
         void Dispose();
+        bool IsDisposed() const { return m_disposed.load(); }
 
-        // Stores the original GLSL sources so divisor-driven instanced variants can be
-        // recompiled lazily on the first instanced draw (see GetOrCreateInstancedVariant).
+        // Sources are retained to lazily compile divisor-driven instanced variants.
         void SetSources(std::string vertexSource, std::string fragmentSource);
 
         // Returns a program handle whose vertex shader routes the given consumer-instanced
@@ -93,6 +92,12 @@ namespace Babylon
         const std::map<uint32_t, uint32_t>& BuiltInInstanceDataSlots() const { return m_builtInInstanceDataSlots; }
 
     private:
+        void InitializeComputeUnlocked(const std::shared_ptr<Graphics::BgfxShaderInfo>& shaderInfo);
+
+        // Makes initialization (shader worker thread) and Dispose (command-stream thread) mutually exclusive.
+        std::mutex m_initializationMutex;
+        // Set by Dispose(); checked by the queued shader worker and its completion so a deleted program is not initialized or reported.
+        std::atomic<bool> m_disposed{false};
         Graphics::DeviceContext& m_deviceContext;
         uintptr_t m_deviceID;
         bgfx::ProgramHandle m_handle;

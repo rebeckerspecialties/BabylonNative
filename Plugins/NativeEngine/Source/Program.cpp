@@ -16,17 +16,16 @@ namespace
         std::map<uint8_t, bgfx::UniformHandle>& samplerStates,
         std::map<uint8_t, bgfx::UniformHandle>& samplers)
     {
-        uint16_t numUniforms = bgfx::getShaderUniforms(shader);
+        const uint16_t numUniforms = bgfx::getShaderUniforms(shader);
         std::vector<bgfx::UniformHandle> uniforms{numUniforms};
         bgfx::getShaderUniforms(shader, uniforms.data(), gsl::narrow_cast<uint16_t>(uniforms.size()));
 
         for (uint16_t index = 0; index < numUniforms; index++)
         {
             bgfx::UniformInfo info{};
-            uint16_t handleIndex = uniforms[index].idx;
-            bgfx::getUniformInfo(uniforms[index], info);
-            auto itStage = uniformStages.find(info.name);
-            auto& handle = uniforms[index];
+            const bgfx::UniformHandle handle = uniforms[index];
+            bgfx::getUniformInfo(handle, info);
+            const auto itStage = uniformStages.find(info.name);
             uniformInfos.emplace(std::make_pair(handle.idx, Babylon::UniformInfo{itStage == uniformStages.end() ? uint8_t{} : itStage->second, handle, info.type, info.num}));
             if (info.type == bgfx::UniformType::Sampler)
             {
@@ -44,7 +43,7 @@ namespace
                     continue;
                 }
             }
-            uniformNameToIndex[originalName == uniformNames.end() ? info.name : originalName->second] = handleIndex;
+            uniformNameToIndex[originalName == uniformNames.end() ? info.name : originalName->second] = handle.idx;
         }
     }
 
@@ -76,6 +75,11 @@ namespace Babylon
 
     void Program::Initialize(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
+        std::lock_guard<std::mutex> lock{m_initializationMutex};
+        if (m_disposed.load())
+        {
+            return;
+        }
         arcana::trace_region region{"Program::Initialize"};
 
         auto vertexShader = CreateShader(shaderInfo, shaderInfo->VertexBytes);
@@ -130,6 +134,16 @@ namespace Babylon
 
     void Program::InitializeCompute(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
+        std::lock_guard<std::mutex> lock{m_initializationMutex};
+        if (m_disposed.load())
+        {
+            return;
+        }
+        InitializeComputeUnlocked(shaderInfo);
+    }
+
+    void Program::InitializeComputeUnlocked(const std::shared_ptr<Graphics::BgfxShaderInfo>& shaderInfo)
+    {
         arcana::trace_region region{"Program::InitializeCompute"};
 
         auto computeShader = CreateShader(shaderInfo, shaderInfo->ComputeBytes);
@@ -140,7 +154,12 @@ namespace Babylon
 
     void Program::InitializeTransformFeedback(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
-        InitializeCompute(shaderInfo);
+        std::lock_guard<std::mutex> lock{m_initializationMutex};
+        if (m_disposed.load())
+        {
+            return;
+        }
+        InitializeComputeUnlocked(shaderInfo);
         m_vertexAttributeLocations = shaderInfo->VertexAttributeLocations;
         m_transformFeedbackParams = GetUniformInfo(Graphics::TRANSFORM_FEEDBACK_PARAMS_UNIFORM);
         m_transformFeedbackInputLayout = GetUniformInfo(Graphics::TRANSFORM_FEEDBACK_INPUT_LAYOUT_UNIFORM);
@@ -182,6 +201,9 @@ namespace Babylon
 
     void Program::Dispose()
     {
+        // Async shader initialization and command-stream deletion run on different threads.
+        std::lock_guard<std::mutex> lock{m_initializationMutex};
+        m_disposed.store(true);
         const bool sameDevice = m_deviceID == m_deviceContext.GetDeviceId();
 
         if (bgfx::isValid(m_handle))
@@ -229,14 +251,26 @@ namespace Babylon
         value.Data.assign(data.begin(), data.end());
 
         // bgfx reads a type-dependent number of floats per array element from uniform data.
-        // Must match bgfx g_uniformTypeSize (bgfx.cpp): Vec4=4, Mat3=9, Mat4=16.
         assert((itUniformInfo == m_uniformInfos.end() || [&]() {
-            static_assert(bgfx::UniformType::Vec4 == 2 && bgfx::UniformType::Mat3 == 3 && bgfx::UniformType::Mat4 == 4);
-            const size_t FloatsPerElement[] = {4, 9, 16};
-            bgfx::UniformType::Enum type = itUniformInfo->second.Type;
-            return (type >= bgfx::UniformType::Vec4 && type <= bgfx::UniformType::Mat4)
-                       ? value.Data.size() == FloatsPerElement[type - bgfx::UniformType::Vec4] * elementLength
-                       : false;
+            constexpr size_t VECTOR_COMPONENT_COUNT = 4;
+            constexpr size_t MATRIX3_DIMENSION = 3;
+            constexpr size_t MATRIX4_DIMENSION = 4;
+            size_t floatsPerElement{};
+            switch (itUniformInfo->second.Type)
+            {
+                case bgfx::UniformType::Vec4:
+                    floatsPerElement = VECTOR_COMPONENT_COUNT;
+                    break;
+                case bgfx::UniformType::Mat3:
+                    floatsPerElement = MATRIX3_DIMENSION * MATRIX3_DIMENSION;
+                    break;
+                case bgfx::UniformType::Mat4:
+                    floatsPerElement = MATRIX4_DIMENSION * MATRIX4_DIMENSION;
+                    break;
+                default:
+                    return false;
+            }
+            return value.Data.size() == floatsPerElement * elementLength;
         }()));
 
         value.ElementLength = static_cast<uint16_t>(elementLength);

@@ -9,7 +9,7 @@ on:
       js-engine:
         required: true
         type: string
-      nativedawn:
+      nativewebgpu:
         required: false
         type: boolean
         default: false
@@ -26,6 +26,11 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+
+      - name: Free disk space
+        if: inputs.js-engine == 'Hermes'
+        shell: pwsh
+        run: ./.github/scripts/free-disk-space.ps1
 
       - uses: actions/setup-java@v5
         with:
@@ -63,7 +68,7 @@ jobs:
             ccache-android-${{ runner.os }}-${{ inputs.js-engine }}-
 
       - name: Build Playground ${{ inputs.js-engine }}
-        if: ${{ !inputs.nativedawn }}
+        if: ${{ !inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -84,12 +89,12 @@ jobs:
             -PSANITIZERS=OFF
           ccache --show-stats
 
-      # NativeDawn (WebGPU/Dawn, Vulkan backend) build. The Android app native
-      # lib has no Dawn code path, so build only the NativeDawn plugin target (via the -PNativeDawn
+      # NativeWebGPU (WebGPU/Dawn, Vulkan backend) build. The Android app native
+      # lib has no Dawn code path, so build only the NativeWebGPU plugin target (via the -PNativeWebGPU
       # gradle property, which also restricts the CMake `targets`) to validate it
       # compiles/links; the full APK is not assembled.
-      - name: Build NativeDawn ${{ inputs.js-engine }}
-        if: ${{ inputs.nativedawn }}
+      - name: Build NativeWebGPU ${{ inputs.js-engine }}
+        if: ${{ inputs.nativewebgpu }}
         working-directory: Apps/Playground/Android
         run: |
           chmod +x gradlew
@@ -98,7 +103,7 @@ jobs:
             -PARM64Only \
             -PNDK_VERSION=${{ env.NDK_VERSION }} \
             -PSANITIZERS=OFF \
-            -PNativeDawn=ON
+            -PNativeWebGPU=ON
       - name: Build unit-test artifacts
         uses: ./.github/actions/build-mobile-tests
         with:

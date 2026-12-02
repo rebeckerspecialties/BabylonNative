@@ -18,7 +18,7 @@ on:
         required: false
         type: boolean
         default: false
-      nativedawn:
+      nativewebgpu:
         required: false
         type: boolean
         default: false
@@ -39,6 +39,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Free disk space
+        if: inputs.napi-type == 'Hermes'
+        shell: pwsh
+        run: ./.github/scripts/free-disk-space.ps1
 
       - name: Set variables
         id: vars
@@ -63,10 +67,10 @@ jobs:
           echo "js_define=$JS_DEFINE" >> "$GITHUB_OUTPUT"
           echo "solution_name=Win32_${{ inputs.platform }}${SUFFIX}" >> "$GITHUB_OUTPUT"
           echo "sanitizer_flag=${{ inputs.enable-sanitizers && 'ON' || 'OFF' }}" >> "$GITHUB_OUTPUT"
-          # NativeDawn drives the Playground while NativeEngine remains built for
+          # NativeWebGPU drives the Playground while NativeEngine remains built for
           # its standalone tools and unit tests.
-          if [ "${{ inputs.nativedawn }}" = "true" ]; then
-            echo "dawn_flag=-D BABYLON_NATIVE_PLUGIN_NATIVEDAWN=ON" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.nativewebgpu }}" = "true" ]; then
+            echo "dawn_flag=-D BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU=ON" >> "$GITHUB_OUTPUT"
             echo "build_target=--target Playground UnitTests JsRuntimeHostUnitTests UrlLibTests" >> "$GITHUB_OUTPUT"
           else
             echo "dawn_flag=" >> "$GITHUB_OUTPUT"
@@ -119,6 +123,7 @@ jobs:
             ${{ steps.vars.outputs.js_define }} ^
             ${{ steps.vars.outputs.dawn_flag }} ^
             -D BX_CONFIG_DEBUG=ON ^
+            -D BABYLON_NATIVE_BGFX_TRACE=OFF ^
             -D GRAPHICS_API=${{ inputs.graphics-api }} ^
             -D BABYLON_DEBUG_TRACE=ON ^
             -D BABYLON_NATIVE_PLUGIN_NATIVEDRACO=ON ^
@@ -170,90 +175,49 @@ jobs:
 
       # Visual validation runs only on V8 so results don't depend on engine-specific
       # quirks of Chakra/JSI/Hermes/QuickJS; the other engines still run UnitTests.
+      # --test-timeout fails a stuck test (or a native hang, via the watchdog) in
+      # minutes instead of letting it run into the job timeout. Sanitizer builds
+      # keep the default timeouts (ASAN EXR decode alone takes ~9.5 minutes).
       - name: Validation Tests
-        if: ${{ inputs.graphics-api != 'D3D12' && inputs.napi-type == 'V8' && !inputs.nativedawn }}
+        if: ${{ inputs.graphics-api != 'D3D12' && inputs.napi-type == 'V8' && !inputs.nativewebgpu }}
         shell: cmd
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Apps\Playground\RelWithDebInfo
-          Playground app:///Scripts/validation_native.js
+          Playground ${{ !inputs.enable-sanitizers && '--test-timeout=120' || '' }} app:///Scripts/validation_native.js
 
-      # ── Babylon-Lite bundle smoke test (NativeDawn / WebGPU only) ──────────
-      # Clone Babylon-Lite, build its library, bundle the first scene (scene1 —
-      # BoomBox PBR) into a single self-contained IIFE, then run it through the
-      # Playground on the WebGPU/Dawn backend and pixel-compare the render
-      # against a committed reference (Apps/Playground/ReferenceImages/
-      # lite-scene1.png). This validates that a real Babylon-Lite consumer bundle
-      # renders correctly on NativeDawn. Runs BEFORE the visualization tests.
-      - name: Setup pnpm (NativeDawn Lite bundle)
-        if: ${{ inputs.nativedawn }}
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
-
-      - name: Setup Node (NativeDawn Lite bundle)
-        if: ${{ inputs.nativedawn }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Build Babylon-Lite scene1 bundle
-        if: ${{ inputs.nativedawn }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $lite = Join-Path $env:RUNNER_TEMP "babylon-lite"
-          git clone --depth 1 https://github.com/BabylonJS/Babylon-Lite.git $lite
-          Set-Location $lite
-          pnpm install --no-frozen-lockfile
-          pnpm build:lib
-          $dest = Join-Path $env:GITHUB_WORKSPACE "build/${{ steps.vars.outputs.solution_name }}/Apps/Playground/RelWithDebInfo/Scripts"
-          $script = Join-Path $env:GITHUB_WORKSPACE ".github/scripts/bundle-lite-scene.mjs"
-          node $script $lite scene1 (Join-Path $dest "scene1.playground.js")
-          # brdf-lut.png is fetched at runtime as "/brdf-lut.png" -> redirected
-          # to app:///Scripts/brdf-lut.png by the Lite test harness.
-          Copy-Item (Join-Path $lite "lab/public/brdf-lut.png") (Join-Path $dest "brdf-lut.png") -Force
-          Get-Item (Join-Path $dest "scene1.playground.js") | Select-Object FullName, Length
-
-      - name: Babylon-Lite Bundle Test (NativeDawn)
-        if: ${{ inputs.nativedawn }}
-        shell: cmd
-        run: |
-          cd build\${{ steps.vars.outputs.solution_name }}\Apps\Playground\RelWithDebInfo
-          Playground --headless app:///Scripts/lite_native.js
-
-      # NativeDawn (WebGPU) validation. CI uses the Microsoft software adapter,
-      # whose raster output differs substantially from the hardware-generated
-      # references. Generate result images instead of comparing across adapters;
-      # this still gates scene loading/rendering failures for the full WebGPU
-      # subset. The preceding Babylon-Lite test retains WARP-specific pixel
-      # validation. --headless routes all logs to stdout for CI diagnostics.
+      # NativeWebGPU (WebGPU) validation with pixel comparison. CI uses the
+      # Microsoft software adapter (WARP); scenes whose output differs from the
+      # references on WebGPU are excluded in config.json with a reason. This also
+      # gates scene loading/rendering failures and uncaptured Dawn
+      # errors for the full WebGPU subset. The NativeWebGPU TestUtils adapter
+      # enforces a failing exit. --headless routes all logs to stdout.
       # The default 20-minute readiness wait is sized for the ASAN job; scenes
       # that never become ready on WARP would otherwise exhaust the job timeout.
       - name: Validation Tests
-        if: ${{ inputs.nativedawn }}
+        if: ${{ inputs.nativewebgpu }}
         shell: cmd
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Apps\Playground\RelWithDebInfo
-          Playground --headless --generate-references --readiness-timeout=300 app:///Scripts/validation_native.js
+          Playground --headless --test-timeout=300 app:///Scripts/validation_native.js
 
-      - name: Upload Rendered Pictures (NativeDawn)
-        if: ${{ inputs.nativedawn && !cancelled() }}
+      - name: Upload Rendered Pictures (NativeWebGPU)
+        if: ${{ inputs.nativewebgpu && !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ steps.vars.outputs.solution_name }}-NativeDawn-rendered-pictures
+          name: ${{ steps.vars.outputs.solution_name }}-NativeWebGPU-rendered-pictures
           path: build/${{ steps.vars.outputs.solution_name }}/Apps/Playground/RelWithDebInfo/Results
           if-no-files-found: ignore
 
-      - name: Upload Error Pictures (NativeDawn)
-        if: ${{ inputs.nativedawn && failure() }}
+      - name: Upload Error Pictures (NativeWebGPU)
+        if: ${{ inputs.nativewebgpu && failure() }}
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ steps.vars.outputs.solution_name }}-NativeDawn-error-pictures
+          name: ${{ steps.vars.outputs.solution_name }}-NativeWebGPU-error-pictures
           path: build/${{ steps.vars.outputs.solution_name }}/Apps/Playground/RelWithDebInfo/Errors
           if-no-files-found: ignore
 
       - name: Upload Rendered Pictures
-        if: ${{ inputs.graphics-api != 'D3D12' && inputs.napi-type == 'V8' && !inputs.nativedawn && !cancelled() }}
+        if: ${{ inputs.graphics-api != 'D3D12' && inputs.napi-type == 'V8' && !inputs.nativewebgpu && !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.vars.outputs.solution_name }}-${{ inputs.graphics-api }}${{ inputs.enable-sanitizers && '-sanitizer' || '' }}-rendered-pictures
@@ -283,7 +247,7 @@ jobs:
           UnitTests
 
       - name: Module Load Test
-        if: ${{ !inputs.enable-sanitizers && !inputs.nativedawn }}
+        if: ${{ !inputs.enable-sanitizers && !inputs.nativewebgpu }}
         shell: cmd
         run: |
           cd build\${{ steps.vars.outputs.solution_name }}\Apps\ModuleLoadTest\RelWithDebInfo

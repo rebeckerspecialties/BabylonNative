@@ -3,13 +3,13 @@ FILE(GLOB REFERENCE_IMAGES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "ReferenceImag
 set(BABYLON_SCRIPTS
     "../node_modules/@babylonjs/havok/lib/umd/HavokPhysics_umd.js"
     "../node_modules/@babylonjs/havok/lib/umd/HavokPhysics.wasm"
-    "../node_modules/babylonjs-addons/babylonjs.addons.js"
-    "../node_modules/babylonjs-loaders/babylonjs.loaders.js"
-    "../node_modules/babylonjs/babylon.max.js"
-    "../node_modules/babylonjs-materials/babylonjs.materials.js"
-    "../node_modules/babylonjs-gui/babylon.gui.js"
-    "../node_modules/babylonjs-serializers/babylonjs.serializers.js"
-    "../node_modules/babylonjs-procedural-textures/babylonjs.proceduralTextures.js"
+    "../node_modules/babylonjs-addons/babylonjs.addons.es5.js"
+    "../node_modules/babylonjs-loaders/babylonjs.loaders.es5.js"
+    "../node_modules/babylonjs/babylon.es5.js"
+    "../node_modules/babylonjs-materials/babylonjs.materials.es5.js"
+    "../node_modules/babylonjs-gui/babylon.gui.es5.js"
+    "../node_modules/babylonjs-serializers/babylonjs.serializers.es5.js"
+    "../node_modules/babylonjs-procedural-textures/babylonjs.proceduralTextures.es5.js"
     "../node_modules/earcut/dist/earcut.min.js")
 
 set(DEPENDENCIES
@@ -19,6 +19,9 @@ set(DEPENDENCIES
     "../Dependencies/DroidSans.ttf"
     "../Dependencies/DroidSans-APACHE-2.0.txt"
     "../Dependencies/DroidSans-PROVENANCE.txt"
+    "../Dependencies/Tinos-Regular.ttf"
+    "../Dependencies/Tinos-OFL.txt"
+    "../Dependencies/Tinos-PROVENANCE.txt"
     "../Dependencies/ammo.js"
     "../Dependencies/meshwriter.min.js"
     "../Dependencies/recast.js")
@@ -27,13 +30,8 @@ set(SCRIPTS
     "Scripts/native_env.js"
     "Scripts/experience.js"
     "Scripts/playground_runner.js"
-    "Scripts/run_snippet.js"
     "Scripts/validation_native.js"
-    "Scripts/lite_native.js"
-    "Scripts/lite_parity_native.js"
     "Scripts/dawn_playground.js"
-    "Scripts/dawn_playground_native.js"
-    "Scripts/dawn_runtime_native.js"
     "Scripts/config.json")
 
 set(SOURCES
@@ -155,13 +153,6 @@ warnings_as_errors(Playground)
 target_compile_definitions(Playground PRIVATE UNICODE)
 target_compile_definitions(Playground PRIVATE _UNICODE)
 
-# Emit a PDB for Release builds. Without it every frame of a crash callstack
-# resolves to the nearest exported symbol (or "<Unknown?>"), which makes CI
-# crash reports impossible to triage; /DEBUG does not affect code generation.
-if(MSVC)
-    target_link_options(Playground PRIVATE $<$<CONFIG:Release>:/DEBUG>)
-endif()
-
 if(WINDOWS_STORE)
     target_link_libraries(Playground PRIVATE windowsapp)
 endif()
@@ -170,7 +161,7 @@ target_include_directories(Playground PRIVATE ".")
 
 # The Embedding layer links and initializes the full canonical set of
 # polyfills/plugins (Blob, Canvas, Console, File, GraphicsDevice, the
-# Native* plugins — including NativeDawn when BABYLON_NATIVE_PLUGIN_NATIVEDAWN
+# Native* plugins — including NativeWebGPU when BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU
 # is ON — ScriptLoader, ShaderCache, the polyfills, etc.) and forwards them
 # transitively, so the Playground only needs to list the libraries it consumes
 # directly:
@@ -189,7 +180,7 @@ target_link_libraries(Playground
 add_custom_command(TARGET Playground POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:Playground>>,copy,true> $<TARGET_RUNTIME_DLLS:Playground> $<TARGET_FILE_DIR:Playground> COMMAND_EXPAND_LISTS)
 
-if(BABYLON_NATIVE_PLUGIN_NATIVEDAWN AND WIN32 AND EXISTS "$ENV{SystemRoot}/System32/d3dcompiler_47.dll")
+if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU AND WIN32 AND EXISTS "$ENV{SystemRoot}/System32/d3dcompiler_47.dll")
     # Dawn's D3D12 backend dynamically loads d3dcompiler_47.dll (FXC). The
     # Windows SDK ships a stub placeholder on PATH, so copy the real System32 DLL
     # beside the exe to guarantee RequestDevice succeeds.

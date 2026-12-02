@@ -1,7 +1,5 @@
 #include "UrlRequest_Base.h"
 
-#include <cstring>
-#include <gsl/narrow>
 #include <sstream>
 #include <Unknwn.h>
 #include <PathCch.h>
@@ -13,6 +11,7 @@
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Web.Http.Headers.h>
+#include <winrt/Windows.Web.Http.Filters.h>
 #include <winapifamily.h>
 
 namespace UrlLib
@@ -84,14 +83,14 @@ namespace UrlLib
             requestMessage.RequestUri(m_uri);
             requestMessage.Method(ConvertHttpMethod(m_method));
 
-            std::optional<std::string> contentType;
+            std::string contentType;
 
-            for (auto& request : m_requestHeaders)
+            for (auto request : m_requestHeaders)
             {
                 // content type needs to be set separately
-                if (ToLower(request.first.c_str()) == "content-type")
+                if (request.first == "Content-Type")
                 {
-                    contentType = std::move(request.second);
+                    contentType = request.second;
                 }
                 else
                 {
@@ -101,25 +100,23 @@ namespace UrlLib
 
             m_requestHeaders.clear();
 
+            // check the method
             if (m_method == UrlMethod::Post)
             {
-                Storage::Streams::Buffer buffer{gsl::narrow<uint32_t>(m_requestBody.size())};
-                buffer.Length(buffer.Capacity());
-                if (!m_requestBody.empty())
-                {
-                    uint8_t* bytes{};
-                    winrt::check_hresult(buffer.as<::Windows::Storage::Streams::IBufferByteAccess>()->Buffer(&bytes));
-                    std::memcpy(bytes, m_requestBody.data(), m_requestBody.size());
-                }
-                Web::Http::HttpBufferContent content{buffer};
-                if (contentType)
-                {
-                    content.Headers().ContentType(Web::Http::Headers::HttpMediaTypeHeaderValue::Parse(winrt::to_hstring(*contentType)));
-                }
-                requestMessage.Content(content);
+                // if post, set the content type
+                requestMessage.Content(Web::Http::HttpStringContent(
+                    winrt::to_hstring(m_requestBody),
+                    winrt::Windows::Storage::Streams::UnicodeEncoding::Utf8,
+                    winrt::to_hstring(contentType))
+                );
             }
 
-            Web::Http::HttpClient client;
+            // Bypass reads from the WinINet cache: bodies of cache-served responses are
+            // retained in process memory after the response is released, so repeated
+            // loads of the same URL grow memory without bound.
+            Web::Http::Filters::HttpBaseProtocolFilter filter;
+            filter.CacheControl().ReadBehavior(Web::Http::Filters::HttpCacheReadBehavior::NoCache);
+            Web::Http::HttpClient client{filter};
             return arcana::create_task<std::exception_ptr>(client.SendRequestAsync(requestMessage))
                 .then(arcana::inline_scheduler, m_cancellationSource, [this](Web::Http::HttpResponseMessage responseMessage)
                 {
@@ -137,11 +134,9 @@ namespace UrlLib
                         m_headers.insert(std::make_pair(winrt::to_string(iter.Key()), winrt::to_string(iter.Value())));
                     }
                     // process the content type response header
-                    const auto contentType = responseMessage.Content().Headers().ContentType();
-                    if (contentType)
-                    {
-                        m_headers.emplace("content-type", winrt::to_string(contentType.ToString()));
-                    }
+                    std::string contentTypeValue = winrt::to_string(responseMessage.Content().Headers().ContentType().ToString());
+                    std::string contentTypeKey = "content-type";
+                    m_headers.insert(std::make_pair(contentTypeKey, contentTypeValue));
 
                     switch (m_responseType)
                     {

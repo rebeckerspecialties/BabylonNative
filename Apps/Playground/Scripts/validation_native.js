@@ -25,6 +25,13 @@
     define(Array.prototype, "flatMap", function (cb, thisArg) {
         return Array.prototype.map.call(this, cb, thisArg).flat();
     });
+    define(Object, "fromEntries", function (entries) {
+        const obj = {};
+        for (const entry of entries) {
+            obj[entry[0]] = entry[1];
+        }
+        return obj;
+    });
 })();
 
 (function () {
@@ -66,12 +73,6 @@
         "wait-for-import": "wait for loader promises started by createScene before rendering",
         // Example clears opaque but writes alpha < 1 that the browser would composite.
         "opaque-clear-alpha": "skip canvas-background compositing when the scene clears opaque",
-        // Example changes node transforms right before a glTF export; the exporter's no-op root
-        // check reads cached world matrices and can drop a scaled root node.
-        "refresh-export-matrices": "recompute world matrices before glTF export",
-        // Babylon.js 9.29 scene readiness skips the clustered-light proxy shader, so lit
-        // materials can all report not-ready on the first frame and draw nothing.
-        "wait-for-clustered-lights": "prepare clustered-light proxies before rendering",
         // Babylon.js material readiness checks area-light LTC data only once AREALIGHTUSED is in
         // the defines; a cached effect can make the first check pass, so whenReadyAsync resolves
         // before the LTC download and area-lit surfaces render black.
@@ -84,6 +85,8 @@
         // Example reaches code that uses the browser/worker global `self` (e.g. GUI InputText
         // focus registers clipboard listeners on self); the native host does not define it.
         "global-self": "define the global self as window while the test runs",
+        // Example builds HTML controls next to the canvas; the native host has no DOM.
+        "dom-controls": "give the example inert HTML elements and a canvas parent element while the test runs",
         // Example loads Basis textures; the Basis transcoder runs in a Web Worker created from a
         // Blob URL, and the native host has no Worker.
         "basis-worker": "run Blob URL worker scripts (the Basis transcoder) in-process while the test runs",
@@ -125,10 +128,11 @@
 
     // wait-for-readiness limits.
     const MAX_CONVERGENCE_TICKS = 240;
+    // --test-timeout overrides both scene-creation and readiness timeouts.
+    const testTimeoutMs = (typeof opts.testTimeoutMs === "number" && opts.testTimeoutMs > 0) ? opts.testTimeoutMs : 0;
+    const CREATE_SCENE_TIMEOUT_MS = testTimeoutMs || 10 * 60 * 1000;
     // The Win32 sanitizer job needs ~9.5 min for EXR Loader alone (ASAN-instrumented EXR decode), so keep a wide margin.
-    const INITIAL_READINESS_TIMEOUT_MS = (typeof opts.readinessTimeoutSeconds === "number" && opts.readinessTimeoutSeconds > 0)
-        ? opts.readinessTimeoutSeconds * 1000
-        : 20 * 60 * 1000;
+    const INITIAL_READINESS_TIMEOUT_MS = testTimeoutMs || 20 * 60 * 1000;
     const READINESS_RECONCILE_INTERVAL_MS = 100;
     // The LTC data is a network download, so bound the wait in time rather than render-loop ticks.
     const AREA_LIGHT_LTC_TIMEOUT_MS = 60 * 1000;
@@ -163,7 +167,19 @@
                 if (typeof HavokPhysics !== "function") {
                     throw new Error("HavokPhysics_umd.js did not register HavokPhysics");
                 }
-                return HavokPhysics({ wasmBinary: new Uint8Array(sources[1]) });
+                const wasmBinary = new Uint8Array(sources[1]);
+                // Async WebAssembly.instantiate never settles on JavaScriptCore; instantiate synchronously.
+                return HavokPhysics({
+                    wasmBinary: wasmBinary,
+                    instantiateWasm: function (imports, successCallback) {
+                        const module = new WebAssembly.Module(wasmBinary);
+                        const instance = new WebAssembly.Instance(module, imports);
+                        Promise.resolve().then(function () {
+                            successCallback(instance, module);
+                        });
+                        return {};
+                    }
+                });
             }).then(function (instance) {
                 globalThis.HK = instance;
             });
@@ -294,6 +310,59 @@
             }
             delete globalThis.self;
             restoreGlobalSelf = null;
+        };
+    }
+
+    // dom-controls: examples that build HTML control panels need document.getElementById,
+    // elements from document.createElement, and canvas.parentElement to attach them to. Give
+    // them inert elements; nothing is displayed and their controls keep their default values.
+    let restoreDomControls = null;
+    function createInertElement(tagName) {
+        return {
+            tagName: String(tagName).toUpperCase(),
+            style: {},
+            children: [],
+            parentElement: null,
+            appendChild: function (child) {
+                this.children.push(child);
+                child.parentElement = this;
+                return child;
+            },
+            remove: function () {
+                if (this.parentElement) {
+                    const siblings = this.parentElement.children;
+                    siblings.splice(siblings.indexOf(this), 1);
+                    this.parentElement = null;
+                }
+            },
+            addEventListener: function () { },
+            removeEventListener: function () { },
+            setAttribute: function () { },
+        };
+    }
+    function installDomControls(test) {
+        if (restoreDomControls) {
+            return;
+        }
+        const createElement = document.createElement;
+        const getElementById = document.getElementById;
+        document.createElement = function (type) {
+            return type === "canvas" ? createElement.call(this, type) : createInertElement(type);
+        };
+        document.getElementById = function () {
+            return null;
+        };
+        canvas.parentElement = createInertElement("div");
+        noteWorkaround(test, "dom-controls");
+        restoreDomControls = function () {
+            document.createElement = createElement;
+            if (getElementById === undefined) {
+                delete document.getElementById;
+            } else {
+                document.getElementById = getElementById;
+            }
+            delete canvas.parentElement;
+            restoreDomControls = null;
         };
     }
 
@@ -714,32 +783,6 @@
         });
     }
 
-    // refresh-export-matrices: set to the running test when it opts in.
-    let refreshExportMatricesTest = null;
-    function wrapExportFunction(owner, name) {
-        const original = owner && owner[name];
-        if (typeof original !== "function") {
-            return;
-        }
-        owner[name] = function (scene) {
-            if (refreshExportMatricesTest && scene && scene.getNodes) {
-                noteWorkaround(refreshExportMatricesTest, "refresh-export-matrices");
-                const nodes = scene.getNodes();
-                for (let i = 0; i < nodes.length; ++i) {
-                    if (typeof nodes[i].computeWorldMatrix === "function") {
-                        nodes[i].computeWorldMatrix(true);
-                    }
-                }
-            }
-            return original.apply(this, arguments);
-        };
-    }
-    if (BABYLON.GLTF2Export) {
-        ["GLTFAsync", "GLBAsync"].forEach(function (name) {
-            wrapExportFunction(BABYLON.GLTF2Export, name);
-        });
-    }
-
     function waitForTrackedImports(test, scene) {
         const tracked = importTracker || [];
         importTracker = null;
@@ -814,6 +857,9 @@
         if (restoreGlobalSelf) {
             restoreGlobalSelf();
         }
+        if (restoreDomControls) {
+            restoreDomControls();
+        }
         if (restoreBasisWorker) {
             restoreBasisWorker();
         }
@@ -861,6 +907,11 @@
         BABYLON.SceneLoader.OnPluginActivatedObservable.clear();
     }
 
+    let uncapturedErrorsAtTestStart = 0;
+    function getUncapturedErrorCount() {
+        return TestUtils.getUncapturedErrorCount ? TestUtils.getUncapturedErrorCount() : 0;
+    }
+
     // Every completion path must stop rendering and clean up exactly once.
     function makeTestDone(outerDone, test) {
         let finished = false;
@@ -877,6 +928,10 @@
                 console.error(e);
             }
             cleanupAfterTest(test);
+            if (getUncapturedErrorCount() > uncapturedErrorsAtTestStart) {
+                console.error("Test '" + test.title + "' failed (uncaptured GPU errors)");
+                status = false;
+            }
             outerDone(status);
         };
     }
@@ -915,11 +970,29 @@
         if (t.excludeFromAutomaticTesting) {
             return "excludeFromAutomaticTesting" + (t.reason ? ": " + t.reason : "");
         }
-        if (t.excludedGraphicsApis && t.excludedGraphicsApis.includes(TestUtils.getGraphicsApiName())) {
-            return "excludedGraphicsApis: " + TestUtils.getGraphicsApiName();
+        const graphicsApi = TestUtils.getGraphicsApiName();
+        if (t.excludedGraphicsApis && t.excludedGraphicsApis.includes(graphicsApi)) {
+            return "excludedGraphicsApis: " + graphicsApi;
         }
-        if (t.excludedJavaScriptEngines && t.excludedJavaScriptEngines.includes(TestUtils.getJavaScriptEngineName())) {
-            return "excludedJavaScriptEngines: " + TestUtils.getJavaScriptEngineName();
+        const javaScriptEngine = TestUtils.getJavaScriptEngineName();
+        if (t.excludedJavaScriptEngines && t.excludedJavaScriptEngines.includes(javaScriptEngine)) {
+            return "excludedJavaScriptEngines: " + javaScriptEngine;
+        }
+        // Entries are a platform ("Unix") or a platform/engine pair ("Android/JavaScriptCore").
+        const platform = TestUtils.getPlatformName();
+        const platformEngine = platform + "/" + javaScriptEngine;
+        if (t.excludedPlatforms && t.excludedPlatforms.includes(platform)) {
+            return "excludedPlatforms: " + platform;
+        }
+        if (t.excludedPlatforms && t.excludedPlatforms.includes(platformEngine)) {
+            return "excludedPlatforms: " + platformEngine;
+        }
+        // requiredNativeCaps are NativeEngine (bgfx) caps; NativeWebGPU has no _native.Engine.
+        if (t.requiredNativeCaps && !isDawn) {
+            const missingCaps = t.requiredNativeCaps.filter((cap) => !_native.Engine[cap]);
+            if (missingCaps.length > 0) {
+                return "requiredNativeCaps: " + missingCaps.join(", ") + " not supported";
+            }
         }
         return null;
     }
@@ -960,7 +1033,13 @@
         if (isDawn && !!nativeEngine.getCreationOptions().useLargeWorldRendering !== useLargeWorldRendering) {
             throw new Error("The Playground WebGPU bootstrap does not support changing large-world rendering between tests");
         }
-        nativeEngine.getCaps().parallelShaderCompile = undefined;
+        const caps = nativeEngine.getCaps();
+        caps.parallelShaderCompile = undefined;
+        // Reference images come from browsers reporting 16384. GPUParticleSystem draws
+        // maxTextureSize * 8 Math.random() values for its random textures, so a larger limit
+        // (Vulkan reports up to 32768) changes both the GPU noise and the seeded random stream.
+        const referenceMaxTextureSize = 16384;
+        caps.maxTextureSize = Math.min(caps.maxTextureSize, referenceMaxTextureSize);
         if (!isDawn) {
             nativeEngine.getRenderingCanvas = function () { return window; };
             nativeEngine.getInputElement = function () { return 0; };
@@ -1114,7 +1193,7 @@
 
             if (differencesCount === 0) {
                 const pixel = index / 4;
-                const width = Math.round(testWidth / engine.getHardwareScalingLevel());
+                const width = Math.round(getScreenshotSize().width);
                 console.log(`First pixel off at ${index} (pixel ${pixel} @ x=${pixel % width}, y=${Math.floor(pixel / width)}): Value: (${renderData[index]}, ${renderData[index + 1]}, ${renderData[index + 2]}) - Expected: (${referenceData[index]}, ${referenceData[index + 1]}, ${referenceData[index + 2]}) `);
             }
 
@@ -1134,8 +1213,7 @@
 
         const error = (differencesCount * 100) / (size / 4) > errorRatio;
 
-        const width = testWidth / engine.getHardwareScalingLevel();
-        const height = testHeight / engine.getHardwareScalingLevel();
+        const { width, height } = getScreenshotSize();
 
         if (error) {
             TestUtils.writePNG(referenceData, width, height, TestUtils.getOutputDirectory() + "/Errors/" + test.referenceImage);
@@ -1147,8 +1225,7 @@
     }
 
     function saveRenderedResult(test, renderData) {
-        const width = testWidth / engine.getHardwareScalingLevel();
-        const height = testHeight / engine.getHardwareScalingLevel();
+        const { width, height } = getScreenshotSize();
         TestUtils.writePNG(renderData, width, height, TestUtils.getOutputDirectory() + "/Results/" + test.referenceImage);
         return false; // no error
     }
@@ -1169,11 +1246,12 @@
             if (alpha === 255) {
                 continue;
             }
-            const src = alpha / 255;
-            const dst = 1 - src;
-            data[index] = Math.round(data[index] * src + background[0] * dst);
-            data[index + 1] = Math.round(data[index + 1] * src + background[1] * dst);
-            data[index + 2] = Math.round(data[index + 2] * src + background[2] * dst);
+            // WebGL canvases default to premultipliedAlpha, so the browser composites
+            // the raw color over the background as premultiplied (source-over).
+            const dst = 1 - alpha / 255;
+            data[index] = Math.min(255, Math.round(data[index] + background[0] * dst));
+            data[index + 1] = Math.min(255, Math.round(data[index + 1] + background[1] * dst));
+            data[index + 2] = Math.min(255, Math.round(data[index + 2] + background[2] * dst));
             data[index + 3] = 255;
         }
         return data;
@@ -1188,8 +1266,65 @@
         return false;
     }
 
+    // Browser screenshots capture the canvas at its CSS size. For 2x supersampling, its downscale
+    // matches a 2x2 box filter; higher factors use different sampling and must keep the old path.
+    function getSupersampleFactor() {
+        const level = engine.getHardwareScalingLevel();
+        return level === 0.5 ? 2 : 1;
+    }
+
+    function getScreenshotSize() {
+        if (getSupersampleFactor() > 1) {
+            return { width: testWidth, height: testHeight };
+        }
+        return {
+            width: testWidth / engine.getHardwareScalingLevel(),
+            height: testHeight / engine.getHardwareScalingLevel(),
+        };
+    }
+
+    function downsampleSupersampled(data) {
+        const factor = getSupersampleFactor();
+        if (factor === 1) {
+            return data;
+        }
+        const srcWidth = testWidth * factor;
+        const expectedLength = srcWidth * testHeight * factor * 4;
+        if (data.length !== expectedLength) {
+            // getScreenshotSize() already reports the downsampled size, so a mismatch can't be compared or saved.
+            throw new Error(`Supersampled readback has ${data.length} bytes, expected ${expectedLength} (${srcWidth}x${testHeight * factor} RGBA)`);
+        }
+        const result = new Uint8Array(testWidth * testHeight * 4);
+        const samples = factor * factor;
+        for (let y = 0; y < testHeight; ++y) {
+            for (let x = 0; x < testWidth; ++x) {
+                const dst = (y * testWidth + x) * 4;
+                for (let c = 0; c < 4; ++c) {
+                    let sum = 0;
+                    for (let sy = 0; sy < factor; ++sy) {
+                        let src = ((y * factor + sy) * srcWidth + x * factor) * 4 + c;
+                        for (let sx = 0; sx < factor; ++sx, src += 4) {
+                            sum += data[src];
+                        }
+                    }
+                    result[dst + c] = Math.round(sum / samples);
+                }
+            }
+        }
+        return result;
+    }
+
     function evaluateScreenshot(test, screenshot, referenceImage, done, compareFunction) {
         let testRes = true;
+
+        // Readback is premultiplied, so averaging before compositing matches the browser.
+        try {
+            screenshot = downsampleSupersampled(screenshot);
+        } catch (e) {
+            console.error("Test '" + (test.title || "(unnamed)") + "': " + e.message);
+            failTest(done);
+            return;
+        }
 
         // opaque-clear-alpha: the browser always composites; skip it when the scene clears opaque
         // (FrameGraph may copy transparent attachments regardless of scene.clearColor).
@@ -1212,6 +1347,8 @@
                 testRes = false;
                 console.log("Test '" + (test.title || "(unnamed)") + "' failed (pixel comparison)");
                 logFailureDiagnostics(test);
+            } else if (getUncapturedErrorCount() > uncapturedErrorsAtTestStart) {
+                testRes = false;
             } else {
                 testRes = true;
                 console.log("Test '" + (test.title || "(unnamed)") + "' validated");
@@ -1327,7 +1464,6 @@
             ? getConvergenceScenes
             : function (scene) { return [scene]; };
         const primeEffectLayers = hasWorkaround(test, "prime-effect-layers");
-        const waitForClusteredLights = hasWorkaround(test, "wait-for-clustered-lights");
         const waitForAreaLightLtc = hasWorkaround(test, "wait-for-area-light-ltc");
         let areaLightLtcWaitStart = 0;
         // Effect-layer RTTs need one submitted frame before composition, even with renderCount=1.
@@ -1398,25 +1534,6 @@
                         for (let i = 0; i < convergenceScenes.length; i++) {
                             convergenceScenes[i].incrementRenderId();
                         }
-                        return;
-                    }
-
-                    // _isReady() also starts compiling the proxy shader, so this wait converges.
-                    if (waitForClusteredLights && frameIndex === 0 &&
-                        !currentScene.lights.every(function (light) {
-                            return light.getClassName() !== "ClusteredLightContainer" || !light.isSupported ||
-                                !light.isEnabled() || light._isReady();
-                        })) {
-                        noteWorkaround(test, "wait-for-clustered-lights");
-                        if (convergenceTicks >= MAX_CONVERGENCE_TICKS) {
-                            stopped = true;
-                            evaluated = true;
-                            console.error("Scene '" + (test.title || "?") + "' clustered lights did not become ready within " +
-                                MAX_CONVERGENCE_TICKS + " render-loop ticks.");
-                            failTest(done);
-                            return;
-                        }
-                        convergenceTicks++;
                         return;
                     }
 
@@ -1727,7 +1844,6 @@
                                     }
 
                                     importTracker = hasWorkaround(test, "wait-for-import") ? [] : null;
-                                    refreshExportMatricesTest = hasWorkaround(test, "refresh-export-matrices") ? test : null;
                                     if (hasWorkaround(test, "xhr-events")) {
                                         installXhrEvents(test);
                                     }
@@ -1736,6 +1852,9 @@
                                     }
                                     if (hasWorkaround(test, "global-self")) {
                                         installGlobalSelf(test);
+                                    }
+                                    if (hasWorkaround(test, "dom-controls")) {
+                                        installDomControls(test);
                                     }
                                     if (hasWorkaround(test, "basis-worker")) {
                                         installBasisWorker(test);
@@ -1749,7 +1868,7 @@
 
                                     if (createdScene && createdScene.then) {
                                         // Bound async creation before scene readiness begins; native blocking needs an external timeout.
-                                        const createSceneTimeoutMs = Math.min(10 * 60 * 1000, INITIAL_READINESS_TIMEOUT_MS);
+                                        const createSceneTimeoutMs = CREATE_SCENE_TIMEOUT_MS;
                                         let createSceneTimeoutId;
                                         try {
                                             createdScene = await Promise.race([
@@ -1897,6 +2016,7 @@
     }
     function runTest(index, outerDone) {
         const test = config.tests[index];
+        uncapturedErrorsAtTestStart = getUncapturedErrorCount();
         const done = makeTestDone(outerDone, test);
         appliedWorkarounds = [];
         if (index >= config.tests.length) {
@@ -2031,7 +2151,7 @@
     }
 
     // Only define no-op DOM stubs if the host hasn't already provided functional
-    // ones. The NativeDawn (WebGPU) backend installs a real 2D canvas + document
+    // ones. The NativeWebGPU (WebGPU) backend installs a real 2D canvas + document
     // (needed for WebGPU texture upload); the bgfx backend provides neither, so
     // these fallbacks apply there.
     if (typeof OffscreenCanvas === "undefined") {
@@ -2256,11 +2376,13 @@
     initializeEngine.then(function () {
         return Promise.all([
             loadFontAssetAsync("app:///Scripts/DroidSans.ttf"),
-            loadFontAssetAsync("app:///Scripts/Arimo-Regular.ttf")
+            loadFontAssetAsync("app:///Scripts/Arimo-Regular.ttf"),
+            loadFontAssetAsync("app:///Scripts/Tinos-Regular.ttf")
         ]);
     }).then(function (fonts) {
         _native.Canvas.loadTTF("droidsans", fonts[0]);
         _native.Canvas.loadTTF("monospace", fonts[0]);
+        _native.Canvas.loadTTF("Times New Roman", fonts[2]);
         return _native.Canvas.loadTTFAsync("Arial", fonts[1]);
     }).then(function () {
         _native.RootUrl = "https://playground.babylonjs.com";

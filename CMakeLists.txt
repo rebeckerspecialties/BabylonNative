@@ -26,17 +26,17 @@ FetchContent_Declare(base-n
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bx
     GIT_REPOSITORY https://github.com/bkaradzic/bx.git
-    GIT_TAG dae5c595b767b94fc2a4d5177815ef22dd1f3f2f
+    GIT_TAG 6ab26b7382aff3314d9110aee32b28fabd63ccc0
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bimg
     GIT_REPOSITORY https://github.com/bkaradzic/bimg.git
-    GIT_TAG 9bfbd6493b48a15238f2d1374a718ec026524515
+    GIT_TAG be5ba1e82a6176d57335c4b589beff5be8d1d4b9
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(bgfx
     GIT_REPOSITORY https://github.com/BabylonJS/bgfx.git
-    GIT_TAG 5a0a89260aa1affd336707bb935282249e7bf72f
+    GIT_TAG e9d12ca26bcdff32b60dd48e83ad4af224f4325d
     EXCLUDE_FROM_ALL)
-# Dawn (WebGPU) — only populated + built when BABYLON_NATIVE_PLUGIN_NATIVEDAWN is
+# Dawn (WebGPU) — only populated + built when BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU is
 # ON (see the guarded FetchContent_MakeAvailable below). Declaring it here is
 # free; no clone happens unless the plugin is enabled. Pinned to a Dawn dated
 # tag (a branch tip) so GIT_SHALLOW works: a raw commit SHA cannot be shallow-
@@ -56,7 +56,7 @@ FetchContent_Declare(dawn
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(glslang
     GIT_REPOSITORY https://github.com/BabylonJS/glslang.git
-    GIT_TAG 284e4301e5a6b44b279635276588db7cdd942624
+    GIT_TAG f02debc9c37c4026a5ae2f1229e7f08c7df767e4
     EXCLUDE_FROM_ALL)
 # The codec does not use the transcoder's external dependencies.
 set(_draco_submodules "")
@@ -135,6 +135,7 @@ set(CMAKE_REQUIRED_QUIET TRUE)
 option(BABYLON_NATIVE_BUILD_APPS "Build Babylon Native apps." ${PROJECT_IS_TOP_LEVEL})
 option(BABYLON_NATIVE_INSTALL "Include the install target." ${PROJECT_IS_TOP_LEVEL})
 option(BABYLON_DEBUG_TRACE "Enable debug trace." OFF)
+option(BABYLON_NATIVE_BGFX_TRACE "Forward bgfx trace messages (BX_CONFIG_DEBUG builds) to debug output. Debug checks are unaffected." ON)
 
 # WARNING: This is experimental. Only use it if you can ensure that your application will properly handle thread affinity.
 option(BABYLON_NATIVE_CHECK_THREAD_AFFINITY "Checks thread safety in the graphics device calls. It can be removed if hosting application ensures thread coherence." ON)
@@ -143,7 +144,7 @@ option(BABYLON_NATIVE_CHECK_THREAD_AFFINITY "Checks thread safety in the graphic
 option(BABYLON_NATIVE_PLUGIN_EXTERNALTEXTURE "Include Babylon Native Plugin ExternalTexture." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVECAMERA "Include Babylon Native Plugin NativeCamera." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVECAPTURE "Include Babylon Native Plugin NativeCapture." ON)
-option(BABYLON_NATIVE_PLUGIN_NATIVEDAWN "Include experimental Babylon Native Plugin NativeDawn (WebGPU via Dawn)." OFF)
+option(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU "Include experimental Babylon Native Plugin NativeWebGPU (WebGPU via Dawn)." OFF)
 option(BABYLON_NATIVE_PLUGIN_NATIVEDRACO "Include Babylon Native Plugin NativeDraco." OFF)
 option(BABYLON_NATIVE_PLUGIN_NATIVEENCODING "Include Babylon Native Plugin NativeEncoding." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVEENGINE "Include Babylon Native Plugin NativeEngine." ON)
@@ -168,25 +169,25 @@ option(BABYLON_NATIVE_PLUGIN_TESTUTILS "Include Babylon Native Plugin TestUtils.
 option(BABYLON_NATIVE_POLYFILL_CANVAS "Include Babylon Native Polyfill Canvas." ON)
 option(BABYLON_NATIVE_POLYFILL_WINDOW "Include Babylon Native Polyfill Window." ON)
 
-# NativeDawn and NativeEngine may both be built so NativeEngine-dependent tools
-# and tests remain available. The Embedding target selects NativeDawn when it is
+# NativeWebGPU and NativeEngine may both be built so NativeEngine-dependent tools
+# and tests remain available. The Embedding target selects NativeWebGPU when it is
 # enabled, ensuring the Playground installs only one graphics backend.
-if(BABYLON_NATIVE_PLUGIN_NATIVEDAWN)
+if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
     if(NOT BABYLON_NATIVE_POLYFILL_CANVAS)
-        message(FATAL_ERROR "NativeDawn currently requires BABYLON_NATIVE_POLYFILL_CANVAS=ON.")
+        message(FATAL_ERROR "NativeWebGPU currently requires BABYLON_NATIVE_POLYFILL_CANVAS=ON.")
     endif()
-    # NativeDawn's WebGPU shader pipeline transpiles GLSL -> SPIR-V -> WGSL at
+    # NativeWebGPU's WebGPU shader pipeline transpiles GLSL -> SPIR-V -> WGSL at
     # runtime through Babylon's glslang and twgsl WebAssembly modules. Windows'
     # in-box Chakra engine (the Node-API default here) has a WASM compiler limit
     # that rejects glslang.wasm ("Maximum supported nested blocks reached"), so
     # every GLSL-authored shader (NodeMaterial GLSL mode, ShaderMaterial,
     # ProceduralTexture, custom post-processes, ...) fails to compile and its
     # scene hangs forever on executeWhenReady. V8 runs the exact same modules the
-    # browser uses, so default Node-API to V8 whenever NativeDawn is enabled
+    # browser uses, so default Node-API to V8 whenever NativeWebGPU is enabled
     # (unless the caller explicitly picked an engine via -D NAPI_JAVASCRIPT_ENGINE).
     if(WIN32 AND NOT WINDOWS_STORE AND NOT DEFINED NAPI_JAVASCRIPT_ENGINE)
         set(NAPI_JAVASCRIPT_ENGINE "V8" CACHE STRING "JavaScript engine for Node-API")
-        message(STATUS "BABYLON_NATIVE_PLUGIN_NATIVEDAWN is ON: defaulting NAPI_JAVASCRIPT_ENGINE to V8 (Chakra cannot compile the glslang/twgsl WASM modules).")
+        message(STATUS "BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU is ON: defaulting NAPI_JAVASCRIPT_ENGINE to V8 (Chakra cannot compile the glslang/twgsl WASM modules).")
     endif()
 endif()
 
@@ -204,15 +205,27 @@ option(ENABLE_SANITIZERS "Enable AddressSanitizer and UBSan" OFF)
 # RTTI
 # Babylon Native does not use dynamic_cast or typeid anywhere in Core, Plugins,
 # Polyfills, Embedding or Apps, but compilers emit RTTI records for every
-# polymorphic class by default. Disabling it is a pure size win. UBSan's vptr
-# check is the only thing that needs RTTI, so it is derived from the sanitizer
-# switch rather than exposed as an option of its own.
+# polymorphic class by default. Disabling it is a size win. UBSan's vptr
+# check needs RTTI, so it is always enabled with sanitizers.
 #
-# Deliberately a plain variable and not a cache entry: a cached ENABLE_RTTI
-# would persist ON in any build directory that was configured with
+# Embedders that link the static libraries into a host built with RTTI should
+# enable BABYLON_NATIVE_ENABLE_RTTI. With -fno-rtti, clang emits hidden local
+# copies of the standard exception type_info (std::exception, ...) into the
+# Babylon Native objects. Host catch clauses can resolve to those copies and
+# then fail to match exceptions thrown by the C++ runtime (observed on iOS),
+# terminating the process. Hosts may also need RTTI for headers they share with
+# Babylon Native (e.g. React Native's JSI uses dynamic_cast).
+#
+# ENABLE_RTTI is deliberately a plain variable and not a cache entry: a cached
+# ENABLE_RTTI would persist ON in any build directory that was configured with
 # -DENABLE_SANITIZERS=ON even once, so re-configuring that directory without
 # sanitizers would silently keep emitting RTTI and lose the size win.
-set(ENABLE_RTTI ${ENABLE_SANITIZERS})
+option(BABYLON_NATIVE_ENABLE_RTTI "Compile Babylon Native with RTTI. Enable when linking into a host that uses RTTI or catches standard exceptions." OFF)
+if(ENABLE_SANITIZERS OR BABYLON_NATIVE_ENABLE_RTTI)
+    set(ENABLE_RTTI ON)
+else()
+    set(ENABLE_RTTI OFF)
+endif()
 
 if(ENABLE_SANITIZERS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -460,16 +473,16 @@ endif()
 
 add_subdirectory(Dependencies)
 
-# ---- Experimental NativeDawn plugin: pull in Dawn (WebGPU) ----
-# Dawn is a large dependency, so it is only fetched + built when NativeDawn is
+# ---- Experimental NativeWebGPU plugin: pull in Dawn (WebGPU) ----
+# Dawn is a large dependency, so it is only fetched + built when NativeWebGPU is
 # enabled. It is declared (git) alongside the other dependencies above but only
 # populated here, inside this guard, so builds without
-# BABYLON_NATIVE_PLUGIN_NATIVEDAWN never clone Dawn.
-if(BABYLON_NATIVE_PLUGIN_NATIVEDAWN)
+# BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU never clone Dawn.
+if(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU)
     set(DAWN_FETCH_DEPENDENCIES ON CACHE BOOL "" FORCE)
     set(DAWN_BUILD_SAMPLES   OFF CACHE BOOL "" FORCE)
     set(DAWN_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
-    # No windowing/surface toolkit is needed: the NativeDawn plugin creates its
+    # No windowing/surface toolkit is needed: the NativeWebGPU plugin creates its
     # own surface (Win32-only) and builds surfaceless elsewhere. Disabling GLFW
     # (and X11/Wayland) avoids Dawn configuring GLFW, which otherwise requires
     # X11 dev packages (libxrandr-dev etc.) on Linux CI runners.
