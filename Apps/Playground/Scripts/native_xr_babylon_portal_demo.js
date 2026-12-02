@@ -275,6 +275,46 @@ function createPortalAoGeometryRenderer(scene, camera, aoRatio) {
     return renderer;
 }
 
+// Plane vertices and poses change on plane updates, not on individual hit tests.
+function updatePortalFloorFootprint(plane, footprint) {
+    var points = plane && plane.polygonDefinition;
+    if (!points || points.length < 3 || !plane.transformationMatrix) return null;
+    footprint = footprint || { polygon: [], slopeX: 0, slopeZ: 0 };
+    var polygon = footprint.polygon;
+    polygon.length = points.length;
+    var nx = 0, ny = 0, nz = 0;
+    for (var i = 0; i < points.length; ++i) {
+        if (!points[i]) return null;
+        var p = polygon[i] || (polygon[i] = new BABYLON.Vector3());
+        BABYLON.Vector3.TransformCoordinatesToRef(points[i], plane.transformationMatrix, p);
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) return null;
+        if (i >= 2) {
+            // Sum signed triangles relative to the first vertex; concavities and either winding are valid.
+            var a = polygon[i - 1], origin = polygon[0];
+            var ax = a.x - origin.x, ay = a.y - origin.y, az = a.z - origin.z;
+            var bx = p.x - origin.x, by = p.y - origin.y, bz = p.z - origin.z;
+            nx += ay * bz - az * by;
+            ny += az * bx - ax * bz;
+            nz += ax * by - ay * bx;
+        }
+    }
+    if (Math.abs(ny) <= 1e-8) return null;
+    footprint.slopeX = -nx / ny;
+    footprint.slopeZ = -nz / ny;
+    return footprint;
+}
+
+function updatePortalMarkerDwell(state, floorId, position, radius) {
+    if (floorId === null || floorId !== state.floorId ||
+        BABYLON.Vector3.DistanceSquared(position, state.origin) > radius * radius) {
+        state.floorId = floorId;
+        state.frames = 0;
+        if (floorId !== null) state.origin.copyFrom(position);
+    } else {
+        ++state.frames;
+    }
+}
+
 function findNativeArPortalFloorForPosition(position, floorPlanes) {
     if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y) || !Number.isFinite(position.z)) {
         return null;
@@ -288,21 +328,17 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             continue;
         }
         var plane = floorPlanes[key];
-        if (!plane || !plane.transformationMatrix || !plane.polygonDefinition || plane.polygonDefinition.length < 3) {
-            continue;
-        }
-        var polygon = plane.polygonDefinition.map(function (point) {
-            return BABYLON.Vector3.TransformCoordinates(point, plane.transformationMatrix);
-        });
-        var averageY = 0;
-        var area = 0;
+        if (!plane || !plane.polygon) continue;
+        var polygon = plane.polygon;
+        var origin = polygon[0];
+        var floorY = origin.y + plane.slopeX * (position.x - origin.x) + plane.slopeZ * (position.z - origin.z);
+        var verticalDistance = Math.abs(position.y - floorY);
+        if (!(verticalDistance <= verticalTolerance)) continue;
         var inside = false;
         var edgeDistanceSquared = Number.POSITIVE_INFINITY;
         for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
             var a = polygon[j];
             var b = polygon[i];
-            averageY += b.y;
-            area += a.x * b.z - b.x * a.z;
             if ((a.z > position.z) !== (b.z > position.z) &&
                 position.x < (b.x - a.x) * (position.z - a.z) / (b.z - a.z) + a.x) {
                 inside = !inside;
@@ -315,11 +351,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             var distanceZ = position.z - (a.z + t * dz);
             edgeDistanceSquared = Math.min(edgeDistanceSquared, distanceX * distanceX + distanceZ * distanceZ);
         }
-        var verticalDistance = Math.abs(position.y - averageY / polygon.length);
         var horizontalDistance = inside ? 0 : Math.sqrt(edgeDistanceSquared);
         var score = verticalDistance + horizontalDistance * 0.01;
-        if (Number.isFinite(area) && Math.abs(area) > 1e-8 && verticalDistance <= verticalTolerance &&
-            horizontalDistance <= edgeTolerance && score < bestScore) {
+        if (horizontalDistance <= edgeTolerance && score < bestScore) {
             bestFloor = { id: key, verticalDistance: verticalDistance, horizontalDistance: horizontalDistance };
             bestScore = score;
         }
@@ -1527,7 +1561,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         var nativeAnchorSystem = null;
         var nativePortalAnchor = null;
         var nativePlaneUpdateLogTime = 0;
-        var nativeFloorPlanes = {};
+        var nativeFloorPlanes = Object.create(null);
         var nativeFloorPlaneCount = 0;
         var nativeFloorHitWaitLogTime = 0;
         var nativeHitPositionScratch = new BABYLON.Vector3();
@@ -1543,18 +1577,18 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
 
         function trackSemanticFloorPlane(plane) {
-            if (!plane || plane.id === undefined || plane.id === null) {
+            if (portalAppearded || !plane || plane.id === undefined || plane.id === null) {
                 return;
             }
 
             var key = String(plane.id);
             var isSemanticFloor = getPlaneSemanticType(plane) === "floor";
-            var hasUsablePolygon = !!plane.transformationMatrix && !!plane.polygonDefinition && plane.polygonDefinition.length >= 3;
-            if (isSemanticFloor && hasUsablePolygon) {
+            var footprint = isSemanticFloor && updatePortalFloorFootprint(plane, nativeFloorPlanes[key]);
+            if (footprint) {
                 if (!nativeFloorPlanes[key]) {
                     nativeFloorPlaneCount++;
                 }
-                nativeFloorPlanes[key] = plane;
+                nativeFloorPlanes[key] = footprint;
             } else if (nativeFloorPlanes[key]) {
                 delete nativeFloorPlanes[key];
                 nativeFloorPlaneCount = Math.max(0, nativeFloorPlaneCount - 1);
@@ -1573,25 +1607,6 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
             }
         }
 
-        function positionFromHitResult(result, out) {
-            if (result && result.position) {
-                out.copyFrom(result.position);
-                return out;
-            }
-
-            if (result && result.transformationMatrix) {
-                result.transformationMatrix.decompose(undefined, undefined, out);
-                return out;
-            }
-
-            out.set(0, 0, 0);
-            return out;
-        }
-
-        function findSemanticFloorForPosition(position) {
-            return findNativeArPortalFloorForPosition(position, nativeFloorPlanes);
-        }
-
         function selectSemanticFloorHitResult(results) {
             if (!results || !results.length || nativeFloorPlaneCount === 0) {
                 return null;
@@ -1599,8 +1614,9 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
 
             for (var resultIndex = 0; resultIndex < results.length; resultIndex++) {
                 var result = results[resultIndex];
-                var position = positionFromHitResult(result, nativeHitPositionScratch);
-                var floor = findSemanticFloorForPosition(position);
+                if (!result || !result.transformationMatrix) continue;
+                result.transformationMatrix.getTranslationToRef(nativeHitPositionScratch);
+                var floor = findNativeArPortalFloorForPosition(nativeHitPositionScratch, nativeFloorPlanes);
                 if (floor) {
                     result.__nativeFloorPlaneId = floor.id;
                     result.__nativeFloorPlaneDistance = floor.verticalDistance;
@@ -1721,12 +1737,12 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         var floorMarkerMaterial = null;
 
         var hitTest;
-        var markerSettlePosition = new BABYLON.Vector3();
-        var markerSettleRotation = new BABYLON.Quaternion();
-        var markerSettleFrames = 0;
-        var markerSettleHasCandidate = false;
+        var markerDwell = { origin: new BABYLON.Vector3(), frames: 0, floorId: null };
+        var markerHit = {
+            position: new BABYLON.Vector3(), rotationQuaternion: new BABYLON.Quaternion(),
+            transformationMatrix: BABYLON.Matrix.Identity(), xrHitResult: null, floorPlaneId: null
+        };
         var markerSettleLogged = false;
-        var markerSettleFloorPlaneId = null;
         var nativeHitTestLogged = false;
         var nativeNearHitSkipLogged = false;
         xrTest.onHitTestResultObservable.add(function (results) {
@@ -1751,9 +1767,8 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
                 }
             } else {
                 applyMarkerVisibility(false);
-                markerSettleHasCandidate = false;
-                markerSettleFrames = 0;
-                markerSettleFloorPlaneId = null;
+                updatePortalMarkerDwell(markerDwell, null, null, markerSettleDistanceMeters);
+                markerHit.xrHitResult = null;
                 hitTest = undefined;
                 logFloorHitWaiting(results);
             }
@@ -2198,45 +2213,27 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }
 
         function updateMarkerPlacementCandidate(result) {
-            var candidatePosition = new BABYLON.Vector3();
-            var candidateRotation = new BABYLON.Quaternion();
-            result.transformationMatrix.decompose(undefined, candidateRotation, candidatePosition);
-            marker.position.copyFrom(candidatePosition);
-            marker.rotationQuaternion.copyFrom(candidateRotation);
-
-            if (!markerSettleHasCandidate || vectorDistance(candidatePosition, markerSettlePosition) > markerSettleDistanceMeters) {
-                markerSettleHasCandidate = true;
-                markerSettleFrames = 0;
-                markerSettleLogged = false;
-                markerSettleFloorPlaneId = result.__nativeFloorPlaneId || null;
-                markerSettlePosition.copyFrom(candidatePosition);
-                markerSettleRotation.copyFrom(candidateRotation);
-            } else {
-                markerSettleFrames++;
-                markerSettleFloorPlaneId = result.__nativeFloorPlaneId || markerSettleFloorPlaneId;
-                markerSettlePosition.copyFrom(candidatePosition);
-                markerSettleRotation.copyFrom(candidateRotation);
-            }
-
-            hitTest = {
-                position: markerSettlePosition.clone(),
-                rotationQuaternion: markerSettleRotation.clone(),
-                transformationMatrix: result.transformationMatrix.clone(),
-                xrHitResult: result.xrHitResult,
-                floorPlaneId: markerSettleFloorPlaneId
-            };
+            markerHit.transformationMatrix.copyFrom(result.transformationMatrix);
+            markerHit.transformationMatrix.decompose(undefined, markerHit.rotationQuaternion, markerHit.position);
+            markerHit.xrHitResult = result.xrHitResult;
+            markerHit.floorPlaneId = result.__nativeFloorPlaneId;
+            marker.position.copyFrom(markerHit.position);
+            marker.rotationQuaternion.copyFrom(markerHit.rotationQuaternion);
+            updatePortalMarkerDwell(markerDwell, markerHit.floorPlaneId, markerHit.position, markerSettleDistanceMeters);
+            if (markerDwell.frames === 0) markerSettleLogged = false;
+            hitTest = markerHit;
         }
 
         function isMarkerPlacementSettled() {
-            if (!markerSettleHasCandidate || markerSettleFrames < markerSettleFrameTarget) {
+            if (markerDwell.floorId === null || markerDwell.frames < markerSettleFrameTarget) {
                 return false;
             }
 
             if (!markerSettleLogged) {
                 markerSettleLogged = true;
-                reportStatus("native-xr-portal:marker-settled:frames=" + String(markerSettleFrames) +
-                    ":position=" + formatVector3(markerSettlePosition) +
-                    ":floorPlane=" + String(markerSettleFloorPlaneId));
+                reportStatus("native-xr-portal:marker-settled:frames=" + String(markerDwell.frames) +
+                    ":position=" + formatVector3(markerHit.position) +
+                    ":floorPlane=" + String(markerDwell.floorId));
             }
             return true;
         }
@@ -2483,7 +2480,7 @@ function findNativeArPortalFloorForPosition(position, floorPlanes) {
         }, 6500);
 
         scene.onBeforeRenderObservable.add(function () {
-            var showMarker = !portalAppearded && markerSettleHasCandidate;
+            var showMarker = !portalAppearded && markerDwell.floorId !== null;
             if (!portalAppearded && referenceFloor && sessionManager.currentFrame) {
                 var aimSpace = null;
                 var aimPoint = null;

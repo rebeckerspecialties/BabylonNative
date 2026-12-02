@@ -63,10 +63,10 @@ test("floor placement survives a native adapter that reuses its pose for both lo
     const hit = context.portalTrackedFloorPoint(frame, "aim", "floor", "local", true, { transform: { matrix: new Float32Array(16) } });
     assert.ok(hit.equalsWithEpsilon(point(2, -1.5, 3), 1e-5));
 });
-const plane = (points = [[-1, -1], [1, -1], [1, 1], [-1, 1]], transform = BABYLON.Matrix.Identity()) => ({
+const plane = (points = [[-1, -1], [1, -1], [1, 1], [-1, 1]], transform = BABYLON.Matrix.Identity(), previous) => context.updatePortalFloorFootprint({
     polygonDefinition: points.map(([x, z]) => point(x, 0, z)),
     transformationMatrix: transform,
-});
+}, previous);
 
 test("automatic reference-floor placement requires an uninterrupted stable aim from the same source", () => {
     const state = { source: null, origin: point(0, 0, 0), last: 0, since: 0 };
@@ -87,6 +87,20 @@ test("zero floors and incomplete polygons cannot place", () => {
     assert.equal(findFloor(point(0, 0, 0), { floor: plane([]) }), null);
     assert.equal(findFloor(point(0, 0, 0), { floor: plane([[0, 0], [1, 1]]) }), null);
     assert.equal(findFloor(point(0, 0, 0), { floor: {} }), null);
+});
+
+test("semantic hits must dwell around one origin on one tracked plane", () => {
+    const state = { floorId: null, origin: point(0, 0, 0), frames: 0 };
+    const aim = (id, x) => {
+        context.updatePortalMarkerDwell(state, id, id === null ? null : point(x, 0, 0), 0.018);
+        return state.frames;
+    };
+    for (let i = 0; i < 100; ++i) assert.ok(aim("0", i * 0.01) < 2);
+    assert.equal(aim("1", 0.99), 0);
+    for (let i = 1; i <= 24; ++i) assert.equal(aim("1", i % 2 ? 0.98 : 1), i);
+    assert.equal(aim(null), 0);
+    assert.equal(aim("1", 0.99), 0);
+    assert.equal(aim("1", 0.99), 1);
 });
 
 test("one floor accepts its interior and exact boundary, including id zero", () => {
@@ -124,11 +138,36 @@ test("transforms local plane geometry into the same world space as the hit", () 
     assert.equal(findFloor(point(5.3, -1.2, -1.7), { floor }), null);
 });
 
+test("uses the surface height at the hit on a sloping floor, in either winding", () => {
+    const transform = BABYLON.Matrix.RotationX(0.08).multiply(BABYLON.Matrix.Translation(4, 1.5, -3));
+    const corners = [[-3, -3], [-3, 3], [3, 3], [3, -3]];
+    for (const winding of [corners, corners.toReversed()]) {
+        const floor = plane(winding, transform);
+        for (const z of [-2.8, 2.8]) {
+            const hit = BABYLON.Vector3.TransformCoordinates(point(0, 0, z), transform);
+            assert.ok(findFloor(hit, { floor })?.verticalDistance < 1e-6);
+            assert.equal(findFloor(point(hit.x, 1.5, hit.z), { floor }), null);
+        }
+    }
+});
+
 test("rejects concave notches and degenerate polygons", () => {
     const concave = plane([[-1, -1], [1, -1], [1, 1], [0, 0], [-1, 1]]);
     assert.equal(findFloor(point(0, 0, 0.8), { floor: concave }), null);
     assert.equal(findFloor(point(0, 0, -0.8), { floor: concave })?.id, "floor");
     assert.equal(findFloor(point(0, 0, 0), { floor: plane([[0, 0], [0, 0], [0, 0]]) }), null);
+});
+
+test("a refined pose and boundary replace the old footprint, reusing vertex storage", () => {
+    const floor = plane();
+    const first = floor.polygon[0];
+    const moved = plane([[0, 0], [0, 1], [1, 0]], BABYLON.Matrix.Translation(4, 2, 0), floor);
+    assert.equal(moved, floor);
+    assert.equal(moved.polygon[0], first);
+    assert.equal(moved.polygon.length, 3);
+    assert.equal(findFloor(point(0, 0, 0), { moved }), null);
+    assert.equal(findFloor(point(4.25, 2, 0.25), { moved })?.id, "moved");
+    assert.equal(plane([[0, 0], [0, 1], [0, 2]], BABYLON.Matrix.Identity(), moved), null);
 });
 
 test("chooses the closest-height valid floor among several and ignores inherited entries", () => {
