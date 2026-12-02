@@ -3,7 +3,7 @@ var engine = null;
 // Playground runner: bootstraps BabylonJS WebGPU rendering in BabylonNative.
 //
 // Initialization guarantee: AppRuntime::Dispatch uses a FIFO WorkQueue, and
-// NativeWebGPU::Initialize + Canvas::Initialize run in a Dispatch callback
+// NativeWgpu::Initialize + Canvas::Initialize run in a Dispatch callback
 // before ScriptLoader evaluates any JS. This means navigator.gpu and
 // _native.Canvas are ALWAYS synchronously available by the time this script
 // executes. No polling or readiness promises are needed.
@@ -175,7 +175,7 @@ var engine = null;
             typeof navigator.gpu._createCanvasContext !== "function") {
             throw new Error(
                 "navigator.gpu is not available. " +
-                "NativeWebGPU::Initialize must run before this script. " +
+                "NativeWgpu::Initialize must run before this script. " +
                 "See AppContext.cpp for the correct initialization sequence.");
         }
     }

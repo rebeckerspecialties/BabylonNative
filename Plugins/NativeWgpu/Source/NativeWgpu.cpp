@@ -1,4 +1,4 @@
-#include <Babylon/Plugins/NativeWebGPU.h>
+#include <Babylon/Plugins/NativeWgpu.h>
 #include <Babylon/JsRuntime.h>
 #include <Babylon/JsRuntimeScheduler.h>
 #include <Babylon/Graphics/WgpuInterop.h>
@@ -36,7 +36,7 @@
 #include <Babylon/Graphics/ExternalImagePixels.h>
 #endif
 
-namespace Babylon::Plugins::NativeWebGPU
+namespace Babylon::Plugins::NativeWgpu
 {
     namespace
     {
@@ -539,7 +539,7 @@ namespace Babylon::Plugins::NativeWebGPU
                         }
                     });
                 })
-            )JS", "babylon-native://plugins/NativeWebGPU/renderPassCommandRecorderProviderDefaultInstall.js").As<Napi::Function>();
+            )JS", "babylon-native://plugins/NativeWgpu/renderPassCommandRecorderProviderDefaultInstall.js").As<Napi::Function>();
             install.Call({gpu});
         }
 

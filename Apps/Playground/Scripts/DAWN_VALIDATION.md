@@ -111,7 +111,7 @@ configuration, snapshot refresh, and the Cargo command.
 
 The rendering bridge currently uses Rust wgpu APIs. Linking wgpu-native and
 calling its version function alone is not C API behavioral coverage. Run
-`NativeWebGPUAsyncTests --gtest_filter=NativeWebGPUCAPI.*` as well: this direct
+`NativeWgpuAsyncTests --gtest_filter=NativeWgpuCAPI.*` as well: this direct
 C API integration test requires an adapter, uploads/copies/reads back a GPU
 buffer, and checks adapter-info and buffer map-state APIs. Missing hardware
 is a failure, not a skip. The broader upstream C-backend suite separately
