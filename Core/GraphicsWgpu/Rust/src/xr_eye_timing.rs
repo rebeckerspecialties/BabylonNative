@@ -54,10 +54,9 @@ impl Default for Timer {
 
 impl Timer {
     pub(super) fn direct_release(&mut self, id: u64, layers: u32) {
+        // Only a frame being sampled records anything: no allocation on the normal path.
         if let Some(s) = &mut self.sample {
-            s.direct.extend(
-                (0..layers.min(3)).map(|layer| crate::xr_eye_sample::Target::Slice(id, layer)),
-            );
+            s.direct.extend(crate::xr_eye_sample::released_slices(id, layers));
         }
     }
 

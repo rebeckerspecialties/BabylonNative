@@ -19,6 +19,12 @@ pub(super) enum Target {
     StereoArray(u64),
 }
 
+/// The slices a directly presented texture contributes to a frame's release list. Recording a
+/// third slice is enough for `direct` to reject a texture that is not a stereo pair.
+pub(super) fn released_slices(id: u64, layers: u32) -> impl Iterator<Item = Target> {
+    (0..layers.min(3)).map(move |layer| Target::Slice(id, layer))
+}
+
 /// No resolve pass exists for direct presentation. Only accept draws to the
 /// two distinct slices that were actually released by this frame.
 pub(super) fn direct(passes: &[(Target, bool)], released: &[Target]) -> bool {
@@ -116,6 +122,29 @@ mod tests {
             assert!(!direct(&[(l, false), (r, false)], &views));
         }
         assert!(!direct(&[(l, false), (other, false)], &[l, other]));
+    }
+    #[test]
+    fn another_direct_layer_in_the_frame_skips_the_sample() {
+        use Target::*;
+        let eyes: Vec<_> = released_slices(8, 2).collect();
+        assert_eq!(eyes.len(), 2);
+        let draws = [(Slice(8, 0), false), (Slice(8, 1), false)];
+        assert!(direct(&draws, &eyes));
+        // A mono quad, a second stereo layer or a wider array released with the eyes, in any
+        // order: the eye passes can no longer be told apart from the other layer's.
+        for (id, layers) in [(12, 1), (12, 2), (12, 6)] {
+            let extra: Vec<_> = released_slices(id, layers).collect();
+            for released in [[eyes.clone(), extra.clone()].concat(), [extra.clone(), eyes.clone()].concat()] {
+                assert!(!direct(&draws, &released));
+                let with_extra_draw = [&draws[..], &[(Slice(id, 0), false)]].concat();
+                assert!(!direct(&with_extra_draw, &released));
+            }
+        }
+        // The same image released twice, or an image that is not two slices, is not a pair.
+        assert!(!direct(&draws, &[eyes.clone(), eyes.clone()].concat()));
+        for layers in [1, 3, 12] {
+            assert!(!direct(&draws, &released_slices(8, layers).collect::<Vec<_>>()));
+        }
     }
     #[test]
     fn layered_pass_is_one_timestamp_pair_covering_both_resolved_slices() {
