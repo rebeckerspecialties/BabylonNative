@@ -14,7 +14,7 @@ set(SOURCES
 
 # GraphicsWgpu owns native render backend lifetime (surface/device/render loop)
 # and exports the shared Rust ABI target `babylon_graphics_backend`.
-# NativeWebGPU and CanvasWgpu both link this same target so the binary carries
+# NativeWgpu and CanvasWgpu both link this same target so the binary carries
 # one wgpu-backed runtime graph.
 
 set(RUST_CRATE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Rust")

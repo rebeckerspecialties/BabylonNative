@@ -140,7 +140,7 @@ The latter were an attractive but insufficient explanation for the long frame:
 | Enable Babylon async pipeline creation at selection | 36 | 351 ms | 2213 / 2764 ms |
 
 The async run's four-pipeline frame took 344 ms, followed by a 177 ms frame.
-NativeWebGPU dispatches the creation callback on the JS runtime thread. Moving
+NativeWgpu dispatches the creation callback on the JS runtime thread. Moving
 compilation off-thread requires taking owned copies of the shader and layout
 handles before dispatch: a compiler worker must not access the renderer's
 mutable resource table. Also preserve logical device lifetime and reject pipeline
@@ -366,7 +366,7 @@ Additional performance evidence and discriminators:
   submissions own their buffers so a later frame cannot overwrite an unread one.
   M4 graphics coverage now passes 21/21, including cross-instance use, overlapping
   snapshots, padded/premultiplied Canvas upload and per-eye contents.
-- In NativeWebGPU, createRenderPipelineAsync serializes the descriptor, dispatches back
+- In NativeWgpu, createRenderPipelineAsync serializes the descriptor, dispatches back
   to the runtime and calls the synchronous native pipeline constructor there. Determine
   its share of cold-start stalls using coarse timing in a matched visible release run.
   Off-thread compilation needs device lifetime, cancellation and error-scope isolation.
