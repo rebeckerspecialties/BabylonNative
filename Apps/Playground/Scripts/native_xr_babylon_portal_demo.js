@@ -266,29 +266,67 @@ function createPortalDoorway(scene, parent) {
     return { left: left, right: right, top: top };
 }
 
-function routePortalMaskToGeometryDepth(target, mask) {
+function compositePortalGlowAfterStereoAo(scene, camera, glow) {
+    var engine = scene.getEngine();
+    if (!engine.isWebGPU || !camera.rigCameras || camera.rigCameras.length !== 2) return;
+    var compose = glow.render;
+    var pendingEye = null, pendingFrame = -1;
+    // Keep Babylon's mesh selection and blur passes. Only move the additive
+    // composite: ambient occlusion attenuates reflected light, not emission.
+    glow.render = function () {
+        var eye = scene.activeCamera;
+        if (!eye || !eye.outputRenderTarget || eye.isIntermediate || camera.rigCameras.length !== 2 || camera.rigCameras.indexOf(eye) < 0) {
+            return compose.call(this);
+        }
+        pendingEye = eye;
+        pendingFrame = scene.getFrameId();
+    };
+    scene.onAfterCameraRenderObservable.add(function (eye) {
+        if (pendingEye !== eye || pendingFrame !== scene.getFrameId()) return;
+        pendingEye = null;
+        var depth = engine.getDepthBuffer();
+        engine.setDepthBuffer(false);
+        try {
+            compose.call(glow);
+        } finally {
+            engine.setDepthBuffer(depth);
+        }
+    }, undefined, true);
+}
+
+function routePortalMaskToGeometryDepth(target, mask, emitter) {
     var render = target.customRenderFunction;
-    var surfaces = new BABYLON.SmartArray(8);
+    var opaqueSurfaces = new BABYLON.SmartArray(8);
+    var transparentSurfaces = new BABYLON.SmartArray(8);
     var depth = new BABYLON.SmartArray(8);
-    // A transparent draw in the geometry pass normally publishes a normal and
-    // linear depth without writing hardware depth. The doorway mask needs the
-    // opposite: hide the town outside the doorway, but never shade the mask.
-    target.customRenderFunction = function (opaque, cutouts, transparent, depthOnly) {
-        if (mask.disableColorWrite && mask.forceDepthWrite) {
-            for (var i = 0; i < transparent.length; i++) {
-                if (transparent.data[i].getMaterial() !== mask) continue;
+    var moved = false;
+    function moveMaterial(list, material, filtered, depthOnly) {
+        if (!material) return list;
+        for (var i = 0; i < list.length; i++) {
+            if (list.data[i].getMaterial() !== material) continue;
+            if (!moved) {
                 depth.reset();
                 depth.concat(depthOnly);
-                surfaces.reset();
-                for (var j = 0; j < transparent.length; j++) {
-                    var sub = transparent.data[j];
-                    if (j < i || sub.getMaterial() !== mask) surfaces.push(sub);
-                    else if (depth.indexOf(sub) < 0) depth.push(sub);
-                }
-                return render.call(this, opaque, cutouts, surfaces, depth);
+                moved = true;
             }
+            filtered.reset();
+            for (var j = 0; j < i; j++) filtered.push(list.data[j]);
+            for (var j = i; j < list.length; j++) {
+                var sub = list.data[j];
+                if (sub.getMaterial() !== material) filtered.push(sub);
+                else if (depth.indexOf(sub) < 0) depth.push(sub);
+            }
+            return filtered;
         }
-        return render.call(this, opaque, cutouts, transparent, depthOnly);
+        return list;
+    }
+    // The invisible aperture and the opaque unlit frame both hide farther
+    // geometry. Neither should publish a surface that receives ambient shadow.
+    target.customRenderFunction = function (opaque, cutouts, transparent, depthOnly) {
+        moved = false;
+        opaque = moveMaterial(opaque, emitter, opaqueSurfaces, depthOnly);
+        if (mask.disableColorWrite && mask.forceDepthWrite) transparent = moveMaterial(transparent, mask, transparentSurfaces, depthOnly);
+        return render.call(this, opaque, cutouts, transparent, moved ? depth : depthOnly);
     };
 }
 
@@ -1466,7 +1504,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
     }
 
-    function enablePortalSSAO2(scene, camera, mask) {
+    function enablePortalSSAO2(scene, camera, mask, emitter) {
         if (globalThis.__nativeArPortalUseSSAO2 === false || !BABYLON.SSAO2RenderingPipeline) {
             reportStatus("native-xr-portal:ssao2=disabled");
             return null;
@@ -1489,7 +1527,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 renderer.generateNormalsInWorldSpace = true;
             }
             var pipeline = new BABYLON.SSAO2RenderingPipeline("native-xr-portal-ssao2", scene, ratio, [camera], usePrePass ? false : renderer);
-            if (!usePrePass && mask) routePortalMaskToGeometryDepth(renderer.getGBuffer(), mask);
+            if (!usePrePass && mask) routePortalMaskToGeometryDepth(renderer.getGBuffer(), mask, emitter);
             pipeline.samples = Math.max(4, Math.min(16, Number(globalThis.__nativeArPortalSSAOSamples || 8)));
             pipeline.textureSamples = 1;
             pipeline.radius = Math.max(0.05, Number(globalThis.__nativeArPortalSSAORadius || 0.85));
@@ -1945,7 +1983,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             placedWorldVisible = true;
             overlapPortalStereoEyes(scene, xrCamera);
             rootScene.setEnabled(true);
-            enablePortalSSAO2(scene, xrCamera, occluderMaterial);
+            var stereoAo = scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && globalThis.__nativeArPortalSSAOUsePrePass !== true;
+            var pipeline = enablePortalSSAO2(scene, xrCamera, occluderMaterial, stereoAo ? neonMaterial : null);
+            if (pipeline && stereoAo) compositePortalGlowAfterStereoAo(scene, xrCamera, gl);
             showPlacedDoorway();
             createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position);
             updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);

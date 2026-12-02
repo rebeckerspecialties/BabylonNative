@@ -49,6 +49,23 @@ test("the invisible aperture occludes AO without becoming an AO surface in eithe
     target.customRenderFunction(opaque, cutouts, visible, list());
 });
 
+test("an opaque emitter hides the town but never receives AO, including when the mask shares the depth list", () => {
+    const mask = { disableColorWrite: true, forceDepthWrite: true }, emitter = {}, lit = {};
+    const sub = material => ({ getMaterial: () => material });
+    const frame = sub(emitter), jamb = sub(emitter), town = sub(lit), plate = sub(mask);
+    const list = (...data) => ({ length: data.length, data });
+    const used = a => a.data.slice(0, a.length);
+    const input = list(town, frame, jamb), originalDepth = list(frame), transparent = list(plate);
+    const target = { customRenderFunction(o, c, t, d) { return [used(o), used(t), used(d)]; } };
+    context.routePortalMaskToGeometryDepth(target, mask, emitter);
+    assert.deepEqual(target.customRenderFunction(input, list(), transparent, originalDepth), [[town], [], [frame, jamb, plate]]);
+    mask.disableColorWrite = false;
+    assert.deepEqual(target.customRenderFunction(input, list(), transparent, list()), [[town], [plate], [frame, jamb]]);
+    assert.deepEqual(used(input), [town, frame, jamb]);
+    assert.deepEqual(used(transparent), [plate]);
+    assert.deepEqual(used(originalDepth), [frame]);
+});
+
 function fixture(caps = {}) {
     const calls = [], sizes = [];
     const scene = {
