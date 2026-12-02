@@ -1,6 +1,7 @@
 #pragma once
 
 #include "XRGPUSubImage.h"
+#include "FrameCallbackQueue.h"
 
 #include <gsl/util>
 #include <optional>
@@ -16,8 +17,10 @@ namespace Babylon
 
             void UpdateWindow(void* windowPtr);
             void SetSessionStateChangedCallback(std::function<void(bool)> callback);
+            void ReleaseJavaScriptReferences();
 
-            arcana::task<void, std::exception_ptr> BeginSessionAsync();
+            arcana::task<bool, std::exception_ptr> IsSessionSupportedAsync(xr::SessionType mode);
+            arcana::task<void, std::exception_ptr> BeginSessionAsync(bool immersiveAr);
             arcana::task<void, std::exception_ptr> EndSessionAsync();
 
             std::weak_ptr<xr::System::Session> GetPlatformSession() const
@@ -31,6 +34,12 @@ namespace Babylon
 
             Napi::Value GetRenderTargetForViewIndex(uint32_t viewIndex) const;
             std::optional<XRGPUSubImageData> GetWebGPUSubImage(uint32_t viewIndex) const;
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+            XRGPUSubImageData AcquireLayerTexture(uint64_t id, uint32_t width, uint32_t height, uint32_t slices,
+                const std::string& format, uint32_t usage, const std::string& depthFormat);
+            void AcquireWarpAttachments(XRGPUSubImageData& image, const std::string& depthFormat);
+            void SetWarpDelta(const xr::Pose& delta);
+#endif
             uint32_t GetWebGPUTextureWidth() const;
             const char* GetWebGPUColorFormat() const;
             uint32_t GetWebGPUTextureHeight() const;
@@ -117,6 +126,7 @@ namespace Babylon
                 xr::Size ViewTextureSize{};
                 std::string DepthFormat{};
                 uint32_t ColorUsage{};
+                uint64_t DensityImage{};
                 std::vector<RenderTarget> RenderTargets{};
                 bool Initialized{false};
             };
@@ -146,12 +156,18 @@ namespace Babylon
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
                 // Destroy the OpenXR session before returning the window to Vulkan WSI.
                 std::optional<gsl::final_action<void (*)()>> ResumeWindowPresentation;
+                bool WaitForProjectionRelease{};
+                std::map<uint64_t, ViewConfiguration::RenderTarget> AcquiredLayers;
+                ViewConfiguration::RenderTarget Warp;
+                uint32_t WarpViews{};
+                xr::Pose WarpDelta{};
 #endif
                 std::shared_ptr<xr::System::Session> Session{};
                 std::shared_ptr<xr::System::Session::Frame> Frame{};
                 arcana::cancellation_source CancellationSource{};
+                std::mutex FrameScheduleMutex{};
                 bool FrameScheduled{false};
-                std::vector<std::function<void(const std::shared_ptr<const xr::System::Session::Frame>&)>> ScheduleFrameCallbacks{};
+                FrameCallbackQueue<std::function<void(const std::shared_ptr<const xr::System::Session::Frame>&)>> ScheduleFrameCallbacks{};
                 arcana::task<void, std::exception_ptr> FrameTask{arcana::task_from_result<std::exception_ptr>()};
             };
 
@@ -162,7 +178,7 @@ namespace Babylon
             void BeginUpdate();
             void EndUpdate();
             void EndFrame();
-            void SchedulePendingFrame();
+            void SchedulePendingFrame(bool previousFrameFinished = false);
 
             void NotifySessionStateChanged(bool isSessionActive);
         };

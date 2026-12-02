@@ -83,10 +83,13 @@ FetchContent_Declare(wgpu_native
     EXCLUDE_FROM_ALL)
 set(BABYLON_NATIVE_CANVAS_REV dde7023118892974f14d4c7dd2c44efba7ccb1d0) # upstream v0.28.0
 set(BABYLON_NATIVE_CANVAS_PATCH "${CMAKE_CURRENT_LIST_DIR}/Patches/femtovg/0002-share-device-pipelines-0.28.patch")
+set(BABYLON_NATIVE_CANVAS_SHADER_PATCH "${CMAKE_CURRENT_LIST_DIR}/Patches/femtovg/0003-isolate-image-filter-pipelines.patch")
 FetchContent_Declare(canvas_femtovg
     GIT_REPOSITORY https://github.com/femtovg/femtovg.git
     GIT_TAG ${BABYLON_NATIVE_CANVAS_REV}
     PATCH_COMMAND ${CMAKE_COMMAND} "-DPATCH_FILE=${BABYLON_NATIVE_CANVAS_PATCH}"
+        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
+        COMMAND ${CMAKE_COMMAND} "-DPATCH_FILE=${BABYLON_NATIVE_CANVAS_SHADER_PATCH}"
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
     EXCLUDE_FROM_ALL)
 # Shader and Vulkan driver corrections at the same wgpu revision as Cargo.toml.
@@ -108,6 +111,9 @@ FetchContent_Declare(wgpu_shader_codegen
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
         COMMAND ${CMAKE_COMMAND}
         "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/0005-preserve-vulkan-instance-flags.patch"
+        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
+        COMMAND ${CMAKE_COMMAND}
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/0006-vulkan-fragment-density-eye-attachments.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
     EXCLUDE_FROM_ALL)
 FetchContent_Declare(metal-cpp
@@ -226,17 +232,17 @@ option(BABYLON_NATIVE_PLUGIN_NATIVEINPUT "Include Babylon Native Plugin NativeIn
 option(BABYLON_NATIVE_PLUGIN_NATIVEMESHOPT "Include Babylon Native Plugin NativeMeshopt." OFF)
 option(BABYLON_NATIVE_PLUGIN_NATIVEOPTIMIZATIONS "Include Babylon Native Plugin NativeOptimizations." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVETRACING "Include Babylon Native Plugin NativeTracing." ON)
-option(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU "Include Babylon Native Plugin NativeWebGPU." ON)
+option(BABYLON_NATIVE_PLUGIN_NATIVEWGPU "Include Babylon Native Plugin NativeWgpu." ON)
 option(BABYLON_NATIVE_PLUGIN_NATIVEXR "Include Babylon Native Plugin XR." ON)
 option(BABYLON_NATIVE_PLUGIN_SHADERCACHE "Include Babylon Native Plugin ShaderCache." ON)
 option(BABYLON_NATIVE_PLUGIN_SHADERCOMPILER "Include Babylon Native Plugin ShaderCompiler." ON)
 option(BABYLON_NATIVE_PLUGIN_SHADERTOOL "Include Babylon Native Plugin ShaderTool." ON)
 option(BABYLON_NATIVE_PLUGIN_TESTUTILS "Include Babylon Native Plugin TestUtils." ON)
 option(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE "Use upstream wgpu-native as the Rust backend base (experimental)." OFF)
-# NativeWebGPU/Canvas options are hardwired ON for the wgpu branch (see FORCE overrides below).
+# NativeWgpu/Canvas options are hardwired ON for the wgpu branch (see FORCE overrides below).
 # TODO(bgfx-removal): Convert these back to user-facing option() toggles once the bgfx backend
 # is fully removed and the wgpu path is the only backend.
-option(BABYLON_NATIVE_BUILD_WEBGPU_TESTS "Build NativeWebGPU async bridge gtests on desktop hosts." OFF)
+option(BABYLON_NATIVE_BUILD_WEBGPU_TESTS "Build NativeWgpu async bridge gtests on desktop hosts." OFF)
 option(BABYLON_NATIVE_ENABLE_WEBGPU_DEVELOPER_FEATURES "Expose non-standard WebGPU developer hooks (Chromium/WebKit developer-features analog)." OFF)
 option(BABYLON_NATIVE_ENABLE_UNSAFE_WEBGPU "Expose non-standard unsafe WebGPU hooks (Chromium enable-unsafe-webgpu analog)." OFF)
 option(BABYLON_NATIVE_LTO_BITCODE_STATIC_LIBS "Compile native static libraries as LLVM bitcode and use Rust linker-plugin LTO for final whole-program optimization." OFF)
@@ -368,7 +374,7 @@ if(APPLE OR TARGET bimg)
 else()
     set(BABYLON_NATIVE_PLUGIN_NATIVEENCODING OFF CACHE BOOL "Include Babylon Native Plugin NativeEncoding." FORCE)
 endif()
-set(BABYLON_NATIVE_PLUGIN_NATIVEWEBGPU ON CACHE BOOL "Include Babylon Native Plugin NativeWebGPU." FORCE)
+set(BABYLON_NATIVE_PLUGIN_NATIVEWGPU ON CACHE BOOL "Include Babylon Native Plugin NativeWgpu." FORCE)
 set(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE ON CACHE BOOL "Use upstream wgpu-native as the Rust backend base." FORCE)
 set(BABYLON_NATIVE_WGPU_NATIVE_RLIB ON CACHE BOOL "Build wgpu-native in the shared Cargo graph instead of linking a second Rust staticlib." FORCE)
 set(BABYLON_NATIVE_POLYFILL_WINDOW ON CACHE BOOL "Include Babylon Native Polyfill Window." FORCE)
@@ -377,8 +383,8 @@ set(BABYLON_NATIVE_POLYFILL_CANVAS_WGPU ON CACHE BOOL "Use the wgpu/femtovg Canv
 
 # bgfx-dependent plugins: disabled on wgpu branch (no bgfx consumer exists).
 # ShaderCache/ShaderCompiler/ShaderTool use BgfxShaderInfo and bgfx shader binaries.
-# NativeEngine is the bgfx rendering backend replaced by NativeWebGPU.
-# NativeXr is enabled on supported mobile platforms through NativeWebGPU texture interop.
+# NativeEngine is the bgfx rendering backend replaced by NativeWgpu.
+# NativeXr is enabled on supported mobile platforms through NativeWgpu texture interop.
 # TODO(bgfx-removal): Remove these FORCE overrides when bgfx is fully removed.
 set(BABYLON_NATIVE_PLUGIN_EXTERNALTEXTURE OFF CACHE BOOL "" FORCE)
 set(BABYLON_NATIVE_PLUGIN_NATIVECAMERA OFF CACHE BOOL "" FORCE)
@@ -402,13 +408,15 @@ set(BABYLON_NATIVE_PLUGIN_TESTUTILS ON CACHE BOOL "" FORCE)
 if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     FetchContent_MakeAvailable_With_Message(wgpu_native)
     FetchContent_MakeAvailable_With_Message(canvas_femtovg)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BABYLON_NATIVE_CANVAS_PATCH}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BABYLON_NATIVE_CANVAS_PATCH}" "${BABYLON_NATIVE_CANVAS_SHADER_PATCH}")
     execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${canvas_femtovg_SOURCE_DIR}"
         OUTPUT_VARIABLE _canvas_rev OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     if(NOT _canvas_rev STREQUAL BABYLON_NATIVE_CANVAS_REV)
         message(FATAL_ERROR "The canvas source must use femtovg ${BABYLON_NATIVE_CANVAS_REV}.")
     endif()
     execute_process(COMMAND git apply --reverse --check "${BABYLON_NATIVE_CANVAS_PATCH}"
+        WORKING_DIRECTORY "${canvas_femtovg_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND git apply --reverse --check "${BABYLON_NATIVE_CANVAS_SHADER_PATCH}"
         WORKING_DIRECTORY "${canvas_femtovg_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
     file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/Cargo.toml" _shader_wgpu_dependencies REGEX "^wgpu = ")
     if(NOT _shader_wgpu_dependencies)
@@ -432,7 +440,7 @@ if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     # there too instead of silently building a different shader compiler.
     foreach(_shader_patch IN ITEMS 0001-metal-snorm16-vertex-unpacking.patch 0002-explicit-shader-workspace.patch
             0003-adreno-5xx-empty-descriptor-layout.patch 0004-explicit-hal-workspace.patch
-            0005-preserve-vulkan-instance-flags.patch)
+            0005-preserve-vulkan-instance-flags.patch 0006-vulkan-fragment-density-eye-attachments.patch)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/${_shader_patch}")
         execute_process(
             COMMAND git apply --reverse --check "${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu/${_shader_patch}"

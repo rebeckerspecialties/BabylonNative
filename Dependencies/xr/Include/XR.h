@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -90,6 +91,8 @@ namespace xr
         uint32_t QueueFamilyIndex{};
         uint32_t QueueIndex{};
         uint32_t MaxTextureDimension2D{};
+        bool (*WaitForSubmittedWork)(){};
+        bool SupportsNonSubsampledDensityMaps{};
     };
 
     struct Vector3f
@@ -117,6 +120,38 @@ namespace xr
     {
         xr::Pose Pose;
     };
+
+#if defined(BABYLON_NATIVE_XR_OPENXR) && defined(__ANDROID__)
+    enum class LayerShape { Projection, Quad, Cylinder, Equirect, Cube };
+    enum class LayerLayout { Mono, Array, LeftRight, TopBottom };
+    struct LayerPlacement
+    {
+        uint64_t Id{}; // Zero denotes the projection swapchain.
+        Pose Transform{};
+        float Width{1}, Height{1}, Radius{2}, Angle{1}, Aspect{2}, Upper{1.5707963f}, Lower{-1.5707963f};
+        bool BlendAlpha{true};
+        bool ViewerRelative{};
+        static LayerPlacement Projection(bool blendAlpha)
+        {
+            LayerPlacement placement{};
+            placement.BlendAlpha = blendAlpha;
+            return placement;
+        }
+    };
+    struct LayerImage { uint64_t Image; int64_t Format; uint64_t RightCubeImage{}; };
+    struct WarpImages
+    {
+        LayerImage Motion;
+        LayerImage Depth;
+        uint32_t Width, Height, Views;
+    };
+    class MediaSurfaceProducer
+    {
+    public:
+        virtual ~MediaSurfaceProducer() = default;
+        virtual void SetSurface(void* surface) = 0;
+    };
+#endif
 
     using NativeTrackablePtr = void*;
     struct HitResult
@@ -265,6 +300,8 @@ namespace xr
                     uint32_t SwapchainWidth{};
                     uint32_t SwapchainHeight{};
                     int64_t SwapchainFormat{};
+                    uint64_t DensityMapImage{};
+                    uint32_t DensityMapWidth{}, DensityMapHeight{};
 #endif
 
                     TextureFormat DepthTextureFormat{};
@@ -297,6 +334,22 @@ namespace xr
                     GamePad GamepadObject{};
                     Space GripSpace{};
                     Space AimSpace{};
+                    enum class PoseState { Inactive, Unlocated, Located };
+                    bool GripPoseAvailable{true};
+                    bool AimPoseAvailable{true};
+
+                    void SetControllerPoseStates(PoseState grip, PoseState aim)
+                    {
+                        GripPoseAvailable = grip == PoseState::Located;
+                        AimPoseAvailable = aim == PoseState::Located;
+                        TrackedThisFrame = GamepadTrackedThisFrame = grip != PoseState::Inactive || aim != PoseState::Inactive;
+                    }
+
+                    bool HasUnavailableControllerPose(const void* space) const
+                    {
+                        return (space == &GripSpace && (!TrackedThisFrame || !GripPoseAvailable)) ||
+                            (space == &AimSpace && (!TrackedThisFrame || !AimPoseAvailable));
+                    }
                     HandednessEnum Handedness{};
                     std::vector<JointSpace> HandJoints{};
 
@@ -358,6 +411,9 @@ namespace xr
                 };
                 
                 std::vector<View>& Views;
+                std::optional<Space> ViewerSpace;
+                std::optional<float> LocalFloorHeight;
+                std::optional<std::chrono::steady_clock::time_point> PredictedDisplayTime;
                 std::vector<InputSource>& InputSources;
                 std::vector<FeaturePoint>& FeaturePointCloud;
 
@@ -386,6 +442,16 @@ namespace xr
                 Mesh& GetMeshByID(Mesh::Identifier) const;
                 ImageTrackingResult& GetImageTrackingResultByID(ImageTrackingResult::Identifier) const;
                 void Render();
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+                struct CallbackTiming
+                {
+                    std::chrono::steady_clock::time_point Started{}, Finished{};
+                    std::chrono::steady_clock::time_point DispatchStarted{}, DispatchFinished{};
+                    std::chrono::nanoseconds ThreadCPU{};
+                };
+                // Only set during an opt-in Android frame-pacing diagnostic.
+                CallbackTiming* Timing{};
+#endif
             private:
                 struct Impl;
                 std::unique_ptr<Impl> m_impl{};
@@ -410,6 +476,21 @@ namespace xr
             TextureFormat GetColorTextureFormat() const;
 #if defined(BABYLON_NATIVE_XR_OPENXR) && defined(__ANDROID__)
             void SetProjectionScale(double scale);
+            bool SupportsLayer(LayerShape shape) const;
+            uint32_t MaxLayerCount() const;
+            uint64_t CreateLayer(LayerShape shape, uint32_t width, uint32_t height, LayerLayout layout);
+            uint64_t CreateMediaLayer(LayerShape shape, uint32_t width, uint32_t height, LayerLayout layout, std::shared_ptr<MediaSurfaceProducer> source);
+            bool SupportsMediaLayers() const;
+            bool SupportsWarpDepth(int64_t format) const;
+            bool SupportsFoveation(double scale) const;
+            void EnableImmersiveAr();
+            void SetFoveation(double amount);
+            WarpImages AcquireWarpImages(int64_t format);
+            void MarkWarpImagesSubmitted(const Pose& delta);
+            LayerImage AcquireLayer(uint64_t id);
+            void MarkLayerRendered(uint64_t id);
+            void RetireLayer(uint64_t id);
+            void SetLayerOrder(std::vector<LayerPlacement> layers);
 #endif
             void SetDepthsNearFar(float depthNear, float depthFar);
             void SetPlaneDetectionEnabled(bool enabled) const;
@@ -431,6 +512,9 @@ namespace xr
 
         bool IsInitialized() const;
         bool TryInitialize();
+#if defined(BABYLON_NATIVE_XR_OPENXR) && defined(__ANDROID__)
+        bool SupportsImmersiveAr() const;
+#endif
         static arcana::task<bool, std::exception_ptr> IsSessionSupportedAsync(SessionType);
 
         uintptr_t GetNativeXrContext();
