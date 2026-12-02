@@ -189,7 +189,7 @@ namespace Babylon::Polyfills::Internal
 
     Napi::Value NativeCanvas::GetCanvasTexture(const Napi::CallbackInfo& info)
     {
-        // This payload is consumed by NativeWebGPU's implementation of
+        // This payload is consumed by NativeWgpu's implementation of
         // `GPUQueue.copyExternalImageToTexture({ source: canvas }, ...)`.
         auto contextValue = GetContext(info);
         if (!contextValue.IsObject())
@@ -395,7 +395,7 @@ namespace Babylon::Polyfills
     {
     }
 
-    // Initialization contract: same as NativeWebGPU::Initialize — must be
+    // Initialization contract: same as NativeWgpu::Initialize — must be
     // called from an AppRuntime::Dispatch callback before any JS runs.
     // The FIFO WorkQueue guarantees _native.Canvas is synchronously available
     // to scripts loaded via ScriptLoader. Embedders do NOT need to poll.
