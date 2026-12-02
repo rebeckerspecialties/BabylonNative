@@ -49,7 +49,7 @@ static CANVAS_CPU_SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
 static EXTERNAL_IMAGE_UPLOAD_OWNED_BYTES: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_CONTEXT: AtomicPtr<BackendContext> = AtomicPtr::new(ptr::null_mut());
 
-// The host presents on the display thread; NativeWebGPU can resize or replace the
+// The host presents on the display thread; NativeWgpu can resize or replace the
 // same canvas texture on the JS thread. An atomic pointer publishes the context,
 // but does not protect a borrow of its contents or a lookup racing destruction.
 static CONTEXT_ACCESS: Mutex<()> = Mutex::new(());
