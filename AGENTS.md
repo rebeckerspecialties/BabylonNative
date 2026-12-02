@@ -524,3 +524,10 @@ Start with the [shared Quest handoff](https://github.com/rebeckerspecialties/Bab
 
 - Implementation: Audit cancellation, repeated sessions and exactly-once end delivery with queued callbacks.
 - Device: Run enter/end/re-enter, background/resume and normal Home handoff; check the clock stays monotonic.
+
+Session negotiation: reject unavailable required features, omit unavailable optional ones.
+
+Start with the [shared Quest handoff](https://github.com/rebeckerspecialties/BabylonNative/blob/wgpu/Documentation/QuestRuntimeHandoff.md) for verified artifact pins, the camera ownership audit, and links to related PRs. Use normal logging, confirm both eyes on the physical display, and verify Home passthrough before and after a single test. Do not use compositor submission count as visual evidence or trigger hosted simulator screenshots for this handoff.
+
+- Implementation: Keep enabledFeatures matched to granted runtime capabilities, including negative paths on other backends.
+- Device: Test unknown required/optional features, unsupported immersive-ar on Quest, and retry a valid session.
