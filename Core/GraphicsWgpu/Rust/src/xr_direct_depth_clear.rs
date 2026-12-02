@@ -36,6 +36,17 @@ pub(super) enum Output {
     DirectEye { layers: u32, samples: u32 },
 }
 
+/// A layered depth clear needs the existing clear triangle on resolved eyes and on
+/// the two-slice D24S8 direct eye used by the WebXR projection layer. This is
+/// independent of the single-layer D32 store/load workaround below.
+pub(super) fn layered_eye(format: wgpu::TextureFormat, output: Output) -> bool {
+    match output {
+        Output::ResolvedEye => true,
+        Output::DirectEye { layers: 2, samples: 1 } => format == wgpu::TextureFormat::Depth24PlusStencil8,
+        _ => false,
+    }
+}
+
 pub(super) struct Pass {
     /// Color attachment slots, empty ones included.
     pub(super) color_slots: usize,
@@ -102,6 +113,16 @@ mod tests {
     }
     fn color(pass: &mut Pass) -> &mut Color {
         pass.color.as_mut().unwrap()
+    }
+
+    #[test]
+    fn a_direct_layered_d24s8_eye_needs_the_same_clear_triangle_as_a_resolved_eye() {
+        assert!(layered_eye(Format::Depth24PlusStencil8, direct()));
+        assert!(layered_eye(Format::Depth32Float, Output::ResolvedEye));
+        assert!(!layered_eye(Format::Depth32Float, direct()));
+        assert!(!layered_eye(Format::Depth24PlusStencil8, Output::NotAnEye));
+        assert!(!layered_eye(Format::Depth24PlusStencil8, Output::DirectEye { layers: 1, samples: 1 }));
+        assert!(!layered_eye(Format::Depth24PlusStencil8, Output::DirectEye { layers: 2, samples: 4 }));
     }
 
     #[test]

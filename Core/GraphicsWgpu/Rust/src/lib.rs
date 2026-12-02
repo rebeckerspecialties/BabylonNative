@@ -2706,13 +2706,8 @@ mod upstream_wgpu_native {
             }),
             multiview: descriptor.multiview_mask.is_some(),
         };
-        let output = || match color.and_then(|color| resources.textures.get(&color.output_texture_id)) {
-            Some(TextureResource { eye_target: EyeTarget::Direct, depth_or_array_layers, sample_count, .. }) => {
-                Output::DirectEye { layers: *depth_or_array_layers, samples: *sample_count }
-            }
-            Some(TextureResource { eye_target: EyeTarget::Resolve(_), .. }) => Output::ResolvedEye,
-            _ => Output::NotAnEye,
-        };
+        let output = || color.and_then(|color| resources.textures.get(&color.output_texture_id))
+            .map_or(Output::NotAnEye, TextureResource::eye_output);
         let (Some(depth), Some(value)) = (depth, clear) else { return };
         if !applies(&pass, output) {
             return;
@@ -2758,6 +2753,18 @@ mod upstream_wgpu_native {
         sample_count: u32,
         dimension: wgpu::TextureDimension,
         format: wgpu::TextureFormat,
+    }
+
+    #[cfg(target_os = "android")]
+    impl TextureResource {
+        fn eye_output(&self) -> crate::xr_direct_depth_clear::Output {
+            use crate::xr_direct_depth_clear::Output;
+            match self.eye_target {
+                EyeTarget::Direct => Output::DirectEye { layers: self.depth_or_array_layers, samples: self.sample_count },
+                EyeTarget::Resolve(_) => Output::ResolvedEye,
+                EyeTarget::None => Output::NotAnEye,
+            }
+        }
     }
 
     struct CanvasTarget {
@@ -7059,7 +7066,8 @@ mod upstream_wgpu_native {
                             if let Some(wgpu::Operations { load: wgpu::LoadOp::Clear(value), .. }) = depth.depth_ops {
                                 let depth_texture = depth.view.texture();
                                 if depth_texture.depth_or_array_layers() > 1 && depth_texture.sample_count() == 1 &&
-                                    color.resolve_target.is_none() && self.resources.textures.get(&color.output_texture_id).is_some_and(|t| matches!(t.eye_target, EyeTarget::Resolve(_))) {
+                                    color.resolve_target.is_none() && self.resources.textures.get(&color.output_texture_id).is_some_and(
+                                        |t| crate::xr_direct_depth_clear::layered_eye(depth_texture.format(), t.eye_output())) {
                                     let key = (color.format, depth_texture.format(), depth.stencil_ops.is_none(), descriptor.multiview_mask);
                                     let bundle = self.xr_depth_clears.entry(key).or_insert_with(|| crate::xr_depth_clear::bundle(&self.runtime.device, key.0, key.1, key.2, key.3));
                                     pass.set_viewport(0., 0., depth.width as f32, depth.height as f32, 0., value);
