@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
@@ -30,11 +31,11 @@ class Matrix {
         this.value = other.value;
     }
 }
-function harness(fourTap = false) {
+function harness(fourTap = false, matrixType = Matrix, rigEyes) {
     const store = { ssao2PixelShader: original };
     const context = {
         __nativeArPortalBilinearHistory: fourTap,
-        BABYLON: { Matrix, Constants: {}, ShaderStore: { ShadersStoreWGSL: store } },
+        BABYLON: { Matrix: matrixType, Constants: {}, ShaderStore: { ShadersStoreWGSL: store } },
         __nativePlaygroundConfigureEngine: () => {
             store.ssao2PixelShader = "// f32\n" + original;
         },
@@ -66,7 +67,7 @@ function harness(fourTap = false) {
         getViewMatrix: () => Object.assign(new Matrix(), { value: id }),
         getProjectionMatrix: () => Object.assign(new Matrix(), { value: 1 }),
     });
-    const eyes = [camera(2), camera(4)],
+    const eyes = rigEyes ?? [camera(2), camera(4)],
         blur = {
             width: 128,
             height: 96,
@@ -92,7 +93,7 @@ function harness(fourTap = false) {
         blur.onActivateObservable.fire(eyes[eye]);
         blur.onBeforeRenderObservable.fire({
             setMatrix(key, m) {
-                if (key === "portalReproject") transforms.push(m.value);
+                if (key === "portalReproject") transforms.push(m.clone ? m.clone() : m.value);
             },
             setFloat(key, n) {
                 valid.push(n);
@@ -126,6 +127,33 @@ test("each eye reads only its own most recently drawn texture, including skipped
     assert.equal(h.transforms[4], 1);
     assert.notEqual(left, right);
     assert.equal(h.texture.length, 4);
+});
+test("reprojection maps a translated and rotated view back to the last drawn pose of the same eye", () => {
+    const { Matrix: M, Vector3: V } = createRequire(import.meta.url)("babylonjs");
+    let moved = false;
+    const eyes = [-1, 1].map(side => {
+        const first = M.LookAtLH(new V(side * 0.032, 1.6, 0), new V(side * 0.032, 1.6, 3), V.Up());
+        const second = M.LookAtLH(new V(0.29 + side * 0.032, 1.73, 0.18), new V(1.2, 1.45, 3), V.Up());
+        const projection = M.PerspectiveFovLH(1.4, 0.91, 0.05, 100);
+        projection.addAtIndex(8, side * 0.12);
+        projection.addAtIndex(9, -0.04);
+        return { first, second, projection, getViewMatrix: () => moved ? second : first, getProjectionMatrix: () => projection };
+    });
+    const h = harness(false, M, eyes);
+    h.render(0);
+    h.render(1);
+    moved = true;
+    const world = new V(0.8, 1.1, 4.2);
+    for (let i = 0; i < eyes.length; i++) {
+        h.render(i);
+        const eye = eyes[i], fromWorld = V.TransformCoordinates;
+        const actual = fromWorld(fromWorld(world, eye.second), h.transforms.at(-1));
+        const expected = fromWorld(fromWorld(world, eye.first), eye.projection);
+        const other = eyes[1 - i];
+        const wrongEye = fromWorld(fromWorld(world, other.first), other.projection);
+        assert.ok(V.Distance(actual, expected) < 1e-5);
+        assert.ok(V.Distance(actual, wrongEye) > 0.1);
+    }
 });
 test("resize invalidates only that eye and all targets are released on teardown", () => {
     const h = harness();
