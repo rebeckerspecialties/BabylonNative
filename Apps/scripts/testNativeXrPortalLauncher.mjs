@@ -31,6 +31,12 @@ test("the launch preset is explicit, and only first-generation Quest defaults to
     assert.doesNotMatch(run("monterey", "adb:test", "ssao2-geometry").stdout, /contact_strength/);
     assert.match(run("monterey", "adb:test", "ssao2").stdout, /native_xr_portal_profile_prepass/);
     assert.equal(run("monterey", "adb:test", "invalid").status, 2);
+    const temporal = run("monterey", "adb:test", "gt-vbao-temporal");
+    assert.equal(temporal.status, 0);
+    assert.match(temporal.stdout, /contact_strength\.js app:\/\/\/Scripts\/native_xr_portal_temporal_ao\.js app:\/\/\/Scripts\/native_xr_babylon_portal_demo/);
+    assert.doesNotMatch(quest.stdout, /temporal_ao/);
+    assert.equal(run("other", "adb:test", "gt-vbao-temporal").status, 2);
+    assert.equal(run("", "ios-udid", "gt-vbao-temporal").status, 2);
     const baked = run("unused", "print:quest1");
     assert.equal(baked.status, 0);
     assert.match(baked.stdout, /^--xr-only /);
