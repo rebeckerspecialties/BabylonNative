@@ -199,6 +199,89 @@ function createPortalWorldScheduler(scene, load, onError) {
     };
 }
 
+// Warm only the private town-color target. A missing variant still uses Babylon's normal draw path.
+function preparePortalColorPipelines(scene, meshes, originalColor, placed, reportError) {
+    var engine = scene.getEngine();
+    if (!originalColor || typeof engine.createRenderPipelineAsync !== "function") return;
+    var meshIndex = 0, subIndex = 0;
+    var observer = scene.onAfterRenderObservable.add(function () {
+        if (placed() || meshIndex === meshes.length) {
+            observer.remove();
+            return;
+        }
+        var target = originalColor.inputTexture;
+        var color = target && target.texture && target.texture._hardwareTexture;
+        var depth = target && target.depthStencilTexture;
+        // The generic WebGPU hardware wrapper can report r32float for a depth resource.
+        // Match the attachment format used by Babylon when binding the private color RTT.
+        if (!color || !color.format || !depth) return;
+        if (depth.format !== BABYLON.Constants.TEXTUREFORMAT_DEPTH24_STENCIL8 &&
+            depth.format !== BABYLON.Constants.TEXTUREFORMAT_DEPTH24UNORM_STENCIL8) {
+            observer.remove();
+            return;
+        }
+        var start = performance.now();
+        try {
+            do {
+                var mesh = meshes[meshIndex], sub = mesh.subMeshes && mesh.subMeshes[subIndex++];
+                if (!sub) { meshIndex++; subIndex = 0; continue; }
+                if (!mesh.geometry || !mesh.isVisible || mesh.hasThinInstances || mesh.hasInstances) continue;
+                var mat = sub.getMaterial();
+                if (!mat || !mat._storeEffectOnSubMeshes || !mat.isReadyForSubMesh(mesh, sub, false) || !sub.effect) continue;
+                var blend = mat.needAlphaBlendingForMesh(mesh);
+                var pending = engine.createRenderPipelineAsync({
+                    mesh: mesh, subMesh: sub, effect: sub.effect, fillMode: mat.fillMode, cullEnabled: mat.backFaceCulling,
+                    depthWrite: !mat.disableDepthWrite && (!blend || !!mat.forceDepthWrite),
+                    depthCompare: mat.depthFunction || (engine.useReverseDepthBuffer ? BABYLON.Constants.GEQUAL : BABYLON.Constants.LEQUAL),
+                    alphaMode: blend ? mat.alphaMode : BABYLON.Constants.ALPHA_DISABLE,
+                    colorFormat: color.format, depthStencilFormat: "depth24plus-stencil8", sampleCount: target.samples
+                });
+                for (var promise of pending) promise.catch(reportError);
+            } while (meshIndex < meshes.length && performance.now() - start < 2);
+        } catch (error) {
+            observer.remove();
+            reportError(error);
+        }
+    });
+}
+
+function preparePortalDrawBindings(scene, root, meshes, eye) {
+    var drawable = meshes.filter(m => m.isVisible && m.subMeshes && m.subMeshes.length && m.getTotalVertices());
+    if (!drawable.length) return null;
+    var target = new BABYLON.RenderTargetTexture("portal-binding-warmup", 16, scene, {
+        generateMipMaps: false, generateDepthBuffer: true, generateStencilBuffer: true, samples: 4,
+        type: BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE
+    });
+    // A rig eye normally inherits its camera postprocesses. Never resize or populate eye history here.
+    target.useCameraPostProcesses = false;
+    target.renderParticles = false;
+    target.renderSprites = false;
+    target.activeCamera = eye;
+    target.renderList = [drawable[0]];
+    var masks = meshes.map(m => m.layerMask);
+    meshes.forEach(m => { m.layerMask = 0; });
+    root.setEnabled(true);
+    scene.customRenderTargets.push(target);
+    var index = 0, retired = false;
+    target.onAfterUnbindObservable.add(() => {
+        if (++index < drawable.length) target.renderList[0] = drawable[index];
+        else target.renderList.length = 0;
+    });
+    function retire() {
+        if (retired) return;
+        retired = true;
+        tick.remove();
+        var at = scene.customRenderTargets.indexOf(target);
+        if (at !== -1) scene.customRenderTargets.splice(at, 1);
+        target.dispose();
+        root.setEnabled(false);
+        meshes.forEach((m, i) => { m.layerMask = masks[i]; });
+    }
+    var tick = scene.onBeforeRenderObservable.add(() => { if (index >= drawable.length) retire(); });
+    var disposal = scene.onDisposeObservable.addOnce(retire);
+    return () => { disposal.remove(); retire(); };
+}
+
 function includeOnlyPortalMeshes(light, meshes) {
     if (!light || !meshes || !("includedOnlyMeshes" in light)) return;
     // Babylon resynchronizes scene lighting on assignment and on every subsequent push.
@@ -1978,21 +2061,29 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var schedulePortalWorld = createPortalWorldScheduler(scene, loadPortalWorld, function (error) {
             reportStatus("native-xr-portal:world-load-error:" + String(error && error.stack || error));
         });
+        var preparedEffects = false, placementPipeline, retireBindingWarmup;
+        function preparePortalEffects() {
+            if (preparedEffects) return;
+            preparedEffects = true;
+            overlapPortalStereoEyes(scene, xrCamera);
+            var stereoAo = scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && globalThis.__nativeArPortalSSAOUsePrePass !== true;
+            placementPipeline = enablePortalSSAO2(scene, xrCamera, occluderMaterial, stereoAo ? neonMaterial : null);
+            if (placementPipeline && stereoAo) compositePortalGlowAfterStereoAo(scene, xrCamera, gl);
+            // The GT-VBAO prelude installs its matching samplers before the first AO draw.
+            if (typeof globalThis.__nativeArPortalStartProfile === "function") {
+                globalThis.__nativeArPortalStartProfile(scene, reportStatus);
+            }
+        }
         function showPlacedWorld() {
             if (!world || !portalAppearded || placedWorldVisible) return;
             placedWorldVisible = true;
-            overlapPortalStereoEyes(scene, xrCamera);
+            if (retireBindingWarmup) retireBindingWarmup();
             rootScene.setEnabled(true);
-            var stereoAo = scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && globalThis.__nativeArPortalSSAOUsePrePass !== true;
-            var pipeline = enablePortalSSAO2(scene, xrCamera, occluderMaterial, stereoAo ? neonMaterial : null);
-            if (pipeline && stereoAo) compositePortalGlowAfterStereoAo(scene, xrCamera, gl);
+            preparePortalEffects();
             showPlacedDoorway();
             createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position);
             updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);
             freezeStaticPortalMeshes();
-            if (typeof globalThis.__nativeArPortalStartProfile === "function") {
-                globalThis.__nativeArPortalStartProfile(scene, reportStatus);
-            }
         }
 
         async function loadPortalWorld() {
@@ -2062,6 +2153,12 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 logTextureReadiness(scene, nativeTextureCount, "12s");
             }, 12000);
             world = container;
+            if (!portalAppearded && scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && (referenceFloor || detectedFloorAim)) {
+                preparePortalEffects();
+                retireBindingWarmup = preparePortalDrawBindings(scene, rootScene, container.meshes, xrCamera.rigCameras[0]);
+                preparePortalColorPipelines(scene, container.meshes, placementPipeline && placementPipeline._originalColorPostProcess,
+                    function () { return portalAppearded; }, function (error) { reportStatus("native-xr-portal:prepare-color-error:" + String(error)); });
+            }
             showPlacedWorld();
         }
 
