@@ -1,5 +1,10 @@
 # BabylonNative wgpu Branch Notes
 
+XR animation requests are independent even when their JS callbacks are identical.
+Pending requests can share callback/session references; an idle session must not
+root the last callback. Test recursive scheduling, interleaved callbacks and
+release of the final request before attributing any pacing change to this path.
+
 For Quest projection changes, verify a fixed-pose stereo recording with
 `Apps/scripts/checkQuestPortalEyes.mjs`. A single good screenshot or a
 COPY_SRC readback can hide intermittent loss; see the Quest runtime handoff.
@@ -10,6 +15,11 @@ ordinary pre-armed callback. Check for a focused stereo submission in the same P
 and the dedicated-owner TID before comparing VrApi FPS and stale counts. Keep the
 switch off by default: two matched 25-second Quest 1 windows per mode averaged
 71.66/71.64 fps (pre-armed/dedicated), with 26 stale counts in each pair.
+
+Check the single-projection order fast path with a same-frame alpha toggle and a
+projection -> shaped + projection -> projection transition. Compare an unprofiled
+33-second launcher interval separately from sampled off-CPU stacks. A parked JS
+condition variable is not time spent waiting for the compositor-order mutex.
 
 For physical Quest acceptance, use the [runtime handoff](Documentation/QuestRuntimeHandoff.md):
 verify both eyes and education playback separately from timed layer runs. Importing

@@ -972,10 +972,10 @@ namespace Babylon
                 }
             }
 
-            m_xr->ScheduleFrame([
-                this,
-                callbackPtr{ std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback)) },
-                sessionPtr{ std::make_shared<Napi::ObjectReference>(Napi::Persistent(info.This().As<Napi::Object>())) }](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
+            auto references = m_inFlightFrameReferences.Acquire(
+                [&](const FrameReferences& previous) { return previous.Callback.Value().StrictEquals(callback); },
+                [&] { return std::make_shared<FrameReferences>(callback, info.This().As<Napi::Object>()); });
+            m_xr->ScheduleFrame([this, references = std::move(references)](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
                 // All callbacks for one device frame share its render state and tracking updates.
                 const bool newFrame = m_renderStateFrame.lock() != frame;
                 if (newFrame)
@@ -990,9 +990,9 @@ namespace Babylon
                         m_renderState = std::move(m_pendingRenderState);
                         m_currentProjectionLayer = std::move(m_pendingProjectionLayer);
                         m_activeProjectionLayer = m_currentProjectionLayer.IsEmpty() ? nullptr : Babylon::XRProjectionLayer::Unwrap(m_currentProjectionLayer.Value());
-                        sessionPtr->Value().Set("renderState", m_renderState.Value());
+                        references->Session.Value().Set("renderState", m_renderState.Value());
                     }
-                    NotifyFrameRateChange(sessionPtr->Value());
+                    NotifyFrameRateChange(references->Session.Value());
                     m_xrFrame.Update(Env(), frame, m_frameMilliseconds);
                 }
                 m_xrFrame.SetPoseAccess(true);
@@ -1014,36 +1014,54 @@ namespace Babylon
 
                 m_inAnimationCallback = true;
                 const auto resetCallback = gsl::finally([this] { m_inAnimationCallback = false; });
-                callbackPtr->Value().Call({ Napi::Number::New(Env(), m_frameMilliseconds), m_jsXRFrame.Value() });
+                references->Callback.Value().Call({ Napi::Number::New(Env(), m_frameMilliseconds), m_jsXRFrame.Value() });
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
                 if (m_warpEnabled && m_activeProjectionLayer)
                 {
                     m_xr->SetWarpDelta(m_activeProjectionLayer->DeltaPose());
                 }
-                if (auto platform = PlatformSession(); platform && m_renderState.Get("layers").IsArray())
-                {
-                    auto layers = m_renderState.Get("layers").As<Napi::Array>();
-                    std::vector<xr::LayerPlacement> order;
-                    for (uint32_t i=0; i<layers.Length(); ++i)
-                    {
-                        if (auto* shaped = XRShapedLayer::From(layers.Get(i)))
-                        {
-                            if (shaped->Id()) order.push_back(shaped->Placement());
-                        }
-                        else if (m_activeProjectionLayer)
-                        {
-                            order.push_back(xr::LayerPlacement::Projection(m_activeProjectionLayer->BlendsSourceAlpha()));
-                        }
-                    }
-                    if (!m_renderState.Get("baseLayer").IsNull() && layers.Length() == 0) order.push_back(xr::LayerPlacement::Projection(false));
-                    platform->SetLayerOrder(std::move(order));
-                }
+                PublishCompositorLayers();
 #endif
             });
 
             // The return value should be a request ID to allow for requesting cancellation, this is unused in Babylon.js currently.
             return Napi::Value::From(info.Env(), m_nextAnimationHandle++);
         }
+
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+        void XRSession::PublishCompositorLayers()
+        {
+            auto platform = PlatformSession();
+            if (!platform) return;
+            auto value = m_renderState.Get("layers");
+            if (!value.IsArray()) return;
+            const auto layers = value.As<Napi::Array>();
+            const auto count = layers.Length();
+            if (count == 1 && m_activeProjectionLayer && layers.Get(uint32_t{0}).StrictEquals(m_currentProjectionLayer.Value()))
+            {
+                m_singleProjectionOrder.Publish(m_activeProjectionLayer->BlendsSourceAlpha(), [&](bool blend) {
+                    platform->SetLayerOrder({xr::LayerPlacement::Projection(blend)});
+                });
+                return;
+            }
+
+            m_singleProjectionOrder.Invalidate();
+            std::vector<xr::LayerPlacement> order;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                if (auto* shaped = XRShapedLayer::From(layers.Get(i)))
+                {
+                    if (shaped->Id()) order.push_back(shaped->Placement());
+                }
+                else if (m_activeProjectionLayer)
+                {
+                    order.push_back(xr::LayerPlacement::Projection(m_activeProjectionLayer->BlendsSourceAlpha()));
+                }
+            }
+            if (count == 0 && !m_renderState.Get("baseLayer").IsNull()) order.push_back(xr::LayerPlacement::Projection(false));
+            platform->SetLayerOrder(std::move(order));
+        }
+#endif
 
         void XRSession::UpdateWorldTrackingState(const Napi::CallbackInfo& info)
         {

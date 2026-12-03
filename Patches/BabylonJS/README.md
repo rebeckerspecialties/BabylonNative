@@ -381,3 +381,7 @@ the 24 nonempty images must have distinct views at each offset and zero
 color-only or depth-only pixels. The original shader produced 5, 61 and 497
 mismatches at X offsets of 64, 512 and 4096 m, respectively, on XS Max
 WebGPU and Chromium WebGL2 on M4 Max. This tests silhouettes, not frame rate.
+Patch 0029 backports the runtime and unit tests from BabylonJS/Babylon.js#19090
+(cdd7156208) to the pinned 9.36 portal bundle. Remove the backport when that
+bundle includes the upstream implementation. The option is off by default.
+

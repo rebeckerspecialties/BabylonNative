@@ -7,6 +7,8 @@
 
 #include "XRGPUSubImage.h"
 #include "GamepadSnapshot.h"
+#include "InFlightFrameReferences.h"
+#include "SingleProjectionOrder.h"
 
 #include <algorithm>
 #include <map>
@@ -85,6 +87,17 @@ namespace Babylon
             Napi::ObjectReference m_endPromise{};
             Plugins::XRFrame& m_xrFrame;
             Napi::ObjectReference m_jsXRFrame{};
+            struct FrameReferences
+            {
+                Napi::FunctionReference Callback;
+                Napi::ObjectReference Session;
+
+                FrameReferences(const Napi::Function& callback, const Napi::Object& session)
+                    : Callback{Napi::Persistent(callback)}, Session{Napi::Persistent(session)}
+                {
+                }
+            };
+            InFlightFrameReferences<FrameReferences> m_inFlightFrameReferences;
             uint32_t m_nextAnimationHandle{};
             std::chrono::steady_clock::time_point m_clockOrigin{std::chrono::steady_clock::now()};
             double m_originMilliseconds{}, m_frameMilliseconds{};
@@ -100,6 +113,8 @@ namespace Babylon
             bool m_webGPUFeatureEnabled{};
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
             bool m_warpRequested{}, m_warpRequired{};
+            SingleProjectionOrder m_singleProjectionOrder;
+            void PublishCompositorLayers();
 #endif
             bool m_warpEnabled{};
             std::vector<std::string> m_enabledFeatures{};

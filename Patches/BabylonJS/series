@@ -30,3 +30,4 @@
 0026-filter-effect-layer-draws-before-batching.patch
 0027-reuse-single-buffer-bind-groups.patch
 0028-match-geometry-color-projection.patch
+0029-async-recurring-mesh-pipelines.patch
