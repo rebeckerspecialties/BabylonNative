@@ -2067,6 +2067,10 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             preparedEffects = true;
             overlapPortalStereoEyes(scene, xrCamera);
             var stereoAo = scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && globalThis.__nativeArPortalSSAOUsePrePass !== true;
+            // Recurring mesh draws may wait for a pipeline; Babylon handles both eyes and keeps one-shot passes synchronous.
+            if (stereoAo && (referenceFloor || detectedFloorAim) && "asynchronousPipelineCreation" in scene.getEngine()) {
+                scene.getEngine().asynchronousPipelineCreation = true;
+            }
             placementPipeline = enablePortalSSAO2(scene, xrCamera, occluderMaterial, stereoAo ? neonMaterial : null);
             if (placementPipeline && stereoAo) compositePortalGlowAfterStereoAo(scene, xrCamera, gl);
             // The GT-VBAO prelude installs its matching samplers before the first AO draw.
