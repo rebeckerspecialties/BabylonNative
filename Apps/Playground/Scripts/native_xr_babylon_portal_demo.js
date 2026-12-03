@@ -282,6 +282,41 @@ function preparePortalDrawBindings(scene, root, meshes, eye) {
     return () => { disposal.remove(); retire(); };
 }
 
+// Particle parsers register systems with the scene. Prepare them stopped, at most one per frame.
+function createPortalEmitterQueue(scene, load, reportError) {
+    var pending = [], emitters, next = 0, scheduled;
+    function activate(index) {
+        var system = pending[index];
+        if (system && emitters && !scene.isDisposed) {
+            pending[index] = null;
+            system.emitter = emitters[index];
+            system.start();
+        }
+    }
+    function prepare() {
+        if (scheduled || next === 3 || scene.isDisposed) return;
+        scheduled = scene.onAfterRenderObservable.addOnce(function () {
+            var index = next++;
+            // Schedule the successor only after parsing; a live observable may visit newly added entries.
+            Promise.resolve().then(function () { return scene.isDisposed ? null : load(index); }).then(function (system) {
+                if (!scene.isDisposed) {
+                    pending[index] = system;
+                    activate(index);
+                }
+            }).catch(reportError).finally(function () { scheduled = null; prepare(); });
+        });
+    }
+    return {
+        prepare: prepare,
+        place: function (origins) {
+            if (emitters || scene.isDisposed) return;
+            emitters = origins;
+            for (var i = 0; i < pending.length; i++) activate(i);
+            prepare();
+        }
+    };
+}
+
 function includeOnlyPortalMeshes(light, meshes) {
     if (!light || !meshes || !("includedOnlyMeshes" in light)) return;
     // Babylon resynchronizes scene lighting on assignment and on every subsequent push.
@@ -774,8 +809,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         });
     }
 
-    async function loadLocalParticleSystemAsync(url, scene, emitter) {
+    async function loadLocalParticleSystemAsync(url, scene) {
         var responseText = await loadTextAsync(url);
+        if (scene.isDisposed) return null;
         var serializationObject = JSON.parse(responseText);
         var rootUrl = url.slice(0, url.lastIndexOf("/") + 1);
         var capacity = Math.max(256, Number(globalThis.__nativeArPortalParticleCapacity || serializationObject.capacity || 2048));
@@ -796,8 +832,6 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             system = BABYLON.ParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
             reportStatus("native-xr-portal:particle-mode:cpu:capacity=" + String(capacity));
         }
-        system.emitter = emitter;
-        system.start();
         reportStatus("native-xr-portal:particle-loaded:" + url);
         return system;
     }
@@ -2061,6 +2095,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var schedulePortalWorld = createPortalWorldScheduler(scene, loadPortalWorld, function (error) {
             reportStatus("native-xr-portal:world-load-error:" + String(error && error.stack || error));
         });
+        var emitters = createPortalEmitterQueue(scene, function (i) {
+            return loadLocalParticleSystemAsync(i === 0 ? PARTICLE_TOP_FILE : PARTICLE_SIDE_FILE, scene);
+        }, function (error) { reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error)); });
         var preparedEffects = false, placementPipeline, retireBindingWarmup;
         function preparePortalEffects() {
             if (preparedEffects) return;
@@ -2159,6 +2196,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             world = container;
             if (!portalAppearded && scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && (referenceFloor || detectedFloorAim)) {
                 preparePortalEffects();
+                emitters.prepare();
                 retireBindingWarmup = preparePortalDrawBindings(scene, rootScene, container.meshes, xrCamera.rigCameras[0]);
                 preparePortalColorPipelines(scene, container.meshes, placementPipeline && placementPipeline._originalColorPostProcess,
                     function () { return portalAppearded; }, function (error) { reportStatus("native-xr-portal:prepare-color-error:" + String(error)); });
@@ -2502,15 +2540,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             var doorway = createPortalDoorway(scene, rootPilar);
             registerGlowMesh(doorway.left);
             doorway.left.material = neonMaterial;
-            function startParticles(file, emitter) {
-                return loadLocalParticleSystemAsync(file, scene, emitter).catch(function (error) {
-                    reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error));
-                });
-            }
-            Promise.all([startParticles(PARTICLE_TOP_FILE, doorway.top), startParticles(PARTICLE_SIDE_FILE, doorway.left),
-                startParticles(PARTICLE_SIDE_FILE, doorway.right)]).then(function () {
-                if (!scene.isDisposed) freezeStaticPortalMeshes();
-            });
+            emitters.place([doorway.top, doorway.left, doorway.right]);
         }
 
         scene.onPointerDown = function () {
