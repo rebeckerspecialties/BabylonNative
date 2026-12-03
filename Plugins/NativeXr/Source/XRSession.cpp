@@ -972,10 +972,10 @@ namespace Babylon
                 }
             }
 
-            m_xr->ScheduleFrame([
-                this,
-                callbackPtr{ std::make_shared<Napi::FunctionReference>(Napi::Persistent(callback)) },
-                sessionPtr{ std::make_shared<Napi::ObjectReference>(Napi::Persistent(info.This().As<Napi::Object>())) }](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
+            auto references = m_inFlightFrameReferences.Acquire(
+                [&](const FrameReferences& previous) { return previous.Callback.Value().StrictEquals(callback); },
+                [&] { return std::make_shared<FrameReferences>(callback, info.This().As<Napi::Object>()); });
+            m_xr->ScheduleFrame([this, references = std::move(references)](const std::shared_ptr<const xr::System::Session::Frame>& frame) {
                 // All callbacks for one device frame share its render state and tracking updates.
                 const bool newFrame = m_renderStateFrame.lock() != frame;
                 if (newFrame)
@@ -990,9 +990,9 @@ namespace Babylon
                         m_renderState = std::move(m_pendingRenderState);
                         m_currentProjectionLayer = std::move(m_pendingProjectionLayer);
                         m_activeProjectionLayer = m_currentProjectionLayer.IsEmpty() ? nullptr : Babylon::XRProjectionLayer::Unwrap(m_currentProjectionLayer.Value());
-                        sessionPtr->Value().Set("renderState", m_renderState.Value());
+                        references->Session.Value().Set("renderState", m_renderState.Value());
                     }
-                    NotifyFrameRateChange(sessionPtr->Value());
+                    NotifyFrameRateChange(references->Session.Value());
                     m_xrFrame.Update(Env(), frame, m_frameMilliseconds);
                 }
                 m_xrFrame.SetPoseAccess(true);
@@ -1014,7 +1014,7 @@ namespace Babylon
 
                 m_inAnimationCallback = true;
                 const auto resetCallback = gsl::finally([this] { m_inAnimationCallback = false; });
-                callbackPtr->Value().Call({ Napi::Number::New(Env(), m_frameMilliseconds), m_jsXRFrame.Value() });
+                references->Callback.Value().Call({ Napi::Number::New(Env(), m_frameMilliseconds), m_jsXRFrame.Value() });
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
                 if (m_warpEnabled && m_activeProjectionLayer)
                 {
