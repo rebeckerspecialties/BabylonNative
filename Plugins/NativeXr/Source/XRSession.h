@@ -7,6 +7,7 @@
 
 #include "XRGPUSubImage.h"
 #include "GamepadSnapshot.h"
+#include "SingleProjectionOrder.h"
 
 #include <algorithm>
 #include <map>
@@ -100,6 +101,8 @@ namespace Babylon
             bool m_webGPUFeatureEnabled{};
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
             bool m_warpRequested{}, m_warpRequired{};
+            SingleProjectionOrder m_singleProjectionOrder;
+            void PublishCompositorLayers();
 #endif
             bool m_warpEnabled{};
             std::vector<std::string> m_enabledFeatures{};

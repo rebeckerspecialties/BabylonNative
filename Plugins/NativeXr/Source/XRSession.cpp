@@ -1020,30 +1020,48 @@ namespace Babylon
                 {
                     m_xr->SetWarpDelta(m_activeProjectionLayer->DeltaPose());
                 }
-                if (auto platform = PlatformSession(); platform && m_renderState.Get("layers").IsArray())
-                {
-                    auto layers = m_renderState.Get("layers").As<Napi::Array>();
-                    std::vector<xr::LayerPlacement> order;
-                    for (uint32_t i=0; i<layers.Length(); ++i)
-                    {
-                        if (auto* shaped = XRShapedLayer::From(layers.Get(i)))
-                        {
-                            if (shaped->Id()) order.push_back(shaped->Placement());
-                        }
-                        else if (m_activeProjectionLayer)
-                        {
-                            order.push_back(xr::LayerPlacement::Projection(m_activeProjectionLayer->BlendsSourceAlpha()));
-                        }
-                    }
-                    if (!m_renderState.Get("baseLayer").IsNull() && layers.Length() == 0) order.push_back(xr::LayerPlacement::Projection(false));
-                    platform->SetLayerOrder(std::move(order));
-                }
+                PublishCompositorLayers();
 #endif
             });
 
             // The return value should be a request ID to allow for requesting cancellation, this is unused in Babylon.js currently.
             return Napi::Value::From(info.Env(), m_nextAnimationHandle++);
         }
+
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+        void XRSession::PublishCompositorLayers()
+        {
+            auto platform = PlatformSession();
+            if (!platform) return;
+            auto value = m_renderState.Get("layers");
+            if (!value.IsArray()) return;
+            const auto layers = value.As<Napi::Array>();
+            const auto count = layers.Length();
+            if (count == 1 && m_activeProjectionLayer && layers.Get(uint32_t{0}).StrictEquals(m_currentProjectionLayer.Value()))
+            {
+                m_singleProjectionOrder.Publish(m_activeProjectionLayer->BlendsSourceAlpha(), [&](bool blend) {
+                    platform->SetLayerOrder({xr::LayerPlacement::Projection(blend)});
+                });
+                return;
+            }
+
+            m_singleProjectionOrder.Invalidate();
+            std::vector<xr::LayerPlacement> order;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                if (auto* shaped = XRShapedLayer::From(layers.Get(i)))
+                {
+                    if (shaped->Id()) order.push_back(shaped->Placement());
+                }
+                else if (m_activeProjectionLayer)
+                {
+                    order.push_back(xr::LayerPlacement::Projection(m_activeProjectionLayer->BlendsSourceAlpha()));
+                }
+            }
+            if (count == 0 && !m_renderState.Get("baseLayer").IsNull()) order.push_back(xr::LayerPlacement::Projection(false));
+            platform->SetLayerOrder(std::move(order));
+        }
+#endif
 
         void XRSession::UpdateWorldTrackingState(const Napi::CallbackInfo& info)
         {
