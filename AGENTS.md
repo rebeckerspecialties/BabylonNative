@@ -1,5 +1,10 @@
 # BabylonNative wgpu Branch Notes
 
+XR animation requests are independent even when their JS callbacks are identical.
+Pending requests can share callback/session references; an idle session must not
+root the last callback. Test recursive scheduling, interleaved callbacks and
+release of the final request before attributing any pacing change to this path.
+
 For Quest projection changes, verify a fixed-pose stereo recording with
 `Apps/scripts/checkQuestPortalEyes.mjs`. A single good screenshot or a
 COPY_SRC readback can hide intermittent loss; see the Quest runtime handoff.
