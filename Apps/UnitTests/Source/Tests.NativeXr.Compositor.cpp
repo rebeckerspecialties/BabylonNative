@@ -1,6 +1,32 @@
 #include "../../../Dependencies/xr/Source/ARKit/CompositorCoordinates.h"
+#include "../../../Plugins/NativeXr/Source/SingleProjectionOrder.h"
 
 #include <gtest/gtest.h>
+#include <stdexcept>
+#include <vector>
+
+TEST(NativeXrCompositor, KeepsProjectionOrderUntilAlphaOrLayerMembershipChanges)
+{
+    Babylon::Plugins::SingleProjectionOrder order;
+    std::vector<bool> written;
+    const auto submit = [&](bool blend) { written.push_back(blend); };
+    order.Publish(false, submit);
+    for (int i = 0; i < 72; ++i) order.Publish(false, submit);
+    order.Publish(true, submit);
+    order.Publish(false, submit);
+    order.Invalidate();
+    order.Publish(false, submit);
+    EXPECT_EQ(written, (std::vector<bool>{false, true, false, false}));
+}
+
+TEST(NativeXrCompositor, RetriesProjectionOrderAfterSubmissionFails)
+{
+    Babylon::Plugins::SingleProjectionOrder order;
+    EXPECT_THROW(order.Publish(true, [](bool) { throw std::runtime_error{"test"}; }), std::runtime_error);
+    bool written{};
+    order.Publish(true, [&](bool blend) { written = blend; });
+    EXPECT_TRUE(written);
+}
 
 TEST(NativeXrCompositor, MapsTopAndBottomToTheCorrespondingTextureRows)
 {

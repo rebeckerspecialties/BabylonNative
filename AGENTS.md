@@ -11,6 +11,11 @@ and the dedicated-owner TID before comparing VrApi FPS and stale counts. Keep th
 switch off by default: two matched 25-second Quest 1 windows per mode averaged
 71.66/71.64 fps (pre-armed/dedicated), with 26 stale counts in each pair.
 
+Check the single-projection order fast path with a same-frame alpha toggle and a
+projection -> shaped + projection -> projection transition. Compare an unprofiled
+33-second launcher interval separately from sampled off-CPU stacks. A parked JS
+condition variable is not time spent waiting for the compositor-order mutex.
+
 For physical Quest acceptance, use the [runtime handoff](Documentation/QuestRuntimeHandoff.md):
 verify both eyes and education playback separately from timed layer runs. Importing
 a decoder buffer is not a sampling test. Keep hosted simulator screenshots opt-in.
