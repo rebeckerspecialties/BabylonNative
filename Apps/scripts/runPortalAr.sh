@@ -2,7 +2,7 @@
 # Use the packaged assets so this also tests the signing/build resource list.
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "usage: sh runPortalAr.sh IOS_DEVICE|adb:ANDROID_SERIAL|print:quest1 [gt-vbao|gt-vbao-geometry|ssao2|ssao2-geometry]" >&2
+    echo "usage: sh runPortalAr.sh IOS_DEVICE|adb:ANDROID_SERIAL|print:quest1 [gt-vbao|gt-vbao-geometry|gt-vbao-temporal|ssao2|ssao2-geometry]" >&2
     exit 2
 fi
 device=$1
@@ -22,6 +22,15 @@ if [ -z "$mode" ]; then
     fi
 fi
 base=app:///Scripts
+temporal=false
+if [ "$mode" = gt-vbao-temporal ]; then
+    if [ "$quest1" != true ]; then
+        echo "Temporal AO requires the qualified two-eye Quest 1 geometry preset." >&2
+        exit 2
+    fi
+    temporal=true
+    mode=gt-vbao-geometry
+fi
 set -- "$base/native_xr_portal_manual_validation.js"
 case $mode in
     gt-vbao|gt-vbao-geometry)
@@ -34,6 +43,7 @@ esac
 if [ "$quest1:$mode" = true:gt-vbao-geometry ]; then
     set -- "$@" "$base/native_xr_portal_contact_strength.js"
 fi
+if [ "$temporal" = true ]; then set -- "$@" "$base/native_xr_portal_temporal_ao.js"; fi
 set -- "$@" "$base/native_xr_babylon_portal_demo.js"
 case $device in print:quest1|adb:*) set -- --xr-only "$@" ;; esac
 case $device in
