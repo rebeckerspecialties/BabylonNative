@@ -11,6 +11,42 @@ function observable() {
     return { add, addOnce: add, tick: () => callback?.() };
 }
 
+for (const mode of ["success", "failed draw", "placed", "snapshot", "visible glow"]) {
+    test("private glow preparation: " + mode, () => {
+        const ctx = vm.createContext({});
+        vm.runInContext(source, ctx);
+        const previous = {}, error = Error("blur draw failed"), errors = [];
+        const engine = { asynchronousPipelineCreation: true, _pipelineWaitOwner: previous, _drawsMayWait: false, snapshotRendering: mode === "snapshot" };
+        const after = observable(), beforeDraw = observable(), afterDraw = observable();
+        let ready = false, draws = 0;
+        const target = { useCameraPostProcesses: true, render(...args) {
+            draws++;
+            assert.deepEqual(args, [false, false]);
+            assert.equal(this.useCameraPostProcesses, false);
+            beforeDraw.tick();
+            assert.notEqual(engine._pipelineWaitOwner, previous);
+            assert.equal(engine._drawsMayWait, true);
+            if (mode === "failed draw") throw error;
+            afterDraw.tick();
+            assert.equal(engine._pipelineWaitOwner, previous);
+        } };
+        ctx.preparePrivatePortalGlow({ getEngine: () => engine, onAfterRenderObservable: after },
+            { mainTexture: target, isEnabled: mode === "visible glow", _postProcesses: [{ isReady: () => ready, onBeforeRenderObservable: beforeDraw, onAfterRenderObservable: afterDraw }] },
+            () => mode === "placed", e => errors.push(e));
+        after.tick();
+        assert.equal(draws, 0);
+        ready = true;
+        after.tick();
+        after.tick();
+        beforeDraw.tick();
+        assert.equal(draws, Number(mode === "success" || mode === "failed draw"));
+        assert.equal(engine._pipelineWaitOwner, previous);
+        assert.equal(engine._drawsMayWait, false);
+        assert.equal(target.useCameraPostProcesses, true);
+        assert.deepEqual(errors, mode === "failed draw" ? [error] : []);
+    });
+}
+
 for (const placedAt of [0, 1, 3]) {
     test("start each prepared particle system once when placed after " + placedAt + " loads", async () => {
         const ctx = vm.createContext({});

@@ -317,6 +317,39 @@ function createPortalEmitterQueue(scene, load, reportError) {
     };
 }
 
+// Only the private, unobserved preflight draw may defer its pipeline. The visible glow merge never does.
+function preparePrivatePortalGlow(scene, glow, placed, reportError) {
+    var engine = scene.getEngine(), target = glow && glow.mainTexture;
+    if (!target || !engine.asynchronousPipelineCreation || !("_pipelineWaitOwner" in engine) || !("_drawsMayWait" in engine)) return;
+    var observer = scene.onAfterRenderObservable.add(function () {
+        if (placed() || scene.isDisposed || glow.isEnabled || engine.snapshotRendering) { observer.remove(); return; }
+        var passes = glow._postProcesses;
+        if (!passes || !passes.length || !passes.every(p => p.isReady())) return;
+        observer.remove();
+        var hooks = [], owner = { _pipelinePendingFrameId: -1, _pipelineDrawnFrameId: -1 };
+        var cameraEffects = target.useCameraPostProcesses, restore;
+        function leaveDraw() { if (restore) { restore(); restore = null; } }
+        try {
+            for (var pass of passes) {
+                hooks.push(pass.onBeforeRenderObservable.add(function () {
+                    var mayWait = engine._drawsMayWait, previous = engine._pipelineWaitOwner;
+                    restore = () => { engine._drawsMayWait = mayWait; engine._pipelineWaitOwner = previous; };
+                    engine._pipelineWaitOwner = owner;
+                    engine._drawsMayWait = true;
+                }));
+                hooks.push(pass.onAfterRenderObservable.add(leaveDraw));
+            }
+            target.useCameraPostProcesses = false;
+            target.render(false, false);
+        } catch (error) { reportError(error); }
+        finally {
+            leaveDraw();
+            hooks.forEach(h => h.remove());
+            target.useCameraPostProcesses = cameraEffects;
+        }
+    });
+}
+
 function includeOnlyPortalMeshes(light, meshes) {
     if (!light || !meshes || !("includedOnlyMeshes" in light)) return;
     // Babylon resynchronizes scene lighting on assignment and on every subsequent push.
@@ -2197,6 +2230,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             if (!portalAppearded && scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && (referenceFloor || detectedFloorAim)) {
                 preparePortalEffects();
                 emitters.prepare();
+                preparePrivatePortalGlow(scene, gl, () => portalAppearded, error => reportStatus("native-xr-portal:prepare-glow-error:" + error));
                 retireBindingWarmup = preparePortalDrawBindings(scene, rootScene, container.meshes, xrCamera.rigCameras[0]);
                 preparePortalColorPipelines(scene, container.meshes, placementPipeline && placementPipeline._originalColorPostProcess,
                     function () { return portalAppearded; }, function (error) { reportStatus("native-xr-portal:prepare-color-error:" + String(error)); });
