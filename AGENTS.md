@@ -8,8 +8,11 @@ Android frame-owner experiment: start Playground with `--ez xrFrameThread true` 
 `--es args app:///Scripts/native_xr_wgpu_smoke.js`; omit the boolean for the
 ordinary pre-armed callback. Check for a focused stereo submission in the same PID
 and the dedicated-owner TID before comparing VrApi FPS and stale counts. Keep the
-switch off by default: two matched 25-second Quest 1 windows per mode averaged
-71.66/71.64 fps (pre-armed/dedicated), with 26 stale counts in each pair.
+switch off by default: steady 72 Hz windows alone did not distinguish the modes.
+Also qualify a 60-to-72 Hz transition: the pre-armed callback can stick at 60
+callbacks/s despite a 72 Hz session. Compare the same presentation target in
+both modes. External offscreen hosts can opt into `OpenXrFrameView` and must
+forward Activity pause, resume, and destroy to that owner.
 
 For physical Quest acceptance, use the [runtime handoff](Documentation/QuestRuntimeHandoff.md):
 verify both eyes and education playback separately from timed layer runs. Importing

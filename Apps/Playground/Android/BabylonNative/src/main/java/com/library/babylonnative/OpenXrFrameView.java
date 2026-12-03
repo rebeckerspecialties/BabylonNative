@@ -1,4 +1,4 @@
-package com.android.babylonnative.playground;
+package com.library.babylonnative;
 
 import android.content.Context;
 import android.os.Handler;
@@ -13,20 +13,22 @@ import com.babylonjs.embedding.BabylonNative;
 
 import java.util.concurrent.FutureTask;
 
-/** Off-by-default OpenXR frame-owner experiment for the Android Playground. */
-final class OpenXrFrameView extends SurfaceView implements SurfaceHolder.Callback {
+/** Opt-in OpenXR frame-owner experiment. The host must forward its Activity lifecycle. */
+public final class OpenXrFrameView extends SurfaceView implements SurfaceHolder.Callback {
     private final HandlerThread thread = new HandlerThread("OpenXRFrame", Process.THREAD_PRIORITY_DISPLAY);
     private final Handler owner;
     private final long runtime;
+    private final BabylonView.Presentation presentation;
     // Everything below is accessed only on the owner thread.
     private long view;
     private boolean ready, resumed, scheduled, logged;
     private final Runnable tick = this::frame;
     private final Choreographer.FrameCallback vsync = time -> frame();
 
-    OpenXrFrameView(Context context, long runtime) {
+    public OpenXrFrameView(Context context, long runtime, BabylonView.Presentation presentation) {
         super(context);
         this.runtime = runtime;
+        this.presentation = presentation;
         thread.start();
         owner = new Handler(thread.getLooper());
         getHolder().addCallback(this);
@@ -75,7 +77,8 @@ final class OpenXrFrameView extends SurfaceView implements SurfaceHolder.Callbac
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
-        onOwner(() -> view = BabylonNative.viewAttach(runtime, holder.getSurface()));
+        onOwner(() -> view = presentation == BabylonView.Presentation.OFFSCREEN
+                ? BabylonNative.viewAttachOffscreen(runtime) : BabylonNative.viewAttach(runtime, holder.getSurface()));
     }
 
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
@@ -95,15 +98,15 @@ final class OpenXrFrameView extends SurfaceView implements SurfaceHolder.Callbac
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) { onOwner(this::detach); }
 
-    void resumeRuntime() {
+    public void resumeRuntime() {
         onOwner(() -> { BabylonNative.resume(); resumed = true; schedule(false); });
     }
 
-    void pauseRuntime() {
+    public void pauseRuntime() {
         onOwner(() -> { resumed = false; cancelFrame(); BabylonNative.pause(); });
     }
 
-    void destroyRuntime() {
+    public void destroyRuntime() {
         getHolder().removeCallback(this);
         onOwner(() -> { detach(); BabylonNative.runtimeDestroy(runtime); });
         thread.quitSafely();

@@ -6,6 +6,7 @@ import android.view.View;
 
 import com.babylonjs.embedding.BabylonNative;
 import com.library.babylonnative.BabylonView;
+import com.library.babylonnative.OpenXrFrameView;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -91,7 +92,7 @@ public class PlaygroundActivity extends Activity {
         }
 
         if (getIntent().getBooleanExtra("xrFrameThread", false)) {
-            mFrameThreadView = new OpenXrFrameView(this, mRuntimeHandle);
+            mFrameThreadView = new OpenXrFrameView(this, mRuntimeHandle, BabylonView.Presentation.WINDOW);
         } else {
             mView = new BabylonView(getApplication(), mRuntimeHandle,
                     xrOnly() ? BabylonView.Presentation.OFFSCREEN : BabylonView.Presentation.WINDOW);
