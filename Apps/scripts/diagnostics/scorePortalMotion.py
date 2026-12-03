@@ -16,6 +16,27 @@ import numpy as np
 REGIONS = {"building": (392, 284, 144, 108), "curb": (528, 474, 26, 22), "car": (388, 564, 112, 26)}
 SIZE = (1640, 900)
 
+class SlowDrift:
+    """Compare disjoint registered image pairs ~0.5 s apart in real video time."""
+    def __init__(self):
+        self.anchor = None
+        self.samples = []
+
+    def add(self, timestamp, ao, lum):
+        if self.anchor is not None:
+            elapsed = timestamp - self.anchor[0]
+            if 0 <= elapsed < 500:
+                return
+            if 500 <= elapsed <= 750:
+                _, old_ao, old_lum = self.anchor
+                stable = np.abs(lum - old_lum) <= 5
+                if stable.mean() >= .8:
+                    self.samples.append(float(np.percentile(np.abs(ao - old_ao)[stable], 95)))
+                self.anchor = None
+                return
+        # Keep only these small regions, not a queue of full eye textures.
+        self.anchor = (timestamp, ao.copy(), lum.copy())
+
 
 def score(video, reference, eye, min_pairs):
     dx = 712 * eye
@@ -30,6 +51,7 @@ def score(video, reference, eye, min_pairs):
         raise ValueError("Cannot open " + str(video))
     previous = None
     shadows, scores = [], {name: [] for name in regions if name != "car"}
+    drift = {name: SlowDrift() for name in scores}
     rejected = 0
     try:
         while True:
@@ -46,6 +68,8 @@ def score(video, reference, eye, min_pairs):
             if transform is None or inliers.sum() < 25:
                 rejected += 1
                 previous = None
+                for region in drift.values():
+                    region.anchor = None
                 continue
 
             def align(channel):
@@ -57,6 +81,10 @@ def score(video, reference, eye, min_pairs):
             if not 85 < shadow < 225 or (ao[regions["building"]] - lum[regions["building"]]).mean() < 20:
                 raise ValueError("Unexpected pose, missing under-car shadow or missing diagnostic AO channel")
             shadows.append(float(shadow))
+            timestamp = stream.get(cv2.CAP_PROP_POS_MSEC)
+            for name, region in drift.items():
+                r = regions[name]
+                region.add(timestamp, ao[r], lum[r])
             position = transform @ np.array([472 + dx, 380, 1])
             if previous is not None:
                 old_ao, old_lum, old_position = previous
@@ -71,7 +99,11 @@ def score(video, reference, eye, min_pairs):
         stream.release()
     if any(len(samples) < min_pairs for samples in scores.values()):
         raise ValueError(f"Eye {eye} lacks moving pairs: " + str({k: len(v) for k, v in scores.items()}))
+    if any(not region.samples for region in drift.values()):
+        raise ValueError(f"Eye {eye} has no valid half-second comparisons")
     return {"registered": len(shadows), "rejected": rejected, "underCar": float(np.median(shadows)),
+            "halfSecondDrift": {k: {"pairs": len(v.samples), "medianP95": float(np.median(v.samples)), "worstP95": max(v.samples)}
+                                for k, v in drift.items()},
             "regions": {k: {"pairs": len(v), "medianP95": float(np.median(v)), "worstP95": max(v)} for k, v in scores.items()}}
 
 
