@@ -11,6 +11,65 @@ function observable() {
     return { add, addOnce: add, tick: () => callback?.() };
 }
 
+for (const placedAt of [0, 1, 3]) {
+    test("start each prepared particle system once when placed after " + placedAt + " loads", async () => {
+        const ctx = vm.createContext({});
+        vm.runInContext(source, ctx);
+        const calls = [], starts = [], after = observable(), scene = { onAfterRenderObservable: after };
+        const queue = ctx.createPortalEmitterQueue(scene, async i => {
+            calls.push(i);
+            return { start() { starts.push([i, this.emitter]); } };
+        }, assert.fail);
+        const origins = ["top", "left", "right"];
+        queue.prepare();
+        for (let i = 0; i <= 3; i++) {
+            if (i === placedAt) {
+                assert.equal(starts.length, 0);
+                queue.place(origins);
+                queue.place(["invalid"]);
+            }
+            if (i === 3) break;
+            after.tick();
+            await new Promise(setImmediate);
+            assert.equal(calls.length, i + 1);
+        }
+        assert.deepEqual(starts, [[0, "top"], [1, "left"], [2, "right"]]);
+    });
+}
+
+test("a late particle parse cannot start when its scene has been disposed", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    const after = observable(), scene = { onAfterRenderObservable: after }, errors = [];
+    let resolve, starts = 0;
+    const queue = ctx.createPortalEmitterQueue(scene, () => new Promise(r => { resolve = r; }), e => errors.push(e));
+    queue.place([1, 2, 3]);
+    after.tick();
+    await new Promise(setImmediate);
+    scene.isDisposed = true;
+    resolve({ start() { starts++; } });
+    await new Promise(setImmediate);
+    assert.equal(starts, 0);
+    assert.deepEqual(errors, []);
+});
+
+test("a missing side asset does not suppress the other emitters", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    const after = observable(), errors = [], origins = [], error = Error("missing side asset");
+    const queue = ctx.createPortalEmitterQueue({ onAfterRenderObservable: after }, async i => {
+        if (i === 1) throw error;
+        return { start() { origins.push(this.emitter); } };
+    }, e => errors.push(e));
+    queue.place(["top", "left", "right"]);
+    for (let i = 0; i < 3; i++) {
+        after.tick();
+        await new Promise(setImmediate);
+    }
+    assert.deepEqual(origins, ["top", "right"]);
+    assert.deepEqual(errors, [error]);
+});
+
 for (const finish of ["early placement", "completed warmup", "scene disposed"]) {
     test("restore scene geometry on " + finish, () => {
         let target, releases = 0, enabled = false;
