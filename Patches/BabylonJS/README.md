@@ -385,3 +385,10 @@ Patch 0029 backports the runtime and unit tests from BabylonJS/Babylon.js#19090
 (cdd7156208) to the pinned 9.36 portal bundle. Remove the backport when that
 bundle includes the upstream implementation. The option is off by default.
 
+0030 backports BabylonJS/Babylon.js#19320 so preparation uses the requested blend state.
+0031 lets the dedicated portal lend each primary projection view its own prepared
+object renderer once. The application owns and retires the renderers; secondary
+layers and resize replacements use fresh contexts. The WebGPU target is created
+with the supplied color attachment and adopts external depth with the ownership
+fix from BabylonJS/Babylon.js#19215. The per-eye preparation hook is fork-private.
+

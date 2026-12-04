@@ -427,19 +427,42 @@ async function preparePortalDepthVariants(engine, meshes, dedicated) {
 
 // Only called by the dedicated stereo launcher, before a session or render loop exists.
 // The render targets are private; the runtime supplies both projections and outputs after entry.
-async function preparePortalStereoPasses(scene, camera, prepare, draw) {
+async function preparePortalStereoPasses(scene, camera, prepare, draw, manager) {
     var engine = scene.getEngine();
     if (!engine.isWebGPU || engine.activeRenderLoops.length || typeof camera._updateNumberOfRigCameras !== "function" ||
         camera.rigCameras.some(eye => eye.outputRenderTarget)) return false;
     var savedCamera = scene.activeCamera, reverse = engine.useReverseDepthBuffer, depth = engine.getDepthFunction();
-    var clip = scene.skipFrustumClipping, target, hook;
+    var clip = scene.skipFrustumClipping, targets = [], renderers = [], hook, published = false;
+    var available = new Map(), cleanup = [];
+    function take(eye) {
+        var renderer = available.get(eye);
+        available.delete(eye);
+        if (renderer && globalThis.__nativePlaygroundStatus) {
+            globalThis.__nativePlaygroundStatus("native-xr-portal:prepared-projection-view=" + eye + ":pass=" + renderer.renderPassId);
+        }
+        return renderer;
+    }
+    function release() {
+        if (manager && manager._takePreparedProjectionRenderer === take) delete manager._takePreparedProjectionRenderer;
+        for (var observer of cleanup.splice(0)) observer.remove();
+        available.clear();
+        for (var renderer of renderers.splice(0)) renderer.dispose();
+    }
     try {
         camera._updateNumberOfRigCameras(2);
-        target = new BABYLON.RenderTargetTexture("portal-private-eye", 128, scene, {
-            generateMipMaps: false, generateDepthBuffer: true, generateStencilBuffer: true
-        });
-        target.renderList = [];
-        for (var eye of camera.rigCameras) eye.outputRenderTarget = target;
+        for (var i = 0; i < 2; ++i) {
+            var name = i === 0 ? "left" : "right";
+            // Material draw wrappers belong to an object renderer, not its texture.
+            var renderer = manager && !manager._takePreparedProjectionRenderer
+                ? new BABYLON.ObjectRenderer("portal-" + name, scene) : undefined;
+            if (renderer) { renderers.push(renderer); available.set(name, renderer); }
+            var target = new BABYLON.RenderTargetTexture("portal-private-" + name, 128, scene, {
+                existingObjectRenderer: renderer, generateMipMaps: false, generateDepthBuffer: true, generateStencilBuffer: true
+            });
+            targets.push(target);
+            target.renderList = [];
+            camera.rigCameras[i].outputRenderTarget = target;
+        }
         scene.activeCamera = camera;
         scene.skipFrustumClipping = true;
         engine.useReverseDepthBuffer = true;
@@ -460,11 +483,17 @@ async function preparePortalStereoPasses(scene, camera, prepare, draw) {
             completed = effectsReady && eyes === 3 ? completed + 1 : 0;
         }
         await engine._device.queue.onSubmittedWorkDone();
+        if (completed === 2 && renderers.length === 2 && !scene.isDisposed) {
+            cleanup.push(scene.onDisposeObservable.addOnce(release), manager.onXRSessionEnded.addOnce(release));
+            manager._takePreparedProjectionRenderer = take;
+            published = true;
+        }
         return completed === 2;
     } finally {
         if (hook) hook.remove();
-        for (var rig of camera.rigCameras) if (target && rig.outputRenderTarget === target) rig.outputRenderTarget = null;
-        if (target) target.dispose();
+        for (var rig of camera.rigCameras) if (targets.includes(rig.outputRenderTarget)) rig.outputRenderTarget = null;
+        for (var ownedTarget of targets) ownedTarget.dispose();
+        if (!published) release();
         scene.activeCamera = savedCamera;
         scene.skipFrustumClipping = clip;
         engine.useReverseDepthBuffer = reverse;
@@ -2945,7 +2974,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                         var ready = emitters.prepareEffects([doorway.top, doorway.left, doorway.right]);
                         scene.render(false);
                         return ready;
-                    });
+                    }, sessionManager);
                     reportStatus("native-xr-portal:private-stereo-prepared=" + warm);
                 } finally {
                     emitters.releasePreviews();

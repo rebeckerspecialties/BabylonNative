@@ -79,17 +79,20 @@ for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "qu
             useReverseDepthBuffer: false, getDepthFunction: () => 515, depthCullingState: { depthFunc: 515 },
             beginFrame: () => ++begins, endFrame: () => ++ends,
             _device: { queue: { onSubmittedWorkDone: async () => { ++fences; if (mode === "queue rejects") throw error; } } } };
-        const scene = { getEngine: () => engine, activeCamera: {}, skipFrustumClipping: false };
+        const scene = { getEngine: () => engine, activeCamera: {}, skipFrustumClipping: false, onDisposeObservable: observable() };
+        const manager = { onXRSessionEnded: observable() }, contexts = [], retired = [];
         const original = scene.activeCamera, originalTarget = eyes[0].outputRenderTarget;
         const error = Error(mode);
         let begins = 0, ends = 0, fences = 0, creates = 0, disposals = 0, callback;
-        const ctx = vm.createContext({ setTimeout: cb => cb(), BABYLON: { RenderTargetTexture: class {
-            constructor() { ++creates; } dispose() { ++disposals; }
+        const ctx = vm.createContext({ setTimeout: cb => cb(), BABYLON: { ObjectRenderer: class {
+            dispose() { retired.push(this); }
+        }, RenderTargetTexture: class {
+            constructor(_name, _size, _scene, options) { ++creates; contexts.push(options.existingObjectRenderer); } dispose() { ++disposals; }
         } } });
         vm.runInContext(source, ctx);
         const result = ctx.preparePortalStereoPasses(scene, camera, async () => {
             assert.equal(scene.activeCamera, camera);
-            assert.equal(eyes[0].outputRenderTarget, eyes[1].outputRenderTarget);
+            assert.notEqual(eyes[0].outputRenderTarget, eyes[1].outputRenderTarget);
             assert.ok(scene.skipFrustumClipping && engine.useReverseDepthBuffer);
             if (mode === "prepare rejects") throw error;
             return { onAfterRenderObservable: { add(fn) { callback = fn; return { remove() { callback = undefined; } }; } } };
@@ -101,12 +104,25 @@ for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "qu
                 callback();
             }
             scene.activeCamera = camera;
-        });
+        }, manager);
         if (mode.includes("throws") || mode.includes("rejects")) await assert.rejects(result, e => e === error);
         else assert.equal(await result, mode === "ready");
         assert.equal(begins, ends);
         assert.equal(creates, disposals);
-        if (mode === "ready") { assert.equal(ends, 3); assert.equal(fences, 1); }
+        if (mode === "ready") {
+            assert.equal(ends, 3);
+            assert.equal(fences, 1);
+            assert.equal(retired.length, 0);
+            assert.equal(manager._takePreparedProjectionRenderer("none"), undefined);
+            assert.equal(manager._takePreparedProjectionRenderer("right"), contexts[1]);
+            assert.equal(manager._takePreparedProjectionRenderer("right"), undefined);
+            assert.equal(manager._takePreparedProjectionRenderer("left"), contexts[0]);
+            assert.notEqual(contexts[0], contexts[1]);
+        }
+        manager.onXRSessionEnded.tick();
+        scene.onDisposeObservable.tick();
+        assert.equal(manager._takePreparedProjectionRenderer, undefined);
+        assert.deepEqual(retired, contexts);
         if (mode === "single eye") assert.equal(ends, 16);
         if (mode === "running loop" || mode === "live target") assert.equal(creates, 0);
         assert.equal(callback, undefined);
