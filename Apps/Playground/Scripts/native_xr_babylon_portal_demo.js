@@ -350,6 +350,40 @@ function preparePrivatePortalGlow(scene, glow, placed, reportError) {
     });
 }
 
+// The detached container belongs to this ticket until the world scheduler consumes it.
+async function preparePortalTownMaterials(meshes) {
+    var compilation = [];
+    for (var mesh of meshes) {
+        if (mesh.geometry && mesh.material && mesh.isVisible) {
+            compilation.push(mesh.material.forceCompilationAsync(mesh));
+        }
+    }
+    await Promise.all(compilation);
+}
+
+function preloadPortalTown(scene, load) {
+    var container, failure, cancelled = false, taken = false;
+    function abandon() {
+        cancelled = true;
+        if (container) { container.dispose(); container = undefined; }
+    }
+    var disposal = scene.onDisposeObservable.addOnce(abandon);
+    var ready = Promise.resolve().then(load).then(asset => {
+        if (cancelled) asset.dispose();
+        else container = asset;
+    }, error => { failure = { error: error }; });
+    return { ready: ready, cancel: function () { disposal.remove(); abandon(); }, take: async function () {
+        await ready;
+        disposal.remove();
+        if (failure) throw failure.error;
+        if (cancelled || taken) throw new Error("Portal world is no longer available");
+        taken = true;
+        var asset = container;
+        container = undefined;
+        return asset;
+    } };
+}
+
 function includeOnlyPortalMeshes(light, meshes) {
     if (!light || !meshes || !("includedOnlyMeshes" in light)) return;
     // Babylon resynchronizes scene lighting on assignment and on every subsequent push.
@@ -1848,13 +1882,26 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             return scene;
         }
 
-        var xr = await scene.createDefaultXRExperienceAsync({
-            disableDefaultUI: true,
-            // Placement uses a target ray or floor hit; the scene has no touch/grab targets.
-            disableNearInteraction: true,
-            disableTeleportation: true,
-            optionalFeatures: true
-        });
+        function loadTownContainer() {
+            return BABYLON.SceneLoader.LoadAssetContainerAsync(ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
+        }
+        var preloadTown = globalThis.__nativeArPortalPreloadTown;
+        var dedicatedLaunch = globalThis._playgroundOptions && globalThis._playgroundOptions.xrOnly === true;
+        var townTicket = (preloadTown === true || (preloadTown !== false && dedicatedLaunch && engine.isWebGPU)) ? preloadPortalTown(scene, loadTownContainer) : null;
+        var xr;
+        try {
+            xr = await scene.createDefaultXRExperienceAsync({
+                disableDefaultUI: true,
+                // Placement uses a target ray or floor hit; the scene has no touch/grab targets.
+                disableNearInteraction: true,
+                disableTeleportation: true,
+                optionalFeatures: true
+            });
+            if (townTicket) await townTicket.ready;
+        } catch (error) {
+            if (townTicket) townTicket.cancel();
+            throw error;
+        }
 
         var fm = xr.baseExperience.featuresManager;
         if (engine.isWebGPU && BABYLON.WebXRLayers) {
@@ -2161,7 +2208,12 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
 
         async function loadPortalWorld() {
-            var container = await BABYLON.SceneLoader.LoadAssetContainerAsync(ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
+            if (world) {
+                warmTrackedWorld();
+                showPlacedWorld();
+                return;
+            }
+            var container = townTicket ? await townTicket.take() : await loadTownContainer();
             if (scene.isDisposed) {
                 container.dispose();
                 return;
@@ -2227,15 +2279,19 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 logTextureReadiness(scene, nativeTextureCount, "12s");
             }, 12000);
             world = container;
+            warmTrackedWorld();
+            showPlacedWorld();
+        }
+
+        function warmTrackedWorld() {
             if (!portalAppearded && scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && (referenceFloor || detectedFloorAim)) {
                 preparePortalEffects();
                 emitters.prepare();
                 preparePrivatePortalGlow(scene, gl, () => portalAppearded, error => reportStatus("native-xr-portal:prepare-glow-error:" + error));
-                retireBindingWarmup = preparePortalDrawBindings(scene, rootScene, container.meshes, xrCamera.rigCameras[0]);
-                preparePortalColorPipelines(scene, container.meshes, placementPipeline && placementPipeline._originalColorPostProcess,
+                retireBindingWarmup = preparePortalDrawBindings(scene, rootScene, world.meshes, xrCamera.rigCameras[0]);
+                preparePortalColorPipelines(scene, world.meshes, placementPipeline && placementPipeline._originalColorPostProcess,
                     function () { return portalAppearded; }, function (error) { reportStatus("native-xr-portal:prepare-color-error:" + String(error)); });
             }
-            showPlacedWorld();
         }
 
         occluder.renderingGroupId = 0;
@@ -2724,6 +2780,14 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             reportStatus("native-xr-portal:xr-state=" + String(state));
         });
 
+        // Attaching meshes and preparing their material variants both execute
+        // on the JS owner thread. Finish before entering the tracked session.
+        if (townTicket) {
+            await loadPortalWorld();
+            if (scene.isDisposed) return scene;
+            await preparePortalTownMaterials(world.meshes);
+            if (scene.isDisposed) return scene;
+        }
         setTimeout(function () {
             reportStatus("native-xr-portal:enter-request");
             xr.baseExperience.enterXRAsync("immersive-ar", "local", xr.renderTarget, {
@@ -2770,7 +2834,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 if (aimPoint) {
                     marker.position.copyFrom(aimPoint);
                     // The scheduler waits for this tracked marker frame to finish.
-                    if (!world) schedulePortalWorld();
+                    if (!preparedEffects) schedulePortalWorld();
                 }
                 if (updatePortalFloorAim(floorAim, aimSpace, aimPoint, performance.now(), detectedFloorAim ? boundedHit.floorPlaneId : null)) {
                     hitTest = detectedFloorAim ? boundedHit : { position: aimPoint };
