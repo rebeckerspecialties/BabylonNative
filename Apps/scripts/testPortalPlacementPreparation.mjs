@@ -71,6 +71,53 @@ test("never changes the depth convention of a running engine, flat launch, or al
     }
 });
 
+for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "queue rejects", "running loop", "live target"]) {
+    test("pre-session stereo passes: " + mode, async () => {
+        const eyes = [{ outputRenderTarget: mode === "live target" ? {} : null }, { outputRenderTarget: null }];
+        const camera = { rigCameras: eyes, _updateNumberOfRigCameras: n => assert.equal(n, 2) };
+        const engine = { isWebGPU: true, activeRenderLoops: mode === "running loop" ? [() => {}] : [],
+            useReverseDepthBuffer: false, getDepthFunction: () => 515, depthCullingState: { depthFunc: 515 },
+            beginFrame: () => ++begins, endFrame: () => ++ends,
+            _device: { queue: { onSubmittedWorkDone: async () => { ++fences; if (mode === "queue rejects") throw error; } } } };
+        const scene = { getEngine: () => engine, activeCamera: {}, skipFrustumClipping: false };
+        const original = scene.activeCamera, originalTarget = eyes[0].outputRenderTarget;
+        const error = Error(mode);
+        let begins = 0, ends = 0, fences = 0, creates = 0, disposals = 0, callback;
+        const ctx = vm.createContext({ setTimeout: cb => cb(), BABYLON: { RenderTargetTexture: class {
+            constructor() { ++creates; } dispose() { ++disposals; }
+        } } });
+        vm.runInContext(source, ctx);
+        const result = ctx.preparePortalStereoPasses(scene, camera, async () => {
+            assert.equal(scene.activeCamera, camera);
+            assert.equal(eyes[0].outputRenderTarget, eyes[1].outputRenderTarget);
+            assert.ok(scene.skipFrustumClipping && engine.useReverseDepthBuffer);
+            if (mode === "prepare rejects") throw error;
+            return { onAfterRenderObservable: { add(fn) { callback = fn; return { remove() { callback = undefined; } }; } } };
+        }, () => {
+            if (mode === "draw throws") throw error;
+            // A left-eye-only warmup cannot satisfy the readiness barrier.
+            for (const eye of mode === "single eye" || begins === 1 ? eyes.slice(0, 1) : eyes) {
+                scene.activeCamera = eye;
+                callback();
+            }
+            scene.activeCamera = camera;
+        });
+        if (mode.includes("throws") || mode.includes("rejects")) await assert.rejects(result, e => e === error);
+        else assert.equal(await result, mode === "ready");
+        assert.equal(begins, ends);
+        assert.equal(creates, disposals);
+        if (mode === "ready") { assert.equal(ends, 3); assert.equal(fences, 1); }
+        if (mode === "single eye") assert.equal(ends, 16);
+        if (mode === "running loop" || mode === "live target") assert.equal(creates, 0);
+        assert.equal(callback, undefined);
+        assert.equal(scene.activeCamera, original);
+        assert.equal(scene.skipFrustumClipping, false);
+        assert.equal(engine.useReverseDepthBuffer, false);
+        assert.equal(eyes[0].outputRenderTarget, originalTarget);
+        assert.equal(eyes[1].outputRenderTarget, null);
+    });
+}
+
 for (const mode of ["consume", "late cancellation", "early disposal", "failed load"]) {
     test("detached portal container: " + mode, async () => {
         const ctx = vm.createContext({});
@@ -161,10 +208,14 @@ for (const placedAt of [0, 1, 3]) {
 test("pre-session emitter preparation shares parses with a queued frame and waits without starting playback", async () => {
     const ctx = vm.createContext({});
     vm.runInContext(source, ctx);
-    const calls = [], ready = [], starts = [], after = observable();
+    const calls = [], ready = [], starts = [], effects = [], after = observable();
+    let lastTextureReady = false;
     const queue = ctx.createPortalEmitterQueue({ onAfterRenderObservable: after }, i => {
         calls.push(i);
-        return new Promise(resolve => ready[i] = () => resolve({ start() { starts.push([i, this.emitter]); } }));
+        return new Promise(resolve => ready[i] = () => resolve({
+            isReady() { effects.push([i, this.emitter]); return i !== 0 || lastTextureReady; },
+            start() { starts.push([i, this.emitter]); }
+        }));
     }, assert.fail);
     queue.prepare();
     const preparing = queue.prepareBeforeSession(), repeated = queue.prepareBeforeSession();
@@ -173,6 +224,11 @@ test("pre-session emitter preparation shares parses with a queued frame and wait
     assert.deepEqual(calls, [0, 1, 2]);
     for (const i of [2, 0, 1]) ready[i]();
     await Promise.all([preparing, repeated]);
+    const origins = ["top", "left", "right"];
+    assert.equal(queue.prepareEffects(origins), false);
+    assert.deepEqual(effects, [[0, "top"], [1, "left"], [2, "right"]]);
+    lastTextureReady = true;
+    assert.equal(queue.prepareEffects(origins), true);
     assert.deepEqual(starts, []);
     queue.place(["top", "left", "right"]);
     queue.place([]);
