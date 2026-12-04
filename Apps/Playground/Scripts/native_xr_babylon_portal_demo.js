@@ -2194,7 +2194,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var emitters = createPortalEmitterQueue(scene, function (i) {
             return loadLocalParticleSystemAsync(i === 0 ? PARTICLE_TOP_FILE : PARTICLE_SIDE_FILE, scene);
         }, function (error) { reportStatus("native-xr-portal:particle-error:" + String(error && error.message ? error.message : error)); });
-        var preparedEffects = false, placementPipeline, retireBindingWarmup;
+        var preparedEffects = false, placementPipeline, retireBindingWarmup, doorwayMesh;
         function preparePortalEffects() {
             if (preparedEffects) return;
             preparedEffects = true;
@@ -2205,7 +2205,13 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 scene.getEngine().asynchronousPipelineCreation = true;
             }
             placementPipeline = enablePortalSSAO2(scene, xrCamera, occluderMaterial, stereoAo ? neonMaterial : null);
-            if (placementPipeline && stereoAo) compositePortalGlowAfterStereoAo(scene, xrCamera, gl);
+            if (placementPipeline && stereoAo) {
+                placementPipeline._getPortalReceiverBounds = function () {
+                    return placedWorldVisible && nativeOccluderMode === "outside" && doorwayMesh ?
+                        doorwayMesh.getBoundingInfo().boundingBox.vectorsWorld : null;
+                };
+                compositePortalGlowAfterStereoAo(scene, xrCamera, gl);
+            }
             // The GT-VBAO prelude installs its matching samplers before the first AO draw.
             if (typeof globalThis.__nativeArPortalStartProfile === "function") {
                 globalThis.__nativeArPortalStartProfile(scene, reportStatus);
@@ -2644,6 +2650,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
         function showPlacedDoorway() {
             var doorway = createPortalDoorway(scene, rootPilar);
+            doorwayMesh = doorway.left;
             registerGlowMesh(doorway.left);
             doorway.left.material = neonMaterial;
             emitters.place([doorway.top, doorway.left, doorway.right]);

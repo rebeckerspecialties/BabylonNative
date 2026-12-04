@@ -368,10 +368,14 @@ Performance lessons from rejected experiments:
 ## NativeXR Portal Demo State
 
 On Quest 1, `sh Apps/scripts/runPortalAr.sh adb:SERIAL gt-vbao-temporal` selects
-per-eye AO history explicitly. The default is unchanged. Compare moving curb
+per-eye AO history explicitly; the ordinary launcher runs without history. Its
+two-step contact preset reports `subpixel-contact=filtered`. Check both histories
+separately; a diagnostic run with temporal accumulation does not qualify the launcher. Compare moving curb
 and building patches in each eye using `Apps/scripts/diagnostics/scorePortalMotion.py`
-(AO in red, pre-AO luminance in green); keep the under-car shadow as a positive
-control. Capture throughput separately, without screen recording.
+(AO in red, pre-AO luminance in green). In normal color, stand outside looking past
+the car: check its right bumper during a yaw sweep, both jambs, and the under-car
+shadow. Expect `ao-order=opaque-before-transparency` on the separate stereo G-buffer;
+custom diagnostic combines keep their own ordering. Capture throughput without recording.
 
 Launch the installed AR portal with its cosine-weighted GT-VBAO pipeline (use
 the CoreDevice ID or UDID for the attached phone):

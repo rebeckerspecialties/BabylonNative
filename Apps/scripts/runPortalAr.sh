@@ -32,6 +32,9 @@ if [ "$mode" = gt-vbao-temporal ]; then
     mode=gt-vbao-geometry
 fi
 set -- "$base/native_xr_portal_manual_validation.js"
+if [ "$quest1:$mode" = true:gt-vbao-geometry ]; then
+    set -- "$@" "$base/native_xr_portal_contact_strength.js"
+fi
 case $mode in
     gt-vbao|gt-vbao-geometry)
         if [ "$mode" = gt-vbao ]; then set -- "$@" "$base/native_xr_portal_profile_prepass.js"; fi
@@ -40,9 +43,6 @@ case $mode in
     ssao2-geometry) ;;
     *) echo "unknown AO mode: $mode" >&2; exit 2 ;;
 esac
-if [ "$quest1:$mode" = true:gt-vbao-geometry ]; then
-    set -- "$@" "$base/native_xr_portal_contact_strength.js"
-fi
 if [ "$temporal" = true ]; then set -- "$@" "$base/native_xr_portal_temporal_ao.js"; fi
 set -- "$@" "$base/native_xr_babylon_portal_demo.js"
 case $device in print:quest1|adb:*) set -- --xr-only "$@" ;; esac
