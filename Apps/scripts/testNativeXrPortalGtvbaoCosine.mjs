@@ -192,6 +192,29 @@ test("a radius chosen before loading is kept", () => {
     assert.equal(c.__nativeArPortalSSAORadius, 0.85);
 });
 
+test("the two-step contact preset fades only unresolved samples and keeps near occlusion intact", () => {
+    const sourceFor = (enabled, layout) => {
+        const c = context();
+        c.__nativeArPortalFilterSubpixelContact = enabled;
+        c.__nativeArPortalAoSampleLayout = layout;
+        vm.runInContext(source, c);
+        return c.BABYLON.ShaderStore.ShadersStoreWGSL.ssao2PixelShader;
+    };
+    const pattern = /\* (mix\(0\.2, 1\.0, smoothstep\(6\.0, 16\.0, safeRadius \/ \(depth \* texelFootprint\)\)\))/;
+    assert.doesNotMatch(sourceFor(false, "3x2-paired"), pattern);
+    assert.doesNotMatch(sourceFor(true, "8x4-paired"), pattern);
+    const expression = sourceFor(true, "3x2-paired").match(pattern)[1];
+    const weight = new Function("safeRadius", "depth", "texelFootprint", "mix", "smoothstep", "return " + expression);
+    const evaluate = (depth, texel) => weight(.5, depth, texel, (a,b,t) => a + (b-a)*t, (lo,hi,x) => {
+        const t = Math.min(1,Math.max(0,(x-lo)/(hi-lo)));
+        return t*t*(3-2*t);
+    });
+    assert.equal(evaluate(2, .01), 1);
+    assert.equal(evaluate(25, .01), .2);
+    assert.ok(Math.abs(evaluate(5, .5/55) - .6) < 1e-6);
+    assert.equal(evaluate(10, .005), evaluate(5, .01), "scale with projected size, not viewing distance");
+});
+
 test("sample layouts set the slice and step counts and how the two sides are read", () => {
     const build = (layout) => {
         const c = context();

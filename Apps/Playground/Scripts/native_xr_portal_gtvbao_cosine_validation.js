@@ -517,7 +517,10 @@ ${slabSample(half)}
         crossTangent = crossTangent * ${sliceCos} - tangent * ${sliceSin};
         tangent = nextTangent;
     }
-    let fade = 1.0 - smoothstep(uniforms.maxZ * 0.75, uniforms.maxZ, depth);
+    // The inner stratum of the two-step search starts at 1/16 radius. When it
+    // no longer spans a texel, head motion changes which surface represents it.
+    let fade = (1.0 - smoothstep(uniforms.maxZ * 0.75, uniforms.maxZ, depth))${globalThis.__nativeArPortalFilterSubpixelContact === true && sampleLayout.steps === 2 ?
+            " * mix(0.2, 1.0, smoothstep(6.0, 16.0, safeRadius / (depth * texelFootprint)))" : ""};
     let ao = clamp(1.0 - uniforms.totalStrength * fade * occlusion / (32.0 * f32(PORTAL_SLICE_COUNT)) + uniforms.base, 0.0, 1.0);
     fragmentOutputs.color = vec4f(vec3f(ao), 1.0);
     return fragmentOutputs;
@@ -766,6 +769,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         status("native-xr-portal:gtvbao=cosine-weighted:slices=" + sampleLayout.slices + ":stepsPerSide=" + sampleLayout.steps +
             ":samples=" + sampleLayout.slices * sampleLayout.steps * (sampleLayout.paired ? 2 : 1) + ":bits=32:precision=" + precision + ":noise=ordered-4x4:filter=box4*box2" +
             ":source=" + (prepass ? "pre-pass" : "geometry-buffer") + ":geometry=ao-resolution-plane-filtered:upsample=" + (surfaceAwareUpsample ? "surface-aware" : "bilinear") +
+            ":subpixel-contact=" + (globalThis.__nativeArPortalFilterSubpixelContact === true && sampleLayout.steps === 2 ? "filtered" : "unfiltered") +
             ":scene-color=" + (retainEyeColor ? "eye-input" : "existing-chain") +
             ":color-samples=" + (original ? original.samples : 1) +
             ":color-only-panes=" + panes.length + ":cutouts=" + cutouts + ":cutout-visibility=" + cutoutLiteral);
