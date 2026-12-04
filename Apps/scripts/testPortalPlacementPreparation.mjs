@@ -11,6 +11,29 @@ function observable() {
     return { add, addOnce: add, tick: () => callback?.() };
 }
 
+test("town readiness waits for each visible geometry variant, even with a shared material", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    const pending = [], requested = [];
+    const material = { forceCompilationAsync(mesh) {
+        requested.push(mesh);
+        return new Promise(resolve => pending.push(resolve));
+    } };
+    const a = { isVisible: true, geometry: {}, material }, b = { ...a };
+    let ready = false;
+    const result = ctx.preparePortalTownMaterials([a, { ...a, geometry: null }, b, { ...a, isVisible: false }, { ...a, material: null }]).then(() => ready = true);
+    assert.deepEqual(requested, [a, b]);
+    pending[1]();
+    await new Promise(setImmediate);
+    assert.equal(ready, false);
+    pending[0]();
+    await result;
+    assert.equal(ready, true);
+    await ctx.preparePortalTownMaterials([]);
+    const error = Error("town material compilation failed");
+    await assert.rejects(ctx.preparePortalTownMaterials([{ ...a, material: { forceCompilationAsync: () => Promise.reject(error) } }]), e => e === error);
+});
+
 for (const mode of ["consume", "late cancellation", "early disposal", "failed load"]) {
     test("detached portal container: " + mode, async () => {
         const ctx = vm.createContext({});
