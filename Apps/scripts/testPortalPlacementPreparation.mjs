@@ -34,6 +34,43 @@ test("town readiness waits for each visible geometry variant, even with a shared
     await assert.rejects(ctx.preparePortalTownMaterials([{ ...a, material: { forceCompilationAsync: () => Promise.reject(error) } }]), e => e === error);
 });
 
+test("prepares both depth keys before a dedicated render loop without lending the depth state to async callbacks", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    const engine = { isWebGPU: true, reversed: false, activeRenderLoops: [], depthCullingState: { depthFunc: 123 },
+        set useReverseDepthBuffer(value) { this.reversed = value; this.depthCullingState.depthFunc = value ? 518 : 515; },
+        get useReverseDepthBuffer() { return this.reversed; },
+        getDepthFunction() { return this.depthCullingState.depthFunc; } };
+    for (const reject of [false, true]) {
+        const seen = [], error = Error("compilation failed");
+        const mesh = { isVisible: true, geometry: {}, material: { forceCompilationAsync() {
+            const reversed = engine.useReverseDepthBuffer;
+            seen.push(reversed);
+            return Promise.resolve().then(() => {
+                assert.equal(engine.useReverseDepthBuffer, false);
+                if (reversed && reject) throw error;
+            });
+        } } };
+        const result = ctx.preparePortalDepthVariants(engine, [mesh], true);
+        if (reject) await assert.rejects(result, cause => cause === error);
+        else await result;
+        assert.deepEqual(seen, [false, true]);
+        assert.equal(engine.useReverseDepthBuffer, false);
+        assert.equal(engine.depthCullingState.depthFunc, 123);
+    }
+});
+
+test("never changes the depth convention of a running engine, flat launch, or already-reversed engine", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    for (const [dedicated, webgpu, busy, reversed] of [[false, true, false, false], [true, false, false, false], [true, true, true, false], [true, true, false, true]]) {
+        const seen = [];
+        const engine = Object.freeze({ isWebGPU: webgpu, activeRenderLoops: busy ? [() => {}] : [], useReverseDepthBuffer: reversed });
+        await ctx.preparePortalDepthVariants(engine, [{ geometry: {}, isVisible: true, material: { forceCompilationAsync() { seen.push(engine.useReverseDepthBuffer); } } }], dedicated);
+        assert.deepEqual(seen, [reversed]);
+    }
+});
+
 for (const mode of ["consume", "late cancellation", "early disposal", "failed load"]) {
     test("detached portal container: " + mode, async () => {
         const ctx = vm.createContext({});

@@ -374,6 +374,22 @@ async function preparePortalTownMaterials(meshes) {
     await Promise.all(compilation);
 }
 
+// The dedicated launcher has not published its scene or started a render loop.
+// Prepare both global shader keys; the XR layer still decides the actual depth convention.
+async function preparePortalDepthVariants(engine, meshes, dedicated) {
+    await preparePortalTownMaterials(meshes);
+    if (!dedicated || !engine.isWebGPU || engine.useReverseDepthBuffer || engine.activeRenderLoops.length) return;
+    var depth = engine.getDepthFunction(), work;
+    try {
+        engine.useReverseDepthBuffer = true;
+        work = preparePortalTownMaterials(meshes);
+    } finally {
+        engine.useReverseDepthBuffer = false;
+        engine.depthCullingState.depthFunc = depth;
+    }
+    await work;
+}
+
 function preloadPortalTown(scene, load) {
     var container, failure, cancelled = false, taken = false;
     function abandon() {
@@ -1669,6 +1685,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 !irradiance.coefficients.every(function (row) { return Array.isArray(row) && row.length === 3 && row.every(Number.isFinite); })) {
                 throw new Error("Invalid diffuse irradiance in " + environmentUrl + ".json");
             }
+            var signalReady;
+            var ready = new Promise(function (resolve) { signalReady = resolve; });
+            var cancelled = scene.onDisposeObservable.addOnce(signalReady);
             var environmentTexture = new BABYLON.CubeTexture(
                 environmentUrl,
                 scene,
@@ -1683,9 +1702,13 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     lodOffset: 0,
                     useSRGBBuffer: true,
                     onLoad: function () {
+                        cancelled.remove();
+                        signalReady();
                         reportStatus("native-xr-portal:environment-ready");
                     },
                     onError: function (message, exception) {
+                        cancelled.remove();
+                        signalReady();
                         reportStatus("native-xr-portal:environment-error:" + String(message || "") +
                             (exception && exception.message ? ":" + exception.message : ""));
                     }
@@ -1697,8 +1720,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             scene.environmentTexture = environmentTexture;
             scene.environmentIntensity = 1.0;
             reportStatus("native-xr-portal:environment=ktx-cube");
-            return environmentTexture;
+            return { texture: environmentTexture, ready: ready };
         } catch (error) {
+            if (cancelled) cancelled.remove();
             reportStatus("native-xr-portal:environment-error:" + String(error && error.message ? error.message : error));
             return null;
         }
@@ -1933,7 +1957,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         if (globalThis._playgroundOptions && globalThis._playgroundOptions.xrOnly === true) {
             xrCamera.skipUnusedParentFramebufferClear = true;
         }
-        await createPortalEnvironmentTexture(scene);
+        var environment = await createPortalEnvironmentTexture(scene);
         var nativePlaneDetector = null;
         var nativeAnchorSystem = null;
         var nativePortalAnchor = null;
@@ -2808,7 +2832,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         if (townTicket) {
             await loadPortalWorld();
             if (scene.isDisposed) return scene;
-            await Promise.all([preparePortalTownMaterials(world.meshes), emitters.prepareBeforeSession()]);
+            await Promise.all([Promise.resolve(environment && environment.ready).then(function () {
+                if (!scene.isDisposed) return preparePortalDepthVariants(engine, world.meshes, dedicatedLaunch);
+            }), emitters.prepareBeforeSession()]);
             if (scene.isDisposed) return scene;
         }
         setTimeout(function () {
