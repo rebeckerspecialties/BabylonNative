@@ -5,7 +5,6 @@
 #include "../../../Plugins/NativeXr/Source/Constants.h"
 #include "../../../Plugins/NativeXr/Source/XRRigidTransform.h"
 #include "../../../Plugins/NativeXr/Source/XRReferenceSpace.h"
-#include "../../../Plugins/NativeXr/Source/XRView.h"
 #include "../../../Plugins/NativeXr/Source/XRViewerPose.h"
 
 #include <gtest/gtest.h>
@@ -91,15 +90,13 @@ TEST(NativeXrReferenceSpace, MissingAndIdentityOffsetsLeaveNativePosesUnchanged)
 TEST(NativeXrReferenceSpace, RetainedEyeViewsMaterializeIndependentSnapshots)
 {
     RunReferenceSpaceTest([](Napi::Env env) {
-        Babylon::XRView::Initialize(env);
-        auto ctor = env.Global().Get("XRView").As<Napi::Function>();
-        auto left = ctor.New({}), right = ctor.New({});
-        auto matrix = Babylon::IDENTITY_MATRIX;
-        xr::Space source{{{-0.032f, 0, 0}, {}}};
-        Babylon::XRView::Unwrap(left)->Update(0, matrix, source, false, {});
-        source.Pose.Position.X = 0.032f;
-        matrix[8] = 0.13f;
-        Babylon::XRView::Unwrap(right)->Update(1, matrix, source, false, {});
+        const auto create = Babylon::XRViewerPose::Initialize(env);
+        auto eyes = MakeEyes();
+        eyes[1].ProjectionMatrix[8] = 0.13f;
+        const auto pose = Babylon::XRViewerPose::New(env, create, eyes, {}, true, {}, {});
+        eyes.clear();
+        const auto views = pose.Get("views").As<Napi::Array>();
+        const auto left = views.Get(uint32_t{0}).As<Napi::Object>(), right = views.Get(uint32_t{1}).As<Napi::Object>();
         auto projection = left.Get("projectionMatrix").As<Napi::Float32Array>();
         auto transform = left.Get("transform").As<Napi::Object>();
         EXPECT_TRUE(projection.StrictEquals(left.Get("projectionMatrix")));
@@ -115,7 +112,6 @@ TEST(NativeXrReferenceSpace, RetainedEyeViewsMaterializeIndependentSnapshots)
 TEST(NativeXrReferenceSpace, ViewerPoseKeepsItsOwnTransformAndFrozenEyeList)
 {
     RunReferenceSpaceTest([](Napi::Env env) {
-        Babylon::XRView::Initialize(env);
         const auto create = Babylon::XRViewerPose::Initialize(env);
         const auto eyes = MakeEyes();
         const xr::Space head{{{1, 0, 0}, {}}};
@@ -157,7 +153,6 @@ TEST(NativeXrReferenceSpace, ViewerPoseKeepsItsOwnTransformAndFrozenEyeList)
 TEST(NativeXrReferenceSpace, ViewerPoseCannotBeConstructedOrForgedFromScript)
 {
     RunReferenceSpaceTest([](Napi::Env env) {
-        Babylon::XRView::Initialize(env);
         const auto create = Babylon::XRViewerPose::Initialize(env);
         env.Global().Set("pose", Babylon::XRViewerPose::New(env, create, MakeEyes(), {}, true, {}, {}));
         EXPECT_EQ(Napi::Eval(env, R"JS(
@@ -202,13 +197,11 @@ TEST(NativeXrReferenceSpace, ViewerPoseCannotBeConstructedOrForgedFromScript)
 
 // What one XR frame costs in native wrappers (each has a finalizer) when the pose is read
 // the way Babylon.js's WebXRCamera reads it.
-TEST(NativeXrReferenceSpace, ViewerPoseCreatesOneWrapperPerViewAndPerTransformRead)
+TEST(NativeXrReferenceSpace, ViewerPoseNeedsNativeWrappersOnlyForReadTransforms)
 {
     RunReferenceSpaceTest([](Napi::Env env) {
-        Babylon::XRView::Initialize(env);
-        const auto create = Babylon::XRViewerPose::Initialize(env);
         Napi::Eval(env, R"JS(
-            var wrappers = { XRView: 0, XRRigidTransform: 0 };
+            var wrappers = { XRRigidTransform: 0 };
             (function (global) {
                 Object.keys(wrappers).forEach(function (name) {
                     var Native = global[name];
@@ -218,12 +211,14 @@ TEST(NativeXrReferenceSpace, ViewerPoseCreatesOneWrapperPerViewAndPerTransformRe
                 });
             })(this);
         )JS", "count-wrappers.js");
+        const auto create = Babylon::XRViewerPose::Initialize(env);
         const auto count = [env](const char* name) {
             return env.Global().Get("wrappers").As<Napi::Object>().Get(name).ToNumber().Int32Value();
         };
         env.Global().Set("pose", Babylon::XRViewerPose::New(env, create, MakeEyes(), xr::Space{}, true, {}, {}));
-        EXPECT_EQ(count("XRView"), 2);
-        EXPECT_EQ(count("XRRigidTransform"), 1);
+        EXPECT_EQ(count("XRRigidTransform"), 0);
+        Napi::Eval(env, "pose.views[1].projectionMatrix[0]; pose.views[0].eye", "projection-only.js");
+        EXPECT_EQ(count("XRRigidTransform"), 0);
         const auto readLikeWebXRCamera = R"JS(
             (function () {
                 var sum = pose.emulatedPosition ? 1 : 0;
@@ -238,9 +233,31 @@ TEST(NativeXrReferenceSpace, ViewerPoseCreatesOneWrapperPerViewAndPerTransformRe
         for (int read = 0; read < 2; ++read)
         {
             Napi::Eval(env, readLikeWebXRCamera, "read-like-webxr-camera.js");
-            EXPECT_EQ(count("XRView"), 2);
             EXPECT_EQ(count("XRRigidTransform"), 3);
         }
+    });
+}
+
+TEST(NativeXrReferenceSpace, RetainedViewsCannotBeRebrandedForAnotherSessionOrFrame)
+{
+    RunReferenceSpaceTest([](Napi::Env env) {
+        const auto create = Babylon::XRViewerPose::Initialize(env);
+        const auto current = create.Get("currentEye").As<Napi::Function>();
+        const auto session = Napi::Object::New(env), other = Napi::Object::New(env);
+        const auto pose = Babylon::XRViewerPose::New(env, create, MakeEyes(), {}, true, session, {}, 81);
+        const auto views = pose.Get("views").As<Napi::Array>();
+        const auto right = views.Get(uint32_t{1}).As<Napi::Object>();
+        const auto index = [&](Napi::Value view, Napi::Value brand, double serial) {
+            return current.Call({view, brand, Napi::Number::New(env, serial)}).As<Napi::Number>().Int32Value();
+        };
+        EXPECT_EQ(index(right, session, 81), 1);
+        EXPECT_EQ(index(right, other, 81), -1);
+        EXPECT_EQ(index(right, session, 82), -1);
+        EXPECT_EQ(index(Napi::Eval(env, "Object.create(XRView.prototype)", "forged-view.js"), session, 81), -1);
+        auto projection = right.Get("projectionMatrix").As<Napi::Float32Array>();
+        EXPECT_EQ(projection.ArrayBuffer().ByteLength(), 16 * sizeof(float));
+        projection[12] = 100;
+        EXPECT_FLOAT_EQ(right.Get("transform").As<Napi::Object>().Get("matrix").As<Napi::Float32Array>()[12], 0.032f);
     });
 }
 
@@ -392,7 +409,6 @@ TEST(NativeXrReferenceSpace, DroppedInversePairsAndPosesAreCollected)
         GTEST_SKIP() << "JavaScriptCore's synchronous test collector is unavailable";
     }
     RunReferenceSpaceTest([collect](Napi::Env env) {
-        Babylon::XRView::Initialize(env);
         const auto create = Babylon::XRViewerPose::Initialize(env);
         constexpr size_t rounds = 64;
         std::vector<Napi::ObjectReference> transforms, inverses, views;

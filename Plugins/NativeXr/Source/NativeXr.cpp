@@ -16,7 +16,6 @@
 #include "XRGPUSubImage.h"
 #include "XRProjectionLayer.h"
 #include "XRRigidTransform.h"
-#include "XRView.h"
 #include "XRViewerPose.h"
 #include "XRPose.h"
 #include "XRRay.h"
@@ -57,7 +56,6 @@ namespace Babylon
             XRWebGLBinding::Initialize(env);
             XRWebGLLayer::Initialize(env);
             XRRigidTransform::Initialize(env);
-            XRView::Initialize(env);
             const auto createViewerPose = XRViewerPose::Initialize(env);
             XRPose::Initialize(env);
             XRReferenceSpace::Initialize(env);

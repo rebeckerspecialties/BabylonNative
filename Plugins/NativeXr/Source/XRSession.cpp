@@ -12,7 +12,6 @@
 #include "XRWebGLLayer.h"
 #include "XRProjectionLayer.h"
 #include "XRRigidTransform.h"
-#include "XRView.h"
 #include "XRViewerPose.h"
 #include "XRPose.h"
 #include "XRRay.h"
@@ -525,10 +524,9 @@ namespace Babylon
             return m_inAnimationCallback && m_jsXRFrame.Value().StrictEquals(frame);
         }
 
-        bool XRSession::IsCurrentView(const Napi::Object& view) const
+        int32_t XRSession::CurrentEye(const Napi::Object& view) const
         {
-            auto* nativeView = XRView::Unwrap(view);
-            return m_inAnimationCallback && nativeView && nativeView->BelongsTo(m_renderStateFrame.lock());
+            return m_inAnimationCallback ? m_xrFrame.CurrentEye(view, m_renderStateFrame.lock()) : -1;
         }
 
         bool XRSession::IsProjectionLayerActive(const Babylon::XRProjectionLayer& layer) const

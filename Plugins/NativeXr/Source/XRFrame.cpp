@@ -9,7 +9,6 @@
 #include "XRWebGLBinding.h"
 #include "XRWebGLLayer.h"
 #include "XRRigidTransform.h"
-#include "XRView.h"
 #include "XRViewerPose.h"
 #include "XRPose.h"
 #include "XRRay.h"
@@ -84,6 +83,7 @@ namespace Babylon
             if (m_frame != frame)
             {
                 m_viewerPoses.Clear();
+                ++m_serial;
             }
             m_frame = frame;
 
@@ -197,7 +197,8 @@ namespace Babylon
             std::optional<xr::Pose> inverse;
             if (referenceSpace && (referenceSpace->HasOffset() || referenceSpace->IsViewer()))
                 inverse = InvertPose(referenceSpace->OriginInNativeFrame(ViewerOrigin()));
-            const auto pose = XRViewerPose::New(info.Env(), m_createViewerPose.Value(), m_frame, inverse);
+            const auto pose = XRViewerPose::New(info.Env(), m_createViewerPose.Value(), m_frame->Views, m_frame->ViewerSpace,
+                m_frame->IsTracking, m_sessionBrand.Value(), inverse, m_serial);
             m_viewerPoses.Insert(space, pose);
             return pose;
         }

@@ -17,7 +17,18 @@ namespace Babylon
             void Update(const Napi::Env& env, const std::shared_ptr<const xr::System::Session::Frame>& frame, double timestamp);
             void SetPoseAccess(bool active) { m_poseAccess = active; }
             // The pose factory returned by XRViewerPose::Initialize for this environment.
-            void SetViewerPoseFactory(const Napi::Function& create) { m_createViewerPose = Napi::Persistent(create); }
+            void SetViewerPoseFactory(const Napi::Function& create)
+            {
+                m_createViewerPose = Napi::Persistent(create);
+                m_currentEye = Napi::Persistent(create.Get("currentEye").As<Napi::Function>());
+                m_sessionBrand = Napi::Persistent(Napi::Object::New(create.Env()));
+            }
+            int32_t CurrentEye(const Napi::Object& view, const std::shared_ptr<const xr::System::Session::Frame>& frame) const
+            {
+                if (!frame || m_frame != frame)
+                    return -1;
+                return m_currentEye.Value().Call({view, m_sessionBrand.Value(), Napi::Number::New(view.Env(), m_serial)}).As<Napi::Number>().Int32Value();
+            }
             Napi::Promise CreateNativeAnchor(const Napi::CallbackInfo& info, xr::Pose pose, xr::NativeTrackablePtr nativeTrackable);
             Napi::Value DeclareNativeAnchor(const Napi::Env& env, xr::NativeAnchorPtr nativeAnchor);
 
@@ -36,6 +47,9 @@ namespace Babylon
         private:
             std::shared_ptr<const xr::System::Session::Frame> m_frame{};
             Napi::FunctionReference m_createViewerPose{};
+            Napi::FunctionReference m_currentEye{};
+            Napi::ObjectReference m_sessionBrand{};
+            double m_serial{};
             XRViewerPoseCache m_viewerPoses{};
             std::vector<Napi::ObjectReference> m_trackedAnchors{};
             std::vector<Napi::ObjectReference> m_pendingAnchors{};
