@@ -118,6 +118,18 @@ test("stereo GT-VBAO retains a two-by-two geometry footprint without resizing co
     assert.deepEqual(sizes, [[600, 600], [1, 1]]);
 });
 
+test("only a private stereo AO buffer excludes blended geometry", () => {
+    const eyes = [eye(100, 100), eye(100, 100)];
+    for (const [views, ratio, excluded] of [[eyes, 0.3, true], [eyes.slice(0, 1), 0.3, false], [eyes, undefined, false]]) {
+        const { scene } = fixture();
+        const renderer = context.createPortalAoGeometryRenderer(scene, { rigCameras: views }, ratio);
+        assert.equal(renderer.renderTransparentMeshes === false, excluded);
+        renderer.renderTransparentMeshes = true;
+        assert.equal(context.createPortalAoGeometryRenderer(scene, { rigCameras: eyes }, 0.3), renderer);
+        assert.equal(renderer.renderTransparentMeshes, true);
+    }
+});
+
 test("one view and denser AO grids retain the original geometry detail", () => {
     for (const [views, ratio] of [[1, 0.3], [2, 0.5], [2, 1], [2, undefined]]) {
         const { scene, calls } = fixture();

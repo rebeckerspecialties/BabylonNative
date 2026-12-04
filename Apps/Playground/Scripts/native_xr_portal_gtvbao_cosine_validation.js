@@ -146,6 +146,26 @@ fn portalCutoutCoverage(uv: vec2f) -> f32 {
 }
 `;
     var cutoutLiteral = cutoutVisibility.toFixed(4);
+    // The private RGBA8 town-color pass contains the PBR shader's display
+    // values unless a later image-processing pass owns the transfer function.
+    // Visibility attenuates light, not encoded display values.
+    var combineWrite = /fragmentOutputs\.color\s*=\s*sceneColor\s*\*\s*ssaoColor;/;
+    if (combine.split(combineWrite).length !== 2) throw new Error("Missing portal AO combine output.");
+    combine = combine.replace(fragmentEntry, `
+uniform portalSourceInGammaSpace: f32;
+#if USE_EXACT_SRGB_CONVERSIONS
+#include<helperFunctions>
+#endif
+@fragment`).replace(combineWrite, `
+if (uniforms.portalSourceInGammaSpace > 0.5 && ssaoColor.r > 0.0 && ssaoColor.r < 1.0) {
+#if USE_EXACT_SRGB_CONVERSIONS
+    sceneColor = vec4f(toGammaSpaceExact(toLinearSpaceExact(sceneColor.rgb) * ssaoColor.r), sceneColor.a);
+    ssaoColor = vec4f(vec3f(1.0), ssaoColor.a);
+#else
+    ssaoColor = vec4f(vec3f(pow(ssaoColor.r, 1.0 / 2.2)), ssaoColor.a);
+#endif
+}
+$&`);
     // Plain bilinear magnification spreads AO across silhouettes. Each pixel
     // instead blends only the AO texels whose surface contains it. That costs
     // ten texture loads per screen pixel; "bilinear" keeps the published read.
@@ -684,6 +704,8 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         // from the canvas aspect and camera.fov, not the current XR eye.
         ssao.onBeforeRenderObservable.add(bindReconstruction);
         combinePass.onApplyObservable.add(function (effect) {
+            var config = scene.imageProcessingConfiguration;
+            effect.setFloat("portalSourceInGammaSpace", retainEyeColor && !(config.isEnabled && config.applyByPostProcess) ? 1 : 0);
             bindGeometryInputs(effect, surfaceAwareUpsample);
             if (!surfaceAwareUpsample) return;
             // The published combine effect declares no such sampler, and the engine
