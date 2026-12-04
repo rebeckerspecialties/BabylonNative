@@ -218,8 +218,7 @@ fn portalSurfaceAo(uv: vec2f) -> f32 {
     let position = portalViewPosition((vec2f(depthPixel) + 0.5) / vec2f(depthDimensions), depth, depthSign);
     let fraction = coordinate - floor(coordinate);
     let tolerance = ${planeTolerance} + 0.004 * depth;
-    var sum = 0.0;
-    var weight = 0.0;
+    var occlusion = 0.0;
     for (var i = 0; i < 4; i++) {
         let corner = vec2i(i & 1, i >> 1);
         let pixel = clamp(base + corner, vec2i(0), dimensions - 1);
@@ -229,12 +228,11 @@ fn portalSurfaceAo(uv: vec2f) -> f32 {
         let tapPosition = portalViewPosition((vec2f(pixel) + 0.5) / size, tapDepth, depthSign);
         let bilinear = mix(vec2f(1.0) - fraction, fraction, vec2f(corner));
         if (abs(dot(geometry.xyz, position - tapPosition)) > tolerance) { continue; }
-        let tapWeight = bilinear.x * bilinear.y + 1e-3;
-        sum += tapWeight * ao[i];
-        weight += tapWeight;
+        occlusion += bilinear.x * bilinear.y * (1.0 - ao[i]);
     }
-    // A surface too small to exist at AO resolution receives no occlusion.
-    return select(1.0, sum / max(weight, 1e-6), weight > 0.0);
+    // Missing support means no known occluder. Renormalizing a lone surviving
+    // tap lets even a zero-area neighbor darken the entire receiver.
+    return 1.0 - occlusion;
 }
 fn portalUpsampleAo(uv: vec2f) -> f32 {
     let coverage = portalCutoutCoverage(uv);

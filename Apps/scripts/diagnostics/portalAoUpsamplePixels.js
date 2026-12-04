@@ -36,7 +36,8 @@
         const pipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
         const sampler = device.createSampler({ addressModeU: "repeat", addressModeV: "mirror-repeat" });
         let count = 0;
-        for (const [w, h, neutral] of [
+        for (const [w, h, neutral, loneNeighbor] of [
+            [2, 1, false, true],
             [1, 1, false],
             [1, 5, false],
             [4, 1, false],
@@ -57,6 +58,12 @@
             const geom = Uint8Array.from({ length: w * h * 4 }, (_, k) =>
                 k % 4 === 2 ? ((k >> 2) % 5 === 3 ? 0 : 255) : k % 4 === 3 ? 128 : 0,
             );
+            if (loneNeighbor) {
+                // At the first texel center the only valid geometry tap is its
+                // black neighbor with zero weight. It must cause no darkening.
+                geom[2] = 0;
+                ao[1] = 0;
+            }
             const index = (x, y) => Math.max(0, Math.min(h - 1, y)) * w + Math.max(0, Math.min(w - 1, x));
             try {
                 const output = device.createBuffer({ size, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE });
@@ -89,20 +96,17 @@
                             cy = y / 4 - 0.5,
                             bx = Math.floor(cx),
                             by = Math.floor(cy);
-                        let sum = 0,
-                            weights = 0;
+                        let expected = 1;
                         if (depths[index(Math.floor(x / 4), Math.floor(y / 4))] === 128) {
                             for (let j = 0; j < 2; j++)
                                 for (let i = 0; i < 2; i++) {
                                     const k = index(bx + i, by + j);
                                     if (!geom[k * 4 + 2]) continue;
-                                    const weight = (i ? cx - bx : 1 - cx + bx) * (j ? cy - by : 1 - cy + by) + 0.001;
-                                    sum += (ao[k] / 255) * weight;
-                                    weights += weight;
+                                    const weight = (i ? cx - bx : 1 - cx + bx) * (j ? cy - by : 1 - cy + by);
+                                    expected -= (1 - ao[k] / 255) * weight;
                                 }
                         }
-                        const expected = weights ? sum / weights : 1,
-                            actual = result[y * grid[0] + x];
+                        const actual = result[y * grid[0] + x];
                         if (!(Math.abs(expected - actual) < 0.00001)) throw Error([w, h, x, y, expected, actual].join(","));
                         count++;
                     }
