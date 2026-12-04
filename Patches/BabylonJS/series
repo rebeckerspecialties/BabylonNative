@@ -31,3 +31,5 @@
 0027-reuse-single-buffer-bind-groups.patch
 0028-match-geometry-color-projection.patch
 0029-async-recurring-mesh-pipelines.patch
+0030-prewarm-requested-blend-state.patch
+0031-prepare-projection-view-draw-contexts.patch

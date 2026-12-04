@@ -11,6 +11,36 @@ function observable() {
     return { add, addOnce: add, tick: () => callback?.() };
 }
 
+test("private glow warmup waits for the opposite winding and keeps live blend, buffers and depth unchanged", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    for (const winding of [1, 2, null]) {
+        const onAfterComposeObservable = observable(), effect = {}, error = Error("glow pipeline failed");
+        const layer = { _mergeDrawWrapper: [{ effect }], _options: { alphaBlendingMode: 1 }, _vertexBuffers: {}, _indexBuffer: {} };
+        const seen = [];
+        const engine = { depthCullingState: { frontFace: winding }, _colorFormat: "rgba8unorm", _depthTextureFormat: "depth24plus-stencil8", currentSampleCount: 1,
+            createRenderPipelineAsync(spec) { seen.push(spec); return [winding === 1 ? Promise.reject(error) : Promise.resolve()]; } };
+        const warm = ctx.preparePortalGlowWinding(engine, { _thinEffectLayer: layer, onAfterComposeObservable });
+        onAfterComposeObservable.tick();
+        if (winding === 1) await assert.rejects(warm.finish(), e => e === error); else await warm.finish();
+        assert.equal(seen.length, winding ? 1 : 0);
+        if (winding) {
+            const [spec] = seen;
+            assert.equal(spec.frontFace, winding === 1 ? 2 : 1);
+            assert.equal(spec.effect, effect);
+            assert.equal(spec.alphaMode, 1);
+            assert.equal(spec.mesh.geometry.getVertexBuffers(), layer._vertexBuffers);
+            assert.equal(spec.mesh.geometry.getIndexBuffer(), layer._indexBuffer);
+            assert.equal(spec.depthStencilFormat, engine._depthTextureFormat);
+            assert.ok(!spec.depthWrite && !spec.depthTest && !spec.cullEnabled && !spec.stencilEnabled);
+        }
+        assert.equal(engine.depthCullingState.frontFace, winding);
+        warm.dispose();
+        onAfterComposeObservable.tick();
+        assert.equal(seen.length, winding ? 1 : 0);
+    }
+});
+
 test("town readiness waits for each visible geometry variant, even with a shared material", async () => {
     const ctx = vm.createContext({});
     vm.runInContext(source, ctx);
@@ -33,6 +63,106 @@ test("town readiness waits for each visible geometry variant, even with a shared
     const error = Error("town material compilation failed");
     await assert.rejects(ctx.preparePortalTownMaterials([{ ...a, material: { forceCompilationAsync: () => Promise.reject(error) } }]), e => e === error);
 });
+
+test("prepares both depth keys before a dedicated render loop without lending the depth state to async callbacks", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    const engine = { isWebGPU: true, reversed: false, activeRenderLoops: [], depthCullingState: { depthFunc: 123 },
+        set useReverseDepthBuffer(value) { this.reversed = value; this.depthCullingState.depthFunc = value ? 518 : 515; },
+        get useReverseDepthBuffer() { return this.reversed; },
+        getDepthFunction() { return this.depthCullingState.depthFunc; } };
+    for (const reject of [false, true]) {
+        const seen = [], error = Error("compilation failed");
+        const mesh = { isVisible: true, geometry: {}, material: { forceCompilationAsync() {
+            const reversed = engine.useReverseDepthBuffer;
+            seen.push(reversed);
+            return Promise.resolve().then(() => {
+                assert.equal(engine.useReverseDepthBuffer, false);
+                if (reversed && reject) throw error;
+            });
+        } } };
+        const result = ctx.preparePortalDepthVariants(engine, [mesh], true);
+        if (reject) await assert.rejects(result, cause => cause === error);
+        else await result;
+        assert.deepEqual(seen, [false, true]);
+        assert.equal(engine.useReverseDepthBuffer, false);
+        assert.equal(engine.depthCullingState.depthFunc, 123);
+    }
+});
+
+test("never changes the depth convention of a running engine, flat launch, or already-reversed engine", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    for (const [dedicated, webgpu, busy, reversed] of [[false, true, false, false], [true, false, false, false], [true, true, true, false], [true, true, false, true]]) {
+        const seen = [];
+        const engine = Object.freeze({ isWebGPU: webgpu, activeRenderLoops: busy ? [() => {}] : [], useReverseDepthBuffer: reversed });
+        await ctx.preparePortalDepthVariants(engine, [{ geometry: {}, isVisible: true, material: { forceCompilationAsync() { seen.push(engine.useReverseDepthBuffer); } } }], dedicated);
+        assert.deepEqual(seen, [reversed]);
+    }
+});
+
+for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "queue rejects", "running loop", "live target"]) {
+    test("pre-session stereo passes: " + mode, async () => {
+        const eyes = [{ outputRenderTarget: mode === "live target" ? {} : null }, { outputRenderTarget: null }];
+        const camera = { rigCameras: eyes, _updateNumberOfRigCameras: n => assert.equal(n, 2) };
+        const engine = { isWebGPU: true, activeRenderLoops: mode === "running loop" ? [() => {}] : [],
+            useReverseDepthBuffer: false, getDepthFunction: () => 515, depthCullingState: { depthFunc: 515 },
+            beginFrame: () => ++begins, endFrame: () => ++ends,
+            _device: { queue: { onSubmittedWorkDone: async () => { ++fences; if (mode === "queue rejects") throw error; } } } };
+        const scene = { getEngine: () => engine, activeCamera: {}, skipFrustumClipping: false, onDisposeObservable: observable() };
+        const manager = { onXRSessionEnded: observable() }, contexts = [], retired = [];
+        const original = scene.activeCamera, originalTarget = eyes[0].outputRenderTarget;
+        const error = Error(mode);
+        let begins = 0, ends = 0, fences = 0, creates = 0, disposals = 0, callback;
+        const ctx = vm.createContext({ setTimeout: cb => cb(), BABYLON: { ObjectRenderer: class {
+            dispose() { retired.push(this); }
+        }, RenderTargetTexture: class {
+            constructor(_name, _size, _scene, options) { ++creates; contexts.push(options.existingObjectRenderer); } dispose() { ++disposals; }
+        } } });
+        vm.runInContext(source, ctx);
+        const result = ctx.preparePortalStereoPasses(scene, camera, async () => {
+            assert.equal(scene.activeCamera, camera);
+            assert.notEqual(eyes[0].outputRenderTarget, eyes[1].outputRenderTarget);
+            assert.ok(scene.skipFrustumClipping && engine.useReverseDepthBuffer);
+            if (mode === "prepare rejects") throw error;
+            return { onAfterRenderObservable: { add(fn) { callback = fn; return { remove() { callback = undefined; } }; } } };
+        }, () => {
+            if (mode === "draw throws") throw error;
+            // A left-eye-only warmup cannot satisfy the readiness barrier.
+            for (const eye of mode === "single eye" || begins === 1 ? eyes.slice(0, 1) : eyes) {
+                scene.activeCamera = eye;
+                callback();
+            }
+            scene.activeCamera = camera;
+        }, manager);
+        if (mode.includes("throws") || mode.includes("rejects")) await assert.rejects(result, e => e === error);
+        else assert.equal(await result, mode === "ready");
+        assert.equal(begins, ends);
+        assert.equal(creates, disposals);
+        if (mode === "ready") {
+            assert.equal(ends, 3);
+            assert.equal(fences, 1);
+            assert.equal(retired.length, 0);
+            assert.equal(manager._takePreparedProjectionRenderer("none"), undefined);
+            assert.equal(manager._takePreparedProjectionRenderer("right"), contexts[1]);
+            assert.equal(manager._takePreparedProjectionRenderer("right"), undefined);
+            assert.equal(manager._takePreparedProjectionRenderer("left"), contexts[0]);
+            assert.notEqual(contexts[0], contexts[1]);
+        }
+        manager.onXRSessionEnded.tick();
+        scene.onDisposeObservable.tick();
+        assert.equal(manager._takePreparedProjectionRenderer, undefined);
+        assert.deepEqual(retired, contexts);
+        if (mode === "single eye") assert.equal(ends, 16);
+        if (mode === "running loop" || mode === "live target") assert.equal(creates, 0);
+        assert.equal(callback, undefined);
+        assert.equal(scene.activeCamera, original);
+        assert.equal(scene.skipFrustumClipping, false);
+        assert.equal(engine.useReverseDepthBuffer, false);
+        assert.equal(eyes[0].outputRenderTarget, originalTarget);
+        assert.equal(eyes[1].outputRenderTarget, null);
+    });
+}
 
 for (const mode of ["consume", "late cancellation", "early disposal", "failed load"]) {
     test("detached portal container: " + mode, async () => {
@@ -122,12 +252,18 @@ for (const placedAt of [0, 1, 3]) {
 }
 
 test("pre-session emitter preparation shares parses with a queued frame and waits without starting playback", async () => {
-    const ctx = vm.createContext({});
+    const ctx = vm.createContext({ BABYLON: { Constants: { RENDERPASS_MAIN: 0 } } });
     vm.runInContext(source, ctx);
-    const calls = [], ready = [], starts = [], after = observable();
-    const queue = ctx.createPortalEmitterQueue({ onAfterRenderObservable: after }, i => {
+    const calls = [], ready = [], starts = [], effects = [], after = observable();
+    let lastTextureReady = false;
+    const engine = { currentRenderPassId: 9 };
+    const queue = ctx.createPortalEmitterQueue({ onAfterRenderObservable: after, getEngine: () => engine }, i => {
         calls.push(i);
-        return new Promise(resolve => ready[i] = () => resolve({ start() { starts.push([i, this.emitter]); } }));
+        return new Promise(resolve => ready[i] = () => resolve({
+            getClassName: () => "ParticleSystem",
+            isReady() { assert.equal(engine.currentRenderPassId, 0); effects.push([i, this.emitter]); return i !== 0 || lastTextureReady; },
+            start() { starts.push([i, this.emitter]); }
+        }));
     }, assert.fail);
     queue.prepare();
     const preparing = queue.prepareBeforeSession(), repeated = queue.prepareBeforeSession();
@@ -136,10 +272,49 @@ test("pre-session emitter preparation shares parses with a queued frame and wait
     assert.deepEqual(calls, [0, 1, 2]);
     for (const i of [2, 0, 1]) ready[i]();
     await Promise.all([preparing, repeated]);
+    const origins = ["top", "left", "right"];
+    assert.equal(queue.prepareEffects(origins), false);
+    assert.deepEqual(effects, [[0, "top"], [1, "left"], [2, "right"]]);
+    lastTextureReady = true;
+    assert.equal(queue.prepareEffects(origins), true);
+    assert.equal(engine.currentRenderPassId, 9);
     assert.deepEqual(starts, []);
     queue.place(["top", "left", "right"]);
     queue.place([]);
     assert.deepEqual(starts, [[0, "top"], [1, "left"], [2, "right"]]);
+});
+
+test("private particle draws share only the texture and retain the live effect after the scratch pass retires", async () => {
+    const texture = {}, engine = { currentRenderPassId: 9 }, scene = { getEngine: () => engine };
+    let active = 0, allocations = 0, disposals = 0, failure;
+    const preview = { isReady: () => true, getActiveCount: () => active, start: n => assert.equal(n, 0),
+        dispose(disposeTexture) { assert.equal(disposeTexture, false); ++disposals; } };
+    const ctx = vm.createContext({ BABYLON: { Constants: { RENDERPASS_MAIN: 0 }, GPUParticleSystem: {
+        Parse(def, owner, root, stopped, count) {
+            assert.deepEqual([owner, root, stopped, count], [scene, "", true, 8]);
+            assert.deepEqual(def, { activeParticleCount: 8, randomTextureSize: 32 });
+            ++allocations;
+            return preview;
+        }
+    } } });
+    vm.runInContext(source, ctx);
+    const live = { getClassName: () => "GPUParticleSystem", particleTexture: texture, updateInAnimate: true,
+        serialize: () => ({ textureName: "flare", texture: {}, activeParticleCount: 2048 }),
+        isReady() { assert.equal(engine.currentRenderPassId, 0); if (failure) throw failure; return true; },
+        start: assert.fail };
+    const q = ctx.createPortalEmitterQueue(scene, async i => i === 1 ? live : null, assert.fail);
+    await q.prepareBeforeSession();
+    assert.equal(q.prepareEffects(["top", "left", "right"]), false);
+    active = 1;
+    assert.equal(q.prepareEffects(["top", "left", "right"]), true);
+    assert.equal(preview.particleTexture, texture);
+    assert.equal(preview.emitter, "left");
+    failure = Error("not ready");
+    assert.throws(() => q.prepareEffects([]), e => e === failure);
+    assert.equal(engine.currentRenderPassId, 9);
+    q.releasePreviews();
+    q.releasePreviews();
+    assert.deepEqual([allocations, disposals], [1, 1]);
 });
 
 test("a late particle parse cannot start when its scene has been disposed", async () => {

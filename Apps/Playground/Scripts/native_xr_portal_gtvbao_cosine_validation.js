@@ -805,6 +805,27 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         var composite = [chain[chain.length - 1]];
         composite[0].alphaMode = BABYLON.Constants.ALPHA_MULTIPLY;
         var preparedEye = null, preparedFrame = -1;
+        var requested = false;
+        function prepareComposite() {
+            if (requested || !engine.createRenderPipelineAsync) return;
+            var target = original.inputTexture, visibility = chain[1].inputTexture;
+            if (!target || !target.texture || !target.texture._hardwareTexture || !visibility || !visibility.texture ||
+                !manager._vertexBuffers || !manager._indexBuffer || !composite[0].isReady()) return;
+            requested = true;
+            // Use the actual post-process quad and eye color target. A different
+            // layout, blend mode or sample count would warm an unused pipeline.
+            var geometry = { getVertexBuffers: function () { return manager._vertexBuffers; },
+                getIndexBuffer: function () { return manager._indexBuffer; } };
+            var warn = function (error) { console.warn("Portal AO composite prewarm failed:", error); };
+            try {
+                Promise.all(engine.createRenderPipelineAsync({
+                    mesh: { geometry: geometry }, effect: composite[0].getEffect(),
+                    colorFormat: target.texture._hardwareTexture.format, depthStencilFormat: "depth24plus-stencil8",
+                    sampleCount: target.samples, frontFace: 2, cullEnabled: false, depthTest: false, depthWrite: false,
+                    alphaMode: composite[0].alphaMode, textures: { geometrySampler: visibility.texture }
+                })).catch(warn);
+            } catch (error) { warn(error); }
+        }
         scene.onAfterRenderTargetsRenderObservable.add(function () {
             var eye = scene.activeCamera;
             preparedEye = null;
@@ -813,6 +834,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             // Stop after writing the filtered visibility to the combine's input.
             // The scene has not started drawing to its multisampled depth attachment.
             manager.directRender(chain, eye.outputRenderTarget.renderTarget, true, 0, 0, false, chain.length - 1);
+            prepareComposite();
             preparedEye = eye;
             preparedFrame = scene.getFrameId();
         });

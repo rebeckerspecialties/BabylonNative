@@ -284,7 +284,7 @@ function preparePortalDrawBindings(scene, root, meshes, eye) {
 
 // Prepare emitters stopped. With no dedicated loading phase, spread the parses across frames.
 function createPortalEmitterQueue(scene, load, reportError) {
-    var pending = [], loads = [], emitters, next = 0, scheduled;
+    var pending = [], loads = [], previews = [], emitters, next = 0, scheduled;
     function activate(index) {
         var system = pending[index];
         if (system && emitters && !scene.isDisposed) {
@@ -320,6 +320,41 @@ function createPortalEmitterQueue(scene, load, reportError) {
         prepareBeforeSession: function () {
             next = 3;
             return Promise.all([loadOnce(0), loadOnce(1), loadOnce(2)]);
+        },
+        prepareEffects: function (origins) {
+            var engine = scene.getEngine(), savedPass = engine.currentRenderPassId, ready = true;
+            try {
+                // The temporary target releases its draw wrappers. Retain the real gradient variant on the main pass.
+                engine.currentRenderPassId = BABYLON.Constants.RENDERPASS_MAIN;
+                for (var i = 0; i < pending.length; ++i) {
+                    var system = pending[i];
+                    if (!system) continue;
+                    system.emitter = origins[i];
+                    if (!system.isReady()) { ready = false; continue; }
+                    if (system.getClassName() !== "GPUParticleSystem") continue;
+                    if (!previews[i]) {
+                        // Exercise the real particle vertex layout and blend state without advancing the visible effect.
+                        var definition = system.serialize(false);
+                        delete definition.textureName;
+                        delete definition.texture;
+                        definition.activeParticleCount = 8;
+                        definition.randomTextureSize = 32;
+                        var preview = previews[i] = BABYLON.GPUParticleSystem.Parse(definition, scene, "", true, 8);
+                        preview.particleTexture = system.particleTexture;
+                        preview.updateInAnimate = system.updateInAnimate;
+                        preview.emitter = origins[i];
+                        preview.start(0);
+                    }
+                    if (!previews[i].isReady() || !previews[i].getActiveCount()) ready = false;
+                }
+            } finally {
+                engine.currentRenderPassId = savedPass;
+            }
+            return ready;
+        },
+        releasePreviews: function () {
+            for (var preview of previews) if (preview) preview.dispose(false);
+            previews.length = 0;
         },
         place: function (origins) {
             if (emitters || scene.isDisposed) return;
@@ -372,6 +407,116 @@ async function preparePortalTownMaterials(meshes) {
         }
     }
     await Promise.all(compilation);
+}
+
+// The dedicated launcher has not published its scene or started a render loop.
+// Prepare both global shader keys; the XR layer still decides the actual depth convention.
+async function preparePortalDepthVariants(engine, meshes, dedicated) {
+    await preparePortalTownMaterials(meshes);
+    if (!dedicated || !engine.isWebGPU || engine.useReverseDepthBuffer || engine.activeRenderLoops.length) return;
+    var depth = engine.getDepthFunction(), work;
+    try {
+        engine.useReverseDepthBuffer = true;
+        work = preparePortalTownMaterials(meshes);
+    } finally {
+        engine.useReverseDepthBuffer = false;
+        engine.depthCullingState.depthFunc = depth;
+    }
+    await work;
+}
+
+// A private RTT and a projection view can use opposite front faces for the same glow quad.
+function preparePortalGlowWinding(engine, glow) {
+    var task, failure;
+    var hook = glow.onAfterComposeObservable.addOnce(function () {
+        var layer = glow._thinEffectLayer;
+        var effect = layer._mergeDrawWrapper[0].effect;
+        var winding = engine.depthCullingState.frontFace; // Babylon WebGPU: 1 = CCW, 2 = CW.
+        if (!engine.createRenderPipelineAsync || !effect || (winding !== 1 && winding !== 2)) return;
+        var geometry = { getVertexBuffers: () => layer._vertexBuffers, getIndexBuffer: () => layer._indexBuffer };
+        task = Promise.all(engine.createRenderPipelineAsync({
+            mesh: { geometry: geometry }, effect: effect, frontFace: winding === 1 ? 2 : 1,
+            alphaMode: layer._options.alphaBlendingMode, colorFormat: engine._colorFormat, depthStencilFormat: engine._depthTextureFormat,
+            sampleCount: engine.currentSampleCount, depthTest: false, depthWrite: false, stencilEnabled: false, cullEnabled: false
+        })).catch(error => { failure = { error: error }; });
+    });
+    return { finish: async function () { await task; if (failure) throw failure.error; }, dispose: () => hook.remove() };
+}
+
+// Only called by the dedicated stereo launcher, before a session or render loop exists.
+// The render targets are private; the runtime supplies both projections and outputs after entry.
+async function preparePortalStereoPasses(scene, camera, prepare, draw, manager) {
+    var engine = scene.getEngine();
+    if (!engine.isWebGPU || engine.activeRenderLoops.length || typeof camera._updateNumberOfRigCameras !== "function" ||
+        camera.rigCameras.some(eye => eye.outputRenderTarget)) return false;
+    var savedCamera = scene.activeCamera, reverse = engine.useReverseDepthBuffer, depth = engine.getDepthFunction();
+    var clip = scene.skipFrustumClipping, targets = [], renderers = [], hook, published = false;
+    var available = new Map(), cleanup = [];
+    function take(eye) {
+        var renderer = available.get(eye);
+        available.delete(eye);
+        if (renderer && globalThis.__nativePlaygroundStatus) {
+            globalThis.__nativePlaygroundStatus("native-xr-portal:prepared-projection-view=" + eye + ":pass=" + renderer.renderPassId);
+        }
+        return renderer;
+    }
+    function release() {
+        if (manager && manager._takePreparedProjectionRenderer === take) delete manager._takePreparedProjectionRenderer;
+        for (var observer of cleanup.splice(0)) observer.remove();
+        available.clear();
+        for (var renderer of renderers.splice(0)) renderer.dispose();
+    }
+    try {
+        camera._updateNumberOfRigCameras(2);
+        for (var i = 0; i < 2; ++i) {
+            var name = i === 0 ? "left" : "right";
+            // Material draw wrappers belong to an object renderer, not its texture.
+            var renderer = manager && !manager._takePreparedProjectionRenderer
+                ? new BABYLON.ObjectRenderer("portal-" + name, scene) : undefined;
+            if (renderer) { renderers.push(renderer); available.set(name, renderer); }
+            var target = new BABYLON.RenderTargetTexture("portal-private-" + name, 128, scene, {
+                existingObjectRenderer: renderer, generateMipMaps: false, generateDepthBuffer: true, generateStencilBuffer: true
+            });
+            targets.push(target);
+            target.renderList = [];
+            camera.rigCameras[i].outputRenderTarget = target;
+        }
+        scene.activeCamera = camera;
+        scene.skipFrustumClipping = true;
+        engine.useReverseDepthBuffer = true;
+        var color = await prepare();
+        if (!color || scene.isDisposed) return false;
+        var eyes = 0, completed = 0;
+        hook = color.onAfterRenderObservable.add(function () {
+            var index = camera.rigCameras.indexOf(scene.activeCamera);
+            if (index >= 0) eyes |= 1 << index;
+        });
+        for (var i = 0; i < 16 && completed < 2; ++i) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (scene.isDisposed) return false;
+            eyes = 0;
+            engine.beginFrame();
+            var effectsReady;
+            try { effectsReady = draw() !== false; } finally { engine.endFrame(); }
+            completed = effectsReady && eyes === 3 ? completed + 1 : 0;
+        }
+        await engine._device.queue.onSubmittedWorkDone();
+        if (completed === 2 && renderers.length === 2 && !scene.isDisposed) {
+            cleanup.push(scene.onDisposeObservable.addOnce(release), manager.onXRSessionEnded.addOnce(release));
+            manager._takePreparedProjectionRenderer = take;
+            published = true;
+        }
+        return completed === 2;
+    } finally {
+        if (hook) hook.remove();
+        for (var rig of camera.rigCameras) if (targets.includes(rig.outputRenderTarget)) rig.outputRenderTarget = null;
+        for (var ownedTarget of targets) ownedTarget.dispose();
+        if (!published) release();
+        scene.activeCamera = savedCamera;
+        scene.skipFrustumClipping = clip;
+        engine.useReverseDepthBuffer = reverse;
+        engine.depthCullingState.depthFunc = depth;
+    }
 }
 
 function preloadPortalTown(scene, load) {
@@ -1669,6 +1814,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 !irradiance.coefficients.every(function (row) { return Array.isArray(row) && row.length === 3 && row.every(Number.isFinite); })) {
                 throw new Error("Invalid diffuse irradiance in " + environmentUrl + ".json");
             }
+            var signalReady;
+            var ready = new Promise(function (resolve) { signalReady = resolve; });
+            var cancelled = scene.onDisposeObservable.addOnce(signalReady);
             var environmentTexture = new BABYLON.CubeTexture(
                 environmentUrl,
                 scene,
@@ -1683,9 +1831,13 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     lodOffset: 0,
                     useSRGBBuffer: true,
                     onLoad: function () {
+                        cancelled.remove();
+                        signalReady();
                         reportStatus("native-xr-portal:environment-ready");
                     },
                     onError: function (message, exception) {
+                        cancelled.remove();
+                        signalReady();
                         reportStatus("native-xr-portal:environment-error:" + String(message || "") +
                             (exception && exception.message ? ":" + exception.message : ""));
                     }
@@ -1697,8 +1849,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             scene.environmentTexture = environmentTexture;
             scene.environmentIntensity = 1.0;
             reportStatus("native-xr-portal:environment=ktx-cube");
-            return environmentTexture;
+            return { texture: environmentTexture, ready: ready };
         } catch (error) {
+            if (cancelled) cancelled.remove();
             reportStatus("native-xr-portal:environment-error:" + String(error && error.message ? error.message : error));
             return null;
         }
@@ -1933,7 +2086,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         if (globalThis._playgroundOptions && globalThis._playgroundOptions.xrOnly === true) {
             xrCamera.skipUnusedParentFramebufferClear = true;
         }
-        await createPortalEnvironmentTexture(scene);
+        var environment = await createPortalEnvironmentTexture(scene);
         var nativePlaneDetector = null;
         var nativeAnchorSystem = null;
         var nativePortalAnchor = null;
@@ -2380,8 +2533,8 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var nativeInvertOccluderSide = globalThis.__nativeArPortalInvertOccluderSide !== false;
 
         function applyMarkerVisibility(visible) {
-            gl.isEnabled = (visible && !floorHalo) || portalAppearded;
-            if (floorHalo) floorHalo.isVisible = visible;
+            gl.isEnabled = (visible && !(referenceFloor && floorHalo)) || portalAppearded;
+            if (floorHalo) floorHalo.isVisible = !!referenceFloor && visible;
             if (nativeMarkerVisible === visible) {
                 return;
             }
@@ -2648,11 +2801,17 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             return true;
         }
 
-        function showPlacedDoorway() {
-            var doorway = createPortalDoorway(scene, rootPilar);
+        var doorway;
+        function prepareDoorway() {
+            if (doorway) return;
+            doorway = createPortalDoorway(scene, rootPilar);
             doorwayMesh = doorway.left;
             registerGlowMesh(doorway.left);
             doorway.left.material = neonMaterial;
+        }
+        function showPlacedDoorway() {
+            prepareDoorway();
+            doorway.left.isVisible = true;
             emitters.place([doorway.top, doorway.left, doorway.right]);
         }
 
@@ -2742,6 +2901,15 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         function controllerFloorPoint(frame, source) {
             return source && source.targetRayMode === "tracked-pointer" ? aimFloorPoint(frame, source.targetRaySpace, false) : null;
         }
+        function prepareFloorHalo() {
+            if (floorHalo) return;
+            var coreColor = neonColor.add(glowTint.scale(gl.intensity * glowMeshIntensity));
+            coreColor.clampToRef(0, 1, coreColor);
+            floorMarkerMaterial = neonMaterial.clone("floor marker core");
+            floorMarkerMaterial.emissiveColor = coreColor;
+            floorMarkerMaterial.diffuseColor = coreColor;
+            floorHalo = createPortalFloorHalo(marker, 0.075, 0.025, coreColor);
+        }
         function selectTrackedFloor(event) {
             if (portalAppearded) return;
             var point = controllerFloorPoint(event.frame, event.inputSource);
@@ -2757,6 +2925,8 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             preferPortalArFrameRate(session, reportStatus);
             var aimMode = portalFloorAimMode(session.enabledFeatures);
             detectedFloorAim = aimMode === "detected";
+            if (preparedEffects && placementPipeline && (detectedFloorAim || aimMode === "reference") &&
+                "asynchronousPipelineCreation" in engine) engine.asynchronousPipelineCreation = true;
             if (detectedFloorAim) {
                 session.addEventListener("select", selectTrackedFloor);
                 reportStatus("native-xr-portal:aim-at-detected-floor");
@@ -2764,14 +2934,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 session.requestReferenceSpace("local-floor").then(function (floor) {
                     if (sessionManager.session !== session) return;
                     referenceFloor = floor;
-                    if (!floorHalo) {
-                        var coreColor = neonColor.add(glowTint.scale(gl.intensity * glowMeshIntensity));
-                        coreColor.clampToRef(0, 1, coreColor);
-                        floorMarkerMaterial = neonMaterial.clone("floor marker core");
-                        floorMarkerMaterial.emissiveColor = coreColor;
-                        floorMarkerMaterial.diffuseColor = coreColor;
-                        floorHalo = createPortalFloorHalo(marker, 0.075, 0.025, coreColor);
-                    }
+                    prepareFloorHalo();
                     marker.material = floorMarkerMaterial;
                     session.addEventListener("select", selectTrackedFloor);
                     reportStatus("native-xr-portal:aim-at-reference-floor");
@@ -2808,8 +2971,44 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         if (townTicket) {
             await loadPortalWorld();
             if (scene.isDisposed) return scene;
-            await Promise.all([preparePortalTownMaterials(world.meshes), emitters.prepareBeforeSession()]);
+            await Promise.all([Promise.resolve(environment && environment.ready).then(function () {
+                if (!scene.isDisposed) return preparePortalDepthVariants(engine, world.meshes, dedicatedLaunch);
+            }), emitters.prepareBeforeSession()]);
             if (scene.isDisposed) return scene;
+            if (dedicatedLaunch && globalThis.__nativeArPortalPrepareStereoPasses === true) {
+                var previousGlow = gl.isEnabled;
+                var glowWinding = preparePortalGlowWinding(engine, gl);
+                try {
+                    var warm = await preparePortalStereoPasses(scene, xrCamera, async function () {
+                        preparePortalEffects();
+                        rootScene.setEnabled(true);
+                        rootOccluder.setEnabled(true);
+                        prepareFloorHalo();
+                        marker.material = floorMarkerMaterial;
+                        marker.isVisible = floorHalo.isVisible = gl.isEnabled = true;
+                        prepareDoorway();
+                        await preparePortalTownMaterials([marker, floorHalo, doorway.left]);
+                        return placementPipeline && placementPipeline._originalColorPostProcess;
+                    }, function () {
+                        var ready = emitters.prepareEffects([doorway.top, doorway.left, doorway.right]);
+                        scene.render(false);
+                        return ready;
+                    }, sessionManager);
+                    await glowWinding.finish();
+                    reportStatus("native-xr-portal:private-stereo-prepared=" + warm);
+                } finally {
+                    glowWinding.dispose();
+                    emitters.releasePreviews();
+                    rootScene.setEnabled(false);
+                    rootOccluder.setEnabled(false);
+                    marker.material = neonMaterial;
+                    marker.isVisible = false;
+                    if (floorHalo) floorHalo.isVisible = false;
+                    if (doorway) doorway.left.isVisible = false;
+                    gl.isEnabled = previousGlow;
+                }
+                if (scene.isDisposed) return scene;
+            }
         }
         setTimeout(function () {
             reportStatus("native-xr-portal:enter-request");
