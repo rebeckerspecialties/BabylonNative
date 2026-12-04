@@ -121,6 +121,27 @@ for (const placedAt of [0, 1, 3]) {
     });
 }
 
+test("pre-session emitter preparation shares parses with a queued frame and waits without starting playback", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    const calls = [], ready = [], starts = [], after = observable();
+    const queue = ctx.createPortalEmitterQueue({ onAfterRenderObservable: after }, i => {
+        calls.push(i);
+        return new Promise(resolve => ready[i] = () => resolve({ start() { starts.push([i, this.emitter]); } }));
+    }, assert.fail);
+    queue.prepare();
+    const preparing = queue.prepareBeforeSession(), repeated = queue.prepareBeforeSession();
+    after.tick();
+    await Promise.resolve();
+    assert.deepEqual(calls, [0, 1, 2]);
+    for (const i of [2, 0, 1]) ready[i]();
+    await Promise.all([preparing, repeated]);
+    assert.deepEqual(starts, []);
+    queue.place(["top", "left", "right"]);
+    queue.place([]);
+    assert.deepEqual(starts, [[0, "top"], [1, "left"], [2, "right"]]);
+});
+
 test("a late particle parse cannot start when its scene has been disposed", async () => {
     const ctx = vm.createContext({});
     vm.runInContext(source, ctx);

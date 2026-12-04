@@ -282,9 +282,9 @@ function preparePortalDrawBindings(scene, root, meshes, eye) {
     return () => { disposal.remove(); retire(); };
 }
 
-// Particle parsers register systems with the scene. Prepare them stopped, at most one per frame.
+// Prepare emitters stopped. With no dedicated loading phase, spread the parses across frames.
 function createPortalEmitterQueue(scene, load, reportError) {
-    var pending = [], emitters, next = 0, scheduled;
+    var pending = [], loads = [], emitters, next = 0, scheduled;
     function activate(index) {
         var system = pending[index];
         if (system && emitters && !scene.isDisposed) {
@@ -293,21 +293,34 @@ function createPortalEmitterQueue(scene, load, reportError) {
             system.start();
         }
     }
-    function prepare() {
-        if (scheduled || next === 3 || scene.isDisposed) return;
-        scheduled = scene.onAfterRenderObservable.addOnce(function () {
-            var index = next++;
-            // Schedule the successor only after parsing; a live observable may visit newly added entries.
-            Promise.resolve().then(function () { return scene.isDisposed ? null : load(index); }).then(function (system) {
+    function loadOnce(index) {
+        if (!loads[index]) {
+            loads[index] = Promise.resolve().then(function () { return scene.isDisposed ? null : load(index); }).then(function (system) {
                 if (!scene.isDisposed) {
                     pending[index] = system;
                     activate(index);
                 }
-            }).catch(reportError).finally(function () { scheduled = null; prepare(); });
+            }).catch(reportError);
+        }
+        return loads[index];
+    }
+    function prepare() {
+        if (scheduled || next === 3 || scene.isDisposed) return;
+        scheduled = scene.onAfterRenderObservable.addOnce(function () {
+            // Schedule the successor only after parsing; a live observable may visit newly added entries.
+            if (next < 3) {
+                loadOnce(next++).finally(function () { scheduled = null; prepare(); });
+            } else {
+                scheduled = null;
+            }
         });
     }
     return {
         prepare: prepare,
+        prepareBeforeSession: function () {
+            next = 3;
+            return Promise.all([loadOnce(0), loadOnce(1), loadOnce(2)]);
+        },
         place: function (origins) {
             if (emitters || scene.isDisposed) return;
             emitters = origins;
@@ -2788,7 +2801,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         if (townTicket) {
             await loadPortalWorld();
             if (scene.isDisposed) return scene;
-            await preparePortalTownMaterials(world.meshes);
+            await Promise.all([preparePortalTownMaterials(world.meshes), emitters.prepareBeforeSession()]);
             if (scene.isDisposed) return scene;
         }
         setTimeout(function () {
