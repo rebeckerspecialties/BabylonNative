@@ -621,6 +621,24 @@ TEST(JavaScript, CanvasWgpuCreateImageBitmapDecodesBlob)
                 throw new Error("Decoded bitmap did not expose a 1x1 RGBA payload.");
             }
             bitmap.close();
+            const padded = new Uint8Array(png.length + 8);
+            padded.set(png, 3);
+            const view = padded.subarray(3, 3 + png.length);
+            let yielded = false;
+            const pending = createImageBitmap(view).then(decoded => {
+                if (!yielded) throw new Error("Encoded decode completed in the caller's JS turn.");
+                if (decoded.width !== 1 || decoded.height !== 1 ||
+                    decoded._getNativeImageData().data.byteLength !== 4) {
+                    throw new Error("Decode failed to snapshot the supplied byte range.");
+                }
+                decoded.close();
+            });
+            view.fill(0);
+            await Promise.resolve();
+            yielded = true;
+            await pending;
+            const malformed = await createImageBitmap(view).then(() => "", error => String(error));
+            if (!malformed.includes("could not decode")) throw new Error("Malformed input must reject: " + malformed);
             __canvasWgpuImageBitmapTestDone("");
         })().catch((error) => {
             __canvasWgpuImageBitmapTestDone(error && error.stack ? String(error.stack) : String(error));

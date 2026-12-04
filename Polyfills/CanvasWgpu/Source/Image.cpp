@@ -12,6 +12,7 @@
 #include <basen.hpp>
 #include <cstdint>
 #include <limits>
+#include <arcana/threading/dispatcher.h>
 
 extern "C"
 {
@@ -27,6 +28,29 @@ extern "C"
 
 namespace
 {
+    struct DecodedPixels
+    {
+        uint32_t Width{};
+        uint32_t Height{};
+        std::vector<uint8_t> Rgba;
+    };
+
+    bool DecodePixels(const uint8_t* data, size_t size, DecodedPixels& image)
+    {
+        uint8_t* pixels{};
+        size_t length{};
+        const auto ok = babylon_canvas_decode_image_rgba(data, size, &image.Width, &image.Height, &pixels, &length);
+        auto release = [length](uint8_t* ptr) { babylon_canvas_free_bytes(ptr, length); };
+        std::unique_ptr<uint8_t, decltype(release)> decoded{pixels, release};
+        if (!ok || !pixels || !image.Width || !image.Height ||
+            length / 4 != static_cast<uint64_t>(image.Width) * image.Height || length % 4 != 0)
+        {
+            return false;
+        }
+        image.Rgba.assign(pixels, pixels + length);
+        return true;
+    }
+
     std::string NormalizeImageUrl(std::string url)
     {
         if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0)
@@ -138,7 +162,7 @@ namespace Babylon::Polyfills::Internal
         }
     }
 
-    Napi::Object NativeCanvasImage::DecodeImageBitmap(Napi::Env env, const Napi::Value& source)
+    void NativeCanvasImage::DecodeImageBitmap(Napi::Env env, const Napi::Value& source, Napi::Promise::Deferred deferred)
     {
         const std::byte* data{};
         size_t size{};
@@ -152,7 +176,10 @@ namespace Babylon::Polyfills::Internal
         {
             auto typedArray = source.As<Napi::TypedArray>();
             auto buffer = typedArray.ArrayBuffer();
-            data = static_cast<const std::byte*>(buffer.Data()) + typedArray.ByteOffset();
+            if (const auto* begin = static_cast<const std::byte*>(buffer.Data()))
+            {
+                data = begin + typedArray.ByteOffset();
+            }
             size = typedArray.ByteLength();
         }
         else
@@ -165,15 +192,43 @@ namespace Babylon::Polyfills::Internal
             throw Napi::Error::New(env, "createImageBitmap received an empty image buffer.");
         }
 
-        auto constructor = JsRuntime::NativeObject::GetFromJavaScript(env).Get(JS_IMAGE_CONSTRUCTOR_NAME).As<Napi::Function>();
-        auto imageObject = constructor.New({});
-        auto* image = NativeCanvasImage::Unwrap(imageObject);
-        if (image == nullptr || !image->SetBuffer({data, size}))
-        {
-            throw Napi::Error::New(env, "createImageBitmap could not decode the supplied image.");
-        }
-
-        return imageObject;
+        // The caller may immediately mutate or detach its input. Snapshot only
+        // the encoded view; never pin the JS buffer or call N-API on the worker.
+        const auto* begin = reinterpret_cast<const uint8_t*>(data);
+        auto encoded = std::make_shared<std::vector<uint8_t>>(begin, begin + size);
+        auto pixels = std::make_shared<DecodedPixels>();
+        JsRuntimeScheduler owner{JsRuntime::GetFromJavaScript(env)};
+        // Serial decoding bounds scratch memory and reuses a worker across bitmaps.
+        static arcana::background_dispatcher<128> decoder;
+        decoder.queue([encoded, pixels, owner, deferred] {
+            bool ok{};
+            try
+            {
+                ok = DecodePixels(encoded->data(), encoded->size(), *pixels);
+            }
+            catch (const std::exception&)
+            {
+                // Includes allocation failures for the native RGBA copy.
+            }
+            owner([pixels, deferred, ok](Napi::Env env) {
+                try
+                {
+                    if (!ok) throw Napi::Error::New(env, "createImageBitmap could not decode the supplied image.");
+                    auto constructor = JsRuntime::NativeObject::GetFromJavaScript(env).Get(JS_IMAGE_CONSTRUCTOR_NAME).As<Napi::Function>();
+                    auto object = constructor.New({});
+                    auto* image = NativeCanvasImage::Unwrap(object);
+                    if (!image || !image->SetPixels(pixels->Width, pixels->Height, std::move(pixels->Rgba)))
+                    {
+                        throw Napi::Error::New(env, "createImageBitmap received invalid decoded pixels.");
+                    }
+                    deferred.Resolve(object);
+                }
+                catch (const Napi::Error& error)
+                {
+                    deferred.Reject(error.Value());
+                }
+            });
+        });
     }
 
     Napi::Object NativeCanvasImage::SnapshotImageBitmap(Napi::Env env, const Napi::Object& source)
@@ -276,7 +331,7 @@ namespace Babylon::Polyfills::Internal
             auto source = info[0];
             if (source.IsArrayBuffer() || source.IsTypedArray())
             {
-                deferred.Resolve(DecodeImageBitmap(env, source));
+                DecodeImageBitmap(env, source, deferred);
                 return deferred.Promise();
             }
 
@@ -315,7 +370,7 @@ namespace Babylon::Polyfills::Internal
             auto onResolved = Napi::Function::New(env, [deferred](const Napi::CallbackInfo& callbackInfo) {
                 try
                 {
-                    deferred.Resolve(DecodeImageBitmap(callbackInfo.Env(), callbackInfo[0]));
+                    DecodeImageBitmap(callbackInfo.Env(), callbackInfo[0], deferred);
                 }
                 catch (const Napi::Error& error)
                 {
@@ -407,37 +462,12 @@ namespace Babylon::Polyfills::Internal
 
     bool NativeCanvasImage::SetBuffer(gsl::span<const std::byte> buffer)
     {
-        const auto* encodedData = reinterpret_cast<const uint8_t*>(buffer.data());
-        const auto encodedSize = buffer.size_bytes();
-
-        uint32_t decodedWidth{};
-        uint32_t decodedHeight{};
-        uint8_t* decodedRgba{};
-        size_t decodedLength{};
-        const auto decodeSuccess = babylon_canvas_decode_image_rgba(
-            encodedData,
-            encodedSize,
-            &decodedWidth,
-            &decodedHeight,
-            &decodedRgba,
-            &decodedLength);
-
-        if (!decodeSuccess || decodedRgba == nullptr || decodedWidth == 0 || decodedHeight == 0)
+        DecodedPixels pixels;
+        if (!DecodePixels(reinterpret_cast<const uint8_t*>(buffer.data()), buffer.size_bytes(), pixels) ||
+            !SetPixels(pixels.Width, pixels.Height, std::move(pixels.Rgba)))
         {
             return false;
         }
-
-        const auto expectedLength = static_cast<uint64_t>(decodedWidth) * static_cast<uint64_t>(decodedHeight) * 4ull;
-        if (expectedLength != decodedLength)
-        {
-            babylon_canvas_free_bytes(decodedRgba, decodedLength);
-            return false;
-        }
-
-        m_width = decodedWidth;
-        m_height = decodedHeight;
-        m_rgbaData.assign(decodedRgba, decodedRgba + decodedLength);
-        babylon_canvas_free_bytes(decodedRgba, decodedLength);
 
         if (!m_onloadHandlerRef.IsEmpty())
         {

@@ -36,7 +36,7 @@ namespace Babylon::Polyfills::Internal
         void SetOnerror(const Napi::CallbackInfo&, const Napi::Value&);
         void DisposeJs(const Napi::CallbackInfo&);
         void HandleLoadImageError(const Napi::Error& error);
-        static Napi::Object DecodeImageBitmap(Napi::Env env, const Napi::Value& source);
+        static void DecodeImageBitmap(Napi::Env env, const Napi::Value& source, Napi::Promise::Deferred deferred);
         static Napi::Object SnapshotImageBitmap(Napi::Env env, const Napi::Object& source);
         bool SetBuffer(gsl::span<const std::byte> buffer);
         bool SetPixels(uint32_t width, uint32_t height, std::vector<uint8_t> pixels);
