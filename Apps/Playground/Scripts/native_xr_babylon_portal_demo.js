@@ -284,7 +284,7 @@ function preparePortalDrawBindings(scene, root, meshes, eye) {
 
 // Prepare emitters stopped. With no dedicated loading phase, spread the parses across frames.
 function createPortalEmitterQueue(scene, load, reportError) {
-    var pending = [], loads = [], emitters, next = 0, scheduled;
+    var pending = [], loads = [], previews = [], emitters, next = 0, scheduled;
     function activate(index) {
         var system = pending[index];
         if (system && emitters && !scene.isDisposed) {
@@ -322,13 +322,39 @@ function createPortalEmitterQueue(scene, load, reportError) {
             return Promise.all([loadOnce(0), loadOnce(1), loadOnce(2)]);
         },
         prepareEffects: function (origins) {
-            var ready = true;
-            for (var i = 0; i < pending.length; ++i) {
-                if (!pending[i]) continue;
-                pending[i].emitter = origins[i];
-                if (!pending[i].isReady()) ready = false;
+            var engine = scene.getEngine(), savedPass = engine.currentRenderPassId, ready = true;
+            try {
+                // The temporary target releases its draw wrappers. Retain the real gradient variant on the main pass.
+                engine.currentRenderPassId = BABYLON.Constants.RENDERPASS_MAIN;
+                for (var i = 0; i < pending.length; ++i) {
+                    var system = pending[i];
+                    if (!system) continue;
+                    system.emitter = origins[i];
+                    if (!system.isReady()) { ready = false; continue; }
+                    if (system.getClassName() !== "GPUParticleSystem") continue;
+                    if (!previews[i]) {
+                        // Exercise the real particle vertex layout and blend state without advancing the visible effect.
+                        var definition = system.serialize(false);
+                        delete definition.textureName;
+                        delete definition.texture;
+                        definition.activeParticleCount = 8;
+                        definition.randomTextureSize = 32;
+                        var preview = previews[i] = BABYLON.GPUParticleSystem.Parse(definition, scene, "", true, 8);
+                        preview.particleTexture = system.particleTexture;
+                        preview.updateInAnimate = system.updateInAnimate;
+                        preview.emitter = origins[i];
+                        preview.start(0);
+                    }
+                    if (!previews[i].isReady() || !previews[i].getActiveCount()) ready = false;
+                }
+            } finally {
+                engine.currentRenderPassId = savedPass;
             }
             return ready;
+        },
+        releasePreviews: function () {
+            for (var preview of previews) if (preview) preview.dispose(false);
+            previews.length = 0;
         },
         place: function (origins) {
             if (emitters || scene.isDisposed) return;
@@ -2922,6 +2948,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     });
                     reportStatus("native-xr-portal:private-stereo-prepared=" + warm);
                 } finally {
+                    emitters.releasePreviews();
                     rootScene.setEnabled(false);
                     rootOccluder.setEnabled(false);
                     marker.material = neonMaterial;

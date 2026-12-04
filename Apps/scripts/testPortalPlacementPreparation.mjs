@@ -206,14 +206,16 @@ for (const placedAt of [0, 1, 3]) {
 }
 
 test("pre-session emitter preparation shares parses with a queued frame and waits without starting playback", async () => {
-    const ctx = vm.createContext({});
+    const ctx = vm.createContext({ BABYLON: { Constants: { RENDERPASS_MAIN: 0 } } });
     vm.runInContext(source, ctx);
     const calls = [], ready = [], starts = [], effects = [], after = observable();
     let lastTextureReady = false;
-    const queue = ctx.createPortalEmitterQueue({ onAfterRenderObservable: after }, i => {
+    const engine = { currentRenderPassId: 9 };
+    const queue = ctx.createPortalEmitterQueue({ onAfterRenderObservable: after, getEngine: () => engine }, i => {
         calls.push(i);
         return new Promise(resolve => ready[i] = () => resolve({
-            isReady() { effects.push([i, this.emitter]); return i !== 0 || lastTextureReady; },
+            getClassName: () => "ParticleSystem",
+            isReady() { assert.equal(engine.currentRenderPassId, 0); effects.push([i, this.emitter]); return i !== 0 || lastTextureReady; },
             start() { starts.push([i, this.emitter]); }
         }));
     }, assert.fail);
@@ -229,10 +231,44 @@ test("pre-session emitter preparation shares parses with a queued frame and wait
     assert.deepEqual(effects, [[0, "top"], [1, "left"], [2, "right"]]);
     lastTextureReady = true;
     assert.equal(queue.prepareEffects(origins), true);
+    assert.equal(engine.currentRenderPassId, 9);
     assert.deepEqual(starts, []);
     queue.place(["top", "left", "right"]);
     queue.place([]);
     assert.deepEqual(starts, [[0, "top"], [1, "left"], [2, "right"]]);
+});
+
+test("private particle draws share only the texture and retain the live effect after the scratch pass retires", async () => {
+    const texture = {}, engine = { currentRenderPassId: 9 }, scene = { getEngine: () => engine };
+    let active = 0, allocations = 0, disposals = 0, failure;
+    const preview = { isReady: () => true, getActiveCount: () => active, start: n => assert.equal(n, 0),
+        dispose(disposeTexture) { assert.equal(disposeTexture, false); ++disposals; } };
+    const ctx = vm.createContext({ BABYLON: { Constants: { RENDERPASS_MAIN: 0 }, GPUParticleSystem: {
+        Parse(def, owner, root, stopped, count) {
+            assert.deepEqual([owner, root, stopped, count], [scene, "", true, 8]);
+            assert.deepEqual(def, { activeParticleCount: 8, randomTextureSize: 32 });
+            ++allocations;
+            return preview;
+        }
+    } } });
+    vm.runInContext(source, ctx);
+    const live = { getClassName: () => "GPUParticleSystem", particleTexture: texture, updateInAnimate: true,
+        serialize: () => ({ textureName: "flare", texture: {}, activeParticleCount: 2048 }),
+        isReady() { assert.equal(engine.currentRenderPassId, 0); if (failure) throw failure; return true; },
+        start: assert.fail };
+    const q = ctx.createPortalEmitterQueue(scene, async i => i === 1 ? live : null, assert.fail);
+    await q.prepareBeforeSession();
+    assert.equal(q.prepareEffects(["top", "left", "right"]), false);
+    active = 1;
+    assert.equal(q.prepareEffects(["top", "left", "right"]), true);
+    assert.equal(preview.particleTexture, texture);
+    assert.equal(preview.emitter, "left");
+    failure = Error("not ready");
+    assert.throws(() => q.prepareEffects([]), e => e === failure);
+    assert.equal(engine.currentRenderPassId, 9);
+    q.releasePreviews();
+    q.releasePreviews();
+    assert.deepEqual([allocations, disposals], [1, 1]);
 });
 
 test("a late particle parse cannot start when its scene has been disposed", async () => {
