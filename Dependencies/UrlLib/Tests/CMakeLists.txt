@@ -16,6 +16,7 @@ set_property(TARGET gtest PROPERTY FOLDER Dependencies)
 set_property(TARGET gtest_main PROPERTY FOLDER Dependencies)
 
 add_executable(UrlLibTests
+    PackagedAssetWorkers.cpp
     HttpSemantics.cpp
     SchemeResolver.cpp
     UrlRequestErrorReporting.cpp

@@ -1,4 +1,5 @@
 #include "UrlRequest_Base.h"
+#include "PackagedAssetWorkers.h"
 
 #include <arcana/threading/task_schedulers.h>
 #include <android/asset_manager.h>
@@ -15,6 +16,12 @@ namespace UrlLib
 {
     namespace
     {
+        PackagedAssetWorkers& GetPackagedAssetWorkers()
+        {
+            static PackagedAssetWorkers workers;
+            return workers;
+        }
+
         template<typename T> void LoadAsset(AAssetManager* assetManager, const char* url, T& data)
         {
             AAsset* asset = AAssetManager_open(assetManager, url, AASSET_MODE_UNKNOWN);
@@ -60,7 +67,18 @@ namespace UrlLib
 
         arcana::task<void, std::exception_ptr> SendAsync()
         {
-            return arcana::make_task(arcana::threadpool_scheduler, m_cancellationSource, [this]()
+            auto schedule = [app = m_schemeIsApp](auto&& work)
+            {
+                if (app)
+                {
+                    GetPackagedAssetWorkers()(std::forward<decltype(work)>(work));
+                }
+                else
+                {
+                    arcana::threadpool_scheduler(std::forward<decltype(work)>(work));
+                }
+            };
+            return arcana::make_task(schedule, m_cancellationSource, [this]()
             {
                 try
                 {
