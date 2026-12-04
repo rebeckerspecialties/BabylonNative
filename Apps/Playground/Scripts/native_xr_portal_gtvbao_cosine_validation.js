@@ -245,14 +245,14 @@ var ssaoColor = vec4f(1.0);
 if (any(sceneColor != vec4f(0.0))) {
     ssaoColor = vec4f(portalUpsampleAo(uv));
 }`);
+    var colorCombine = store.ssaoCombinePixelShader;
+    var r8ColorCombine = colorCombine.replace(combineWrite, "fragmentOutputs.color = vec4f(sceneColor.rgb * ssaoColor.r, sceneColor.a);");
 
     // One AO texel covers several pre-pass texels. Point sampling one of them
     // aliases fine detail into the AO grid, so each AO texel stores the surface
     // shared by the farthest tap and every tap on its tangent plane.
     store.portalAoGeometryPixelShader = `
 varying vUV: vec2f;
-var textureSamplerSampler: sampler;
-var textureSampler: texture_2d<f32>;
 var depthSamplerSampler: sampler;
 var depthSampler: texture_2d<f32>;
 var normalSamplerSampler: sampler;
@@ -647,7 +647,13 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             original._textureType === BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE && original._textureFormat === BABYLON.Constants.TEXTUREFORMAT_RGBA;
         var uniforms = ["maxZ", "projection", "xViewport", "yViewport", "normalToView"];
         var samplers = ["depthSampler", "normalSampler"];
-        var geometry = retainEyeColor ? original : new BABYLON.PostProcess("portalAoGeometry", "portalAoGeometry", {
+        var receiverBounds = pipeline._getPortalReceiverBounds;
+        var eyeChain = retainEyeColor && camera._postProcesses.filter(Boolean);
+        var ordinaryCombine = store.ssaoCombinePixelShader === colorCombine || store.ssaoCombinePixelShader === r8ColorCombine;
+        var opaqueFirst = retainEyeColor && surfaceAwareUpsample && !engine.useExactSrgbConversions &&
+            ordinaryCombine && (globalThis.__nativeArPortalOpaqueFirstAo ?? !!receiverBounds) && !original.adaptScaleToCurrentViewport &&
+            eyeChain.length === 5 && eyeChain[1] === ssao && eyeChain[2] === blurs[0] && eyeChain[3] === blurs[1] && eyeChain[4] === combinePass;
+        var geometry = retainEyeColor && !opaqueFirst ? original : new BABYLON.PostProcess("portalAoGeometry", "portalAoGeometry", {
             uniforms: uniforms,
             samplers: samplers,
             size: 1,
@@ -660,8 +666,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             // When combining straight back into the eye at 1:1, preserve the exact
             // scene-color texel (including its passthrough coverage at the silhouette).
             // Leave filtering alone when another pass consumes the combine output.
-            var chain = camera._postProcesses.filter(Boolean);
-            if (chain[chain.length - 1] === combinePass && !original.adaptScaleToCurrentViewport) {
+            if (eyeChain[eyeChain.length - 1] === combinePass && !original.adaptScaleToCurrentViewport) {
                 if (globalThis.__nativeArPortalSupersampleTownColor === true) {
                     original._options = 1.25;
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_BILINEAR_SAMPLINGMODE;
@@ -679,7 +684,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             geometry.updateEffect(null, ["scale"].concat(uniforms), ["textureSampler"].concat(samplers), undefined, undefined, undefined, undefined, "portalAoGeometry");
             combinePass.onApply = function (effect) {
                 pipeline._thinSSAORenderingPipeline._ssaoCombinePostProcess.camera = scene.activeCamera;
-                effect.setTextureFromPostProcess("originalColor", original);
+                if (!opaqueFirst) effect.setTextureFromPostProcess("originalColor", original);
             };
         } else {
             geometry.autoClear = false;
@@ -733,7 +738,28 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         // the combine. The optional non-XR color-reuse path has no color copy.
         var aoIndex = camera._postProcesses.indexOf(ssao);
         if (aoIndex < 0) throw new Error("Portal AO camera has no attached AO pass.");
-        if (!retainEyeColor) {
+        if (opaqueFirst) {
+            // The ordinary pass remains the MSAA scene-color input and resolves to the eye.
+            // Visibility comes from this eye's G-buffer, not from its scene-color target.
+            geometry.externalTextureSamplerBinding = true;
+            var source = store.ssaoCombinePixelShader;
+            store.portalOpaqueAoPixelShader = source.slice(0, source.indexOf("@fragment"))
+                .replace(/var originalColor(?:Sampler)?:\s*(?:sampler|texture_2d<f32>);/g, "") + `
+@fragment fn main(input: FragmentInputs) -> FragmentOutputs {
+    let uv = uniforms.viewport.xy + input.vUV * uniforms.viewport.zw;
+    var factor = portalUpsampleAo(uv);
+    if (uniforms.portalSourceInGammaSpace > 0.5) { factor = pow(factor, 1.0 / 2.2); }
+    // ALPHA_MULTIPLY uses source + destination alpha. Preserve passthrough coverage.
+    fragmentOutputs.color = vec4f(vec3f(factor), 0.0);
+}`;
+            combinePass.updateEffect(null, ["scale", "viewport", "maxZ", "projection", "xViewport", "yViewport", "portalSourceInGammaSpace"],
+                ["textureSampler", "geometrySampler", "depthSampler", "normalSampler"], undefined, undefined, undefined, undefined, "portalOpaqueAo");
+            var chain = [geometry, ssao, blurs[0], blurs[1], combinePass];
+            for (var j = 1; j < chain.length; ++j) camera.detachPostProcess(chain[j]);
+            installPortalOpaqueAo(scene, camera, original, chain, receiverBounds);
+            scene.onDisposeObservable.addOnce(function () { geometry.dispose(); });
+            status("native-xr-portal:ao-order=opaque-before-transparency");
+        } else if (!retainEyeColor) {
             camera.attachPostProcess(geometry, aoIndex);
             scene.onDisposeObservable.add(function () { geometry.dispose(camera); });
         }
@@ -743,5 +769,69 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             ":scene-color=" + (retainEyeColor ? "eye-input" : "existing-chain") +
             ":color-samples=" + (original ? original.samples : 1) +
             ":color-only-panes=" + panes.length + ":cutouts=" + cutouts + ":cutout-visibility=" + cutoutLiteral);
+    }
+
+    function scissorPortalReceiver(engine, target, eye, scene, bounds) {
+        var sc = engine._scissorCached, view = eye.viewport;
+        if (!bounds || !view || view.x || view.y || view.width !== 1 || view.height !== 1 ||
+            !sc || sc.x || sc.y || sc.z !== -1 || sc.w) return false;
+        var m = scene.getTransformMatrix().m, lo = 1, hi = -1;
+        // All eight box corners must be in front of the near plane. Using only X
+        // avoids any convention about output texture Y or the headset's orientation.
+        for (var i = 0; i < bounds.length; i++) {
+            var p = bounds[i];
+            var w = p.x * m[3] + p.y * m[7] + p.z * m[11] + m[15];
+            if (!(w > Math.max(0.1, eye.minZ))) return false;
+            var x = (p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12]) / w;
+            lo = Math.min(lo, x);
+            hi = Math.max(hi, x);
+        }
+        var left = Math.max(0, Math.floor((lo * 0.5 + 0.5) * target.width) - 3);
+        var end = Math.min(target.width, Math.ceil((hi * 0.5 + 0.5) * target.width) + 3);
+        if (!(left < end && end - left < target.width)) return false;
+        engine.enableScissor(left, 0, end - left, target.height);
+        return true;
+    }
+
+    function installPortalOpaqueAo(scene, camera, original, chain, receiverBounds) {
+        var manager = scene.postProcessManager;
+        var engine = scene.getEngine();
+        var group = scene._renderingManager.getRenderingGroup(1);
+        var before = group.onBeforeTransparentRendering;
+        var composite = [chain[chain.length - 1]];
+        composite[0].alphaMode = BABYLON.Constants.ALPHA_MULTIPLY;
+        var preparedEye = null, preparedFrame = -1;
+        scene.onAfterRenderTargetsRenderObservable.add(function () {
+            var eye = scene.activeCamera;
+            preparedEye = null;
+            if (!scene.postProcessesEnabled || scene._intermediateRendering || camera.rigCameras.indexOf(eye) < 0 ||
+                !eye.outputRenderTarget || eye._postProcesses[0] !== original) return;
+            // Stop after writing the filtered visibility to the combine's input.
+            // The scene has not started drawing to its multisampled depth attachment.
+            manager.directRender(chain, eye.outputRenderTarget.renderTarget, true, 0, 0, false, chain.length - 1);
+            preparedEye = eye;
+            preparedFrame = scene.getFrameId();
+        });
+        var apply = function () {
+            if (before) before.call(this);
+            if (!preparedEye || scene.activeCamera !== preparedEye || scene.getFrameId() !== preparedFrame || engine._currentRenderTarget !== original.inputTexture) return;
+            preparedEye = null;
+            var depth = engine.getDepthBuffer(), write = engine.getDepthWrite(), alpha = engine.getAlphaMode();
+            var bounded = receiverBounds && scissorPortalReceiver(engine, original.inputTexture, scene.activeCamera, scene, receiverBounds());
+            try {
+                // Draw in the open color/depth pass. Rebinding even the same target can
+                // discard MSAA depth and allow transparent meshes through the aperture.
+                manager.directRender(composite, null, false, 0, 0, true);
+            } finally {
+                if (bounded) engine.disableScissor();
+                engine.setAlphaMode(alpha, true);
+                engine.setDepthBuffer(depth);
+                engine.setDepthWrite(write);
+            }
+        };
+        group.onBeforeTransparentRendering = apply;
+        scene.onDisposeObservable.addOnce(function () {
+            if (group.onBeforeTransparentRendering === apply) group.onBeforeTransparentRendering = before;
+        });
     }
 })();

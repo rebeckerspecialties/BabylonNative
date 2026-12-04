@@ -35,6 +35,92 @@ function install() {
     return c;
 }
 
+test("opaque AO prepares each rig eye independently and never rebinds or clears the aperture during color rendering", () => {
+    const c = install();
+    c.BABYLON.Matrix = B.Matrix;
+    c.BABYLON.PostProcess = class { updateEffect() {} dispose() {} };
+    const pass = () => ({ _textures: [], onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable(), updateEffect() {} });
+    const [color, ao, h, v, combine] = Array.from({ length: 5 }, pass);
+    Object.assign(color, { samples: 1, _options: 1, _textureFormat: B.Constants.TEXTUREFORMAT_RGBA,
+        _textureType: B.Constants.TEXTURETYPE_UNSIGNED_BYTE, inputTexture: {} });
+    const eyes = [0, 1].map(i => ({ _postProcesses: [color], minZ: 0.05, viewport: { x:0, y:0, width:1, height:1 }, outputRenderTarget: { renderTarget: { i } } }));
+    const camera = { mode: B.Camera.PERSPECTIVE_CAMERA, rigCameras: eyes, _postProcesses: [color, ao, h, v, combine],
+        detachPostProcess(p) { this._postProcesses.splice(this._postProcesses.indexOf(p), 1); } };
+    color.inputTexture.width = 200;
+    color.inputTexture.height = 100;
+    let bounds = null;
+    const p = { name: "native-xr-portal-ssao2", _getPortalReceiverBounds: () => bounds, _geometryBufferRenderer: {}, _originalColorPostProcess: color,
+        _ssaoPostProcess: ao, _blurHPostProcess: h, _blurVPostProcess: v, _ssaoCombinePostProcess: combine };
+    let priorCalls = 0, draws = 0, fail = false;
+    const prior = () => { ++priorCalls; }, group = { onBeforeTransparentRendering: prior };
+    let state = [false, true, 2];
+    const scissors = [];
+    const engine = { getCaps: () => ({ maxMSAASamples: 4 }), _currentRenderTarget: color.inputTexture,
+        _scissorCached: { x:0, y:0, z:-1, w:0 }, enableScissor(...args) { scissors.push(args); }, disableScissor() { scissors.push("restore"); },
+        getDepthBuffer: () => state[0], getDepthWrite: () => state[1], getAlphaMode: () => state[2],
+        setDepthBuffer: d => state[0] = d, setDepthWrite: w => state[1] = w, setAlphaMode: a => state[2] = a };
+    const preps = [];
+    let frame = 1;
+    const projection = B.Matrix.Identity();
+    projection.m[11] = 1;
+    projection.m[15] = 0;
+    const scene = { activeCamera: camera, materials: [], postProcessesEnabled: true, getFrameId: () => frame, getEngine: () => engine,
+        getTransformMatrix: () => projection,
+        postProcessRenderPipelineManager: { supportedPipelines: [p] },
+        _renderingManager: { getRenderingGroup(i) { assert.equal(i, 1); return group; } },
+        postProcessManager: { directRender(passes, target, full, face, lod, keepBound, count) {
+            if (count) {
+                assert.deepEqual([...passes].slice(1), [ao,h,v,combine]);
+                assert.equal(count, 4, "do not shade the eye before opaque color exists");
+                preps.push(target);
+            } else {
+                assert.deepEqual([...passes], [combine]);
+                assert.equal(target, null);
+                assert.equal(keepBound, true);
+                ++draws;
+                state = [true, false, 0];
+                if (fail) throw Error("draw failed");
+            }
+        } }, onBeforeRenderObservable: { addOnce: cb => cb() },
+        onAfterRenderTargetsRenderObservable: new B.Observable(), onDisposeObservable: new B.Observable() };
+    c.__nativeArPortalStartProfile(scene, () => {});
+    assert.deepEqual(camera._postProcesses,[color]);
+    assert.equal(combine.alphaMode, B.Constants.ALPHA_MULTIPLY);
+    const store = c.BABYLON.ShaderStore.ShadersStoreWGSL;
+    assert.doesNotMatch(store.portalOpaqueAoPixelShader, /originalColor/);
+    assert.doesNotMatch(store.portalAoGeometryPixelShader, /var textureSampler/);
+    assert.match(store.portalOpaqueAoPixelShader, /vec4f\(vec3f\(factor\), 0\.0\)/);
+    const prep = eye => { scene.activeCamera = eye; scene.onAfterRenderTargetsRenderObservable.notifyObservers(scene); };
+    const draw = () => group.onBeforeTransparentRendering();
+    prep({}); draw();
+    prep(eyes[0]); scene.activeCamera = eyes[1]; draw();
+    prep(eyes[1]); engine._currentRenderTarget = {}; draw();
+    assert.equal(draws, 0);
+    engine._currentRenderTarget = color.inputTexture;
+    draw(); draw();
+    assert.equal(draws, 1);
+    assert.deepEqual(scissors, [], "inside uses the whole target");
+    assert.deepEqual(state, [false, true, 2]);
+    prep(eyes[1]); frame++; draw();
+    assert.equal(draws, 1, "a skipped camera cannot apply a previous frame's visibility");
+    fail = true;
+    bounds = [{ x: -0.5, y: 0, z: 1 }, { x: 0.5, y: 0, z: 1 }];
+    prep(eyes[0]); assert.throws(draw, /draw failed/);
+    assert.deepEqual(scissors, [[47, 0, 106, 100], "restore"]);
+    assert.deepEqual(state, [false, true, 2]);
+    assert.deepEqual(preps, [eyes[0],eyes[1],eyes[1],eyes[0]].map(e => e.outputRenderTarget.renderTarget));
+    assert.equal(priorCalls, 7);
+    fail = false;
+    bounds[0].z = -0.01;
+    prep(eyes[0]); draw();
+    bounds[0].z = 1;
+    engine._scissorCached.z = 30;
+    prep(eyes[0]); draw();
+    assert.equal(scissors.length, 2, "near-plane crossings and existing scissors stay untouched");
+    scene.onDisposeObservable.notifyObservers(scene);
+    assert.equal(group.onBeforeTransparentRendering, prior);
+});
+
 test("the R8 combine shades display RGB in linear light and leaves compositor coverage alone", () => {
     const c = install();
     vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_portal_ao_r8_validation.js", import.meta.url), "utf8"), c);
