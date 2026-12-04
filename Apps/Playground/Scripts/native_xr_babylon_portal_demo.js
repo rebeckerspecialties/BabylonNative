@@ -350,6 +350,30 @@ function preparePrivatePortalGlow(scene, glow, placed, reportError) {
     });
 }
 
+// The detached container belongs to this ticket until the world scheduler consumes it.
+function preloadPortalTown(scene, load) {
+    var container, failure, cancelled = false, taken = false;
+    function abandon() {
+        cancelled = true;
+        if (container) { container.dispose(); container = undefined; }
+    }
+    var disposal = scene.onDisposeObservable.addOnce(abandon);
+    var ready = Promise.resolve().then(load).then(asset => {
+        if (cancelled) asset.dispose();
+        else container = asset;
+    }, error => { failure = { error: error }; });
+    return { ready: ready, cancel: function () { disposal.remove(); abandon(); }, take: async function () {
+        await ready;
+        disposal.remove();
+        if (failure) throw failure.error;
+        if (cancelled || taken) throw new Error("Portal world is no longer available");
+        taken = true;
+        var asset = container;
+        container = undefined;
+        return asset;
+    } };
+}
+
 function includeOnlyPortalMeshes(light, meshes) {
     if (!light || !meshes || !("includedOnlyMeshes" in light)) return;
     // Babylon resynchronizes scene lighting on assignment and on every subsequent push.
@@ -1848,13 +1872,24 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             return scene;
         }
 
-        var xr = await scene.createDefaultXRExperienceAsync({
-            disableDefaultUI: true,
-            // Placement uses a target ray or floor hit; the scene has no touch/grab targets.
-            disableNearInteraction: true,
-            disableTeleportation: true,
-            optionalFeatures: true
-        });
+        function loadTownContainer() {
+            return BABYLON.SceneLoader.LoadAssetContainerAsync(ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
+        }
+        var townTicket = globalThis.__nativeArPortalPreloadTown === true ? preloadPortalTown(scene, loadTownContainer) : null;
+        var xr;
+        try {
+            xr = await scene.createDefaultXRExperienceAsync({
+                disableDefaultUI: true,
+                // Placement uses a target ray or floor hit; the scene has no touch/grab targets.
+                disableNearInteraction: true,
+                disableTeleportation: true,
+                optionalFeatures: true
+            });
+            if (townTicket) await townTicket.ready;
+        } catch (error) {
+            if (townTicket) townTicket.cancel();
+            throw error;
+        }
 
         var fm = xr.baseExperience.featuresManager;
         if (engine.isWebGPU && BABYLON.WebXRLayers) {
@@ -2161,7 +2196,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
 
         async function loadPortalWorld() {
-            var container = await BABYLON.SceneLoader.LoadAssetContainerAsync(ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
+            var container = townTicket ? await townTicket.take() : await loadTownContainer();
             if (scene.isDisposed) {
                 container.dispose();
                 return;

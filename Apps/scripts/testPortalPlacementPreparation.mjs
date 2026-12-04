@@ -11,6 +11,31 @@ function observable() {
     return { add, addOnce: add, tick: () => callback?.() };
 }
 
+for (const mode of ["consume", "late cancellation", "early disposal", "failed load"]) {
+    test("detached portal container: " + mode, async () => {
+        const ctx = vm.createContext({});
+        vm.runInContext(source, ctx);
+        const closed = observable(), error = Error("missing town GLB");
+        let finish, disposed = 0;
+        const asset = { dispose() { disposed++; } };
+        const ticket = ctx.preloadPortalTown({ onDisposeObservable: closed }, () => new Promise((resolve, reject) => {
+            finish = () => mode === "failed load" ? reject(error) : resolve(asset);
+        }));
+        await Promise.resolve();
+        if (mode === "early disposal") closed.tick();
+        finish();
+        await ticket.ready;
+        if (mode === "late cancellation") ticket.cancel();
+        if (mode === "failed load") await assert.rejects(ticket.take(), e => e === error);
+        else if (mode === "consume") {
+            assert.equal(await ticket.take(), asset);
+            await assert.rejects(ticket.take(), /no longer available/);
+        } else await assert.rejects(ticket.take(), /no longer available/);
+        ticket.cancel();
+        assert.equal(disposed, Number(mode === "early disposal" || mode === "late cancellation"));
+    });
+}
+
 for (const mode of ["success", "failed draw", "placed", "snapshot", "visible glow"]) {
     test("private glow preparation: " + mode, () => {
         const ctx = vm.createContext({});
