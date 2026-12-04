@@ -32,6 +32,7 @@ if [ "$mode" = gt-vbao-temporal ]; then
     mode=gt-vbao-geometry
 fi
 set -- "$base/native_xr_portal_manual_validation.js"
+if [ "$quest1" = true ]; then set -- "$@" "$base/quest-touch-v2.js"; fi
 if [ "$quest1:$mode" = true:gt-vbao-geometry ]; then
     set -- "$@" "$base/native_xr_portal_contact_strength.js"
 fi
