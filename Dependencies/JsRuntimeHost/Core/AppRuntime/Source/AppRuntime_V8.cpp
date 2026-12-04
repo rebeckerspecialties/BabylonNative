@@ -14,6 +14,7 @@
 #include <optional>
 #include <stdexcept>
 #ifdef __ANDROID__
+#include "AndroidV8WorkerPool.h"
 #include <android/log.h>
 #include <sys/system_properties.h>
 #include <chrono>
@@ -41,7 +42,13 @@ namespace Babylon
 #else
                 v8::V8::InitializeExternalStartupData(executablePath);
 #endif
-                m_platform = std::make_unique<Internal::V8Platform>(v8::platform::NewDefaultPlatform());
+                auto createPlatform = [] { return v8::platform::NewDefaultPlatform(); };
+#ifdef __ANDROID__
+                auto platform = Internal::CreateAndroidV8WorkerPool(createPlatform);
+#else
+                auto platform = createPlatform();
+#endif
+                m_platform = std::make_unique<Internal::V8Platform>(std::move(platform));
                 v8::V8::InitializePlatform(m_platform.get());
                 v8::V8::Initialize();
             }

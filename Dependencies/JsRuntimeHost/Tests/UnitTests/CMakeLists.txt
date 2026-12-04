@@ -37,6 +37,10 @@ set(SOURCES
     "Source/Tests.StandardStreamLogger.cpp"
     "Source/Tests.TimeoutDispatcher.cpp")
 
+if(ANDROID AND NAPI_JAVASCRIPT_ENGINE STREQUAL "V8")
+    list(APPEND SOURCES "Source/Tests.AndroidV8WorkerPool.cpp")
+endif()
+
 if((APPLE AND NAPI_JAVASCRIPT_ENGINE STREQUAL "JavaScriptCore") OR
    (ANDROID AND NAPI_JAVASCRIPT_ENGINE STREQUAL "V8" AND NAPI_ANDROID_V8_INTL_ROOT))
     list(APPEND SOURCES "Source/Tests.Intl.cpp")
