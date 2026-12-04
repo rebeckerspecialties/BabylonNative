@@ -11,6 +11,36 @@ function observable() {
     return { add, addOnce: add, tick: () => callback?.() };
 }
 
+test("private glow warmup waits for the opposite winding and keeps live blend, buffers and depth unchanged", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    for (const winding of [1, 2, null]) {
+        const onAfterComposeObservable = observable(), effect = {}, error = Error("glow pipeline failed");
+        const layer = { _mergeDrawWrapper: [{ effect }], _options: { alphaBlendingMode: 1 }, _vertexBuffers: {}, _indexBuffer: {} };
+        const seen = [];
+        const engine = { depthCullingState: { frontFace: winding }, _colorFormat: "rgba8unorm", _depthTextureFormat: "depth24plus-stencil8", currentSampleCount: 1,
+            createRenderPipelineAsync(spec) { seen.push(spec); return [winding === 1 ? Promise.reject(error) : Promise.resolve()]; } };
+        const warm = ctx.preparePortalGlowWinding(engine, { _thinEffectLayer: layer, onAfterComposeObservable });
+        onAfterComposeObservable.tick();
+        if (winding === 1) await assert.rejects(warm.finish(), e => e === error); else await warm.finish();
+        assert.equal(seen.length, winding ? 1 : 0);
+        if (winding) {
+            const [spec] = seen;
+            assert.equal(spec.frontFace, winding === 1 ? 2 : 1);
+            assert.equal(spec.effect, effect);
+            assert.equal(spec.alphaMode, 1);
+            assert.equal(spec.mesh.geometry.getVertexBuffers(), layer._vertexBuffers);
+            assert.equal(spec.mesh.geometry.getIndexBuffer(), layer._indexBuffer);
+            assert.equal(spec.depthStencilFormat, engine._depthTextureFormat);
+            assert.ok(!spec.depthWrite && !spec.depthTest && !spec.cullEnabled && !spec.stencilEnabled);
+        }
+        assert.equal(engine.depthCullingState.frontFace, winding);
+        warm.dispose();
+        onAfterComposeObservable.tick();
+        assert.equal(seen.length, winding ? 1 : 0);
+    }
+});
+
 test("town readiness waits for each visible geometry variant, even with a shared material", async () => {
     const ctx = vm.createContext({});
     vm.runInContext(source, ctx);

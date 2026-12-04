@@ -425,6 +425,24 @@ async function preparePortalDepthVariants(engine, meshes, dedicated) {
     await work;
 }
 
+// A private RTT and a projection view can use opposite front faces for the same glow quad.
+function preparePortalGlowWinding(engine, glow) {
+    var task, failure;
+    var hook = glow.onAfterComposeObservable.addOnce(function () {
+        var layer = glow._thinEffectLayer;
+        var effect = layer._mergeDrawWrapper[0].effect;
+        var winding = engine.depthCullingState.frontFace; // Babylon WebGPU: 1 = CCW, 2 = CW.
+        if (!engine.createRenderPipelineAsync || !effect || (winding !== 1 && winding !== 2)) return;
+        var geometry = { getVertexBuffers: () => layer._vertexBuffers, getIndexBuffer: () => layer._indexBuffer };
+        task = Promise.all(engine.createRenderPipelineAsync({
+            mesh: { geometry: geometry }, effect: effect, frontFace: winding === 1 ? 2 : 1,
+            alphaMode: layer._options.alphaBlendingMode, colorFormat: engine._colorFormat, depthStencilFormat: engine._depthTextureFormat,
+            sampleCount: engine.currentSampleCount, depthTest: false, depthWrite: false, stencilEnabled: false, cullEnabled: false
+        })).catch(error => { failure = { error: error }; });
+    });
+    return { finish: async function () { await task; if (failure) throw failure.error; }, dispose: () => hook.remove() };
+}
+
 // Only called by the dedicated stereo launcher, before a session or render loop exists.
 // The render targets are private; the runtime supplies both projections and outputs after entry.
 async function preparePortalStereoPasses(scene, camera, prepare, draw, manager) {
@@ -2959,6 +2977,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             if (scene.isDisposed) return scene;
             if (dedicatedLaunch && globalThis.__nativeArPortalPrepareStereoPasses === true) {
                 var previousGlow = gl.isEnabled;
+                var glowWinding = preparePortalGlowWinding(engine, gl);
                 try {
                     var warm = await preparePortalStereoPasses(scene, xrCamera, async function () {
                         preparePortalEffects();
@@ -2975,8 +2994,10 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                         scene.render(false);
                         return ready;
                     }, sessionManager);
+                    await glowWinding.finish();
                     reportStatus("native-xr-portal:private-stereo-prepared=" + warm);
                 } finally {
+                    glowWinding.dispose();
                     emitters.releasePreviews();
                     rootScene.setEnabled(false);
                     rootOccluder.setEnabled(false);
