@@ -559,6 +559,9 @@ function createPortalAoGeometryRenderer(scene, camera, aoRatio) {
     }
     var renderer = scene.enableGeometryBufferRenderer(size, undefined, formats);
     if (renderer) {
+        // Blended glass and foliage do not supply an opaque depth surface.
+        // Cutouts and the portal's explicit depth-only mask are separate lists.
+        if (camera.rigCameras.length === 2 && aoRatio > 0) renderer.renderTransparentMeshes = false;
         var observer = scene.onBeforeRenderObservable.add(function () {
             if (scene.geometryBufferRenderer !== renderer) scene.onBeforeRenderObservable.remove(observer);
             else if (updateSize()) renderer.getGBuffer().resize(size);

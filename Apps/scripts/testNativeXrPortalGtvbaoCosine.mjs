@@ -35,6 +35,23 @@ function install() {
     return c;
 }
 
+test("the R8 combine shades display RGB in linear light and leaves compositor coverage alone", () => {
+    const c = install();
+    vm.runInContext(readFileSync(new URL("../Playground/Scripts/native_xr_portal_ao_r8_validation.js", import.meta.url), "utf8"), c);
+    const combine = c.BABYLON.ShaderStore.ShadersStoreWGSL.ssaoCombinePixelShader;
+    assert.match(combine, /#if USE_EXACT_SRGB_CONVERSIONS\s+sceneColor = vec4f\(toGammaSpaceExact\(toLinearSpaceExact\(sceneColor\.rgb\) \* ssaoColor\.r\), sceneColor\.a\)/);
+    assert.match(combine, /if \(uniforms\.portalSourceInGammaSpace > 0\.5 && ssaoColor\.r > 0\.0 && ssaoColor\.r < 1\.0\)/);
+    const exponent = /pow\(ssaoColor\.r, (\d+\.\d+) \/ (\d+\.\d+)\)/.exec(combine);
+    assert.ok(exponent);
+    for (const color of [0.02, 0.18, 0.9]) {
+        for (const visibility of [0, 0.25, 0.5, 1]) {
+            const display = color * visibility ** (Number(exponent[1]) / Number(exponent[2]));
+            assert.ok(Math.abs(display ** 2.2 - color ** 2.2 * visibility) < 1e-6);
+        }
+    }
+    assert.match(combine, /fragmentOutputs\.color = vec4f\(sceneColor\.rgb \* ssaoColor\.r, sceneColor\.a\)/);
+});
+
 // Evaluates the shader's own cumulative-distribution code, not a copy of it.
 function sliceCdf(shader) {
     const body = (name) => functionBody(shader, name);
