@@ -1048,9 +1048,10 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             try {
                 serializationObject.emitRateControl = true;
                 system = BABYLON.GPUParticleSystem.Parse(portalGpuParticleDefinition(serializationObject, scene.getEngine()), scene, rootUrl, true, capacity);
+                system.activeParticleCount = Math.min(capacity, 64);
                 // Dispatch compute before drawing so particle updates do not split the eye color pass.
                 system.updateInAnimate = true;
-                reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + String(capacity));
+                reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + capacity + ":activeLimit=" + system.activeParticleCount);
             } catch (error) {
                 reportStatus("native-xr-portal:particle-gpu-fallback:" + String(error && error.message ? error.message : error));
                 system = null;
@@ -2072,6 +2073,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             throw error;
         }
 
+        globalThis.__nativeArPortalAttachControllerTiming?.(scene, xr);
         var fm = xr.baseExperience.featuresManager;
         if (engine.isWebGPU && BABYLON.WebXRLayers) {
             fm.enableFeature(BABYLON.WebXRLayers.Name, "latest");
