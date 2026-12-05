@@ -2666,6 +2666,11 @@ mod upstream_wgpu_native {
         buffer: wgpu::Buffer,
         size: u64,
         mapped: bool,
+        mapped_for_write: bool,
+        // MAP_WRITE buffers cannot be written by GPU commands (their only
+        // companion usage is COPY_SRC). Keep bytes from previous host writes;
+        // never read out of wgpu's write-only, possibly write-combined view.
+        write_map_shadow: Vec<u8>,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4427,6 +4432,8 @@ mod upstream_wgpu_native {
                     buffer,
                     size: effective_size,
                     mapped: mapped_at_creation,
+                    mapped_for_write: mapped_at_creation,
+                    write_map_shadow: Vec::new(),
                 },
             );
             add_estimated_gpu_memory_bytes(effective_size);
@@ -4484,6 +4491,18 @@ mod upstream_wgpu_native {
                 }
             }
 
+            let resource = self.resources.buffers.get_mut(&buffer_id).unwrap();
+            let shadow = &mut resource.write_map_shadow;
+            if buffer.usage().contains(wgpu::BufferUsages::MAP_WRITE) {
+                let written_end = ranges.iter().filter(|range| range.data_len != 0)
+                    .map(|range| range.offset + range.data_len as u64).max().unwrap_or(0);
+                let written_end = usize::try_from(written_end).map_err(|error| error.to_string())?;
+                if written_end > shadow.len() {
+                    shadow.try_reserve_exact(written_end - shadow.len()).map_err(|error| error.to_string())?;
+                    shadow.resize(written_end, 0);
+                }
+            }
+
             if !was_mapped && mapped_size > 0 {
                 let slice = buffer.slice(mapped_offset..mapped_end);
                 let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -4521,6 +4540,9 @@ mod upstream_wgpu_native {
                     .get_mapped_range_mut()
                     .map_err(|error| format!("mapped range unavailable: {error}"))?;
                 mapped.copy_from_slice(source);
+                if !shadow.is_empty() {
+                    shadow[range.offset as usize..range_end as usize].copy_from_slice(source);
+                }
             }
 
             if was_mapped || mapped_size > 0 {
@@ -4528,6 +4550,7 @@ mod upstream_wgpu_native {
             }
             if let Some(resource) = self.resources.buffers.get_mut(&buffer_id) {
                 resource.mapped = false;
+                resource.mapped_for_write = false;
             }
             Ok(())
         }
@@ -4570,6 +4593,7 @@ mod upstream_wgpu_native {
                     }
                     buffer.buffer.unmap();
                     buffer.mapped = false;
+                    buffer.mapped_for_write = false;
                     return Ok(());
                 }
             };
@@ -4632,6 +4656,7 @@ mod upstream_wgpu_native {
                 2 => wgpu::MapMode::Write,
                 _ => return Err("Invalid GPUMapMode".into()),
             };
+            resource.mapped_for_write = mode == wgpu::MapMode::Write;
             resource.buffer.map_async(mode, offset..offset + size, move |result| {
                 completed(context, result.is_ok());
             });
@@ -4650,6 +4675,7 @@ mod upstream_wgpu_native {
             if let Some(resource) = self.resources.buffers.get_mut(&id) {
                 resource.buffer.unmap();
                 resource.mapped = false;
+                resource.mapped_for_write = false;
             }
         }
 
@@ -4678,6 +4704,15 @@ mod upstream_wgpu_native {
             let end = start + copy_len as u64;
             let slice = buffer_resource.buffer.slice(start..end);
             if buffer_resource.mapped {
+                if buffer_resource.mapped_for_write {
+                    let shadow = &buffer_resource.write_map_shadow;
+                    let len = copy_len.min(shadow.len().saturating_sub(start as usize));
+                    if len > 0 {
+                        output[..len].copy_from_slice(&shadow[start as usize..start as usize + len]);
+                    }
+                    output[len..copy_len].fill(0);
+                    return Ok(());
+                }
                 let mapped = slice.get_mapped_range().map_err(|error| error.to_string())?;
                 output[..copy_len].copy_from_slice(&mapped[..copy_len]);
                 return Ok(());
@@ -8287,6 +8322,8 @@ mod upstream_wgpu_native {
                         self.pending_buffer_writes.retain(|write| write.buffer != resource.buffer);
                         resource.buffer.destroy();
                         resource.mapped = false;
+                        resource.mapped_for_write = false;
+                        resource.write_map_shadow = Vec::new();
                     }
                 }
                 2 => {
@@ -10495,6 +10532,38 @@ mod upstream_wgpu_native {
     #[cfg(test)]
     mod tests {
         use super::map_texture_format;
+
+        #[test]
+        #[ignore = "requires a native GPU adapter; run explicitly on device"]
+        fn write_mapped_buffers_read_initial_and_previous_host_bytes() {
+            let mut context = super::InteropBackendContext::create(super::LocalBootstrapConfig {
+                width: 1, height: 1, surface_layer: std::ptr::null_mut(), prefer_low_power: false, hdr10: false,
+            }).unwrap();
+            // Babylon's vertex initialization does not request MAP_READ or MAP_WRITE.
+            let vertex = context.create_buffer(16, 0x20, true).unwrap();
+            let mut bytes = [99; 16];
+            context.read_buffer(vertex, 0, &mut bytes).unwrap();
+            assert_eq!(bytes, [0; 16]);
+            context.unmap_buffer(vertex);
+
+            let staging = context.create_buffer(16, 0x02 | 0x04, true).unwrap();
+            let update = [1u8, 3, 5, 7];
+            context.write_mapped_ranges(staging, 0, 16, &[crate::BabylonWgpuMappedRangeWrite {
+                offset: 8, data: update.as_ptr(), data_len: update.len(),
+            }]).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel::<bool>();
+            extern "C" fn completed(context: usize, success: bool) {
+                let tx = unsafe { Box::from_raw(context as *mut std::sync::mpsc::Sender<bool>) };
+                let _ = tx.send(success);
+            }
+            context.begin_map(staging, 2, 8, 8, completed, Box::into_raw(Box::new(tx)) as usize).unwrap();
+            assert!(rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap());
+            context.finish_map(staging).unwrap();
+            let mut remapped = [99; 8];
+            context.read_buffer(staging, 8, &mut remapped).unwrap();
+            assert_eq!(remapped, [1, 3, 5, 7, 0, 0, 0, 0]);
+            context.unmap_buffer(staging);
+        }
 
         #[test]
         #[ignore = "requires a native GPU adapter; run explicitly on device"]
