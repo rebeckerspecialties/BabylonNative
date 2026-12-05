@@ -396,11 +396,10 @@ var engine = null;
                     renderLoopErrorCount = 0;
                 } catch (error) {
                     renderLoopErrorCount += 1;
-                    reportStatus("runner:renderloop-error:" + String(error && error.message ? error.message : error));
-
-                    if (renderLoopErrorCount >= 5) {
+                    if (renderLoopErrorCount === 1) {
+                        reportStatus("runner:renderloop-error:" + String(error && (error.stack || error.message) || error));
+                    } else if (renderLoopErrorCount === 5) {
                         reportStatus("runner:renderloop-error-persistent");
-                        renderLoopErrorCount = 0;
                     }
                 }
             };
