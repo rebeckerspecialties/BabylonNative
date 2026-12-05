@@ -80,7 +80,7 @@ namespace Babylon
         }
     }
 
-    void XRGPUBinding::Initialize(Napi::Env env, const XRTransformInput& input)
+    void XRGPUBinding::Initialize(Napi::Env env, [[maybe_unused]] const XRTransformInput& input)
     {
         Napi::HandleScope scope{env};
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
