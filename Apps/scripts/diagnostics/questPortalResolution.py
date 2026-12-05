@@ -50,14 +50,14 @@ def comparable_pose(first, other):
 def score(log, pid, width):
     rows = [line.split(maxsplit=3) for line in log.splitlines()]
     app = [(float(row[0]), row[3]) for row in rows if len(row) == 4 and row[1] == pid]
+    if any(re.search(r"FATAL EXCEPTION|runner:(?:renderloop-)?error:|native-xr-portal:ssao2-error:", row) for _, row in app):
+        raise ValueError("Portal logged a rendering or startup exception")
     extents = {m.groups() for _, s in app if (m := re.search(
         r"OpenXR Vulkan projection: (\d+)x(\d+), 2 slices, 1 sample", s))}
     if len(extents) != 1 or int(next(iter(extents))[0]) != width:
         return None
     if not any("gtvbao=cosine-weighted" in row for _, row in app):
         return None
-    if any(re.search(r"FATAL EXCEPTION|runner:renderloop-error:|native-xr-portal:ssao2-error:", row) for _, row in app):
-        raise ValueError("Portal logged a rendering exception")
     placed = [(t, row.split(":placed:", 1)[1]) for t, row in app if ":placed:portal=" in row]
     if len(placed) != 1:
         return None

@@ -30,6 +30,10 @@ class PortalResolutionTests(unittest.TestCase):
         self.assertTrue(comparable_pose(self.pose, "portal=0.01,0,2:camera=0,1,0:yaw=6.29:floorPlane=none"))
         self.assertFalse(comparable_pose(self.pose, self.pose.replace("0,0,2", "0,0,2.1")))
 
+    def test_reject_startup_exception_before_projection(self):
+        with self.assertRaisesRegex(ValueError, "startup exception"):
+            score("1.0 42 42 I BabylonNative: runner:error:cannot prepare scene", "42", 2032)
+
 
 if __name__ == "__main__":
     unittest.main()
