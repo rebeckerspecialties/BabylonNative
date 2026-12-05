@@ -114,12 +114,22 @@ def main():
     try:
         for width in widths(args.first_width, args.last_width):
             adb("shell", "am", "force-stop", PACKAGE)
+            time.sleep(2)  # Let Quest Home take focus before opening another XR session.
             adb("shell", "setprop", WIDTH, str(width))
             path = args.out / f"{width}.log"
             with capture_log(args.serial, path):
                 adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", APP)
-                pid = adb("shell", "pidof", PACKAGE)
-                if not pid.isdecimal():
+                launch_deadline = time.monotonic() + 8
+                pid = ""
+                while time.monotonic() < launch_deadline:
+                    try:
+                        pid = adb("shell", "pidof", PACKAGE)
+                    except subprocess.CalledProcessError:
+                        pass
+                    if pid.isdecimal():
+                        break
+                    time.sleep(0.2)
+                else:
                     raise ValueError("Expected one Portal process")
                 deadline = time.monotonic() + 75
                 while time.monotonic() < deadline:
