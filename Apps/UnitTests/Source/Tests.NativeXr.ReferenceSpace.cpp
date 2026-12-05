@@ -110,6 +110,25 @@ TEST(NativeXrReferenceSpace, RetainedEyeViewsMaterializeIndependentSnapshots)
     });
 }
 
+TEST(NativeXrReferenceSpace, MonoscopicEyeKeepsTextureZeroWithoutBecomingAnObserver)
+{
+    RunReferenceSpaceTest([](Napi::Env env) {
+        const auto create = Babylon::XRViewerPose::Initialize(env, env.Global().Get("testSnapshot").As<Napi::Function>());
+        auto source = MakeEyes();
+        source.resize(1);
+        const auto session = Napi::Object::New(env);
+        for (bool mono : {false, true})
+        {
+            source.front().IsMonoscopic = mono;
+            const auto pose = Babylon::XRViewerPose::New(env, create, source, {}, true, session, {}, 7);
+            const auto view = pose.Get("views").As<Napi::Array>().Get(uint32_t{0}).As<Napi::Object>();
+            EXPECT_EQ(view.Get("eye").As<Napi::String>().Utf8Value(), mono ? "none" : "left");
+            EXPECT_FALSE(view.Get("isFirstPersonObserver").As<Napi::Boolean>().Value());
+            EXPECT_EQ(create.Get("currentEye").As<Napi::Function>().Call({view, session, Napi::Number::New(env, 7)}).As<Napi::Number>().Int32Value(), 0);
+        }
+    });
+}
+
 TEST(NativeXrReferenceSpace, ViewerPoseKeepsItsOwnTransformAndFrozenEyeList)
 {
     RunReferenceSpaceTest([](Napi::Env env) {

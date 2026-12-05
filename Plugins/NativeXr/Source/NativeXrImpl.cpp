@@ -187,6 +187,13 @@ namespace Babylon
 
         Napi::Value NativeXr::Impl::GetRenderTargetForViewIndex(uint32_t viewIndex) const
         {
+            // The legacy eye-name provider maps "none" to the observer slot. A
+            // handheld projection instead uses texture zero for its unpaired view.
+            if (viewIndex == 2 && m_sessionState && m_sessionState->Frame && !m_sessionState->Frame->Views.empty() &&
+                m_sessionState->Frame->Views.front().IsMonoscopic)
+            {
+                viewIndex = 0;
+            }
             if (m_sessionState == nullptr || m_sessionState->ActiveViewConfigurations.size() <= viewIndex)
             {
                 return m_env.Null();
