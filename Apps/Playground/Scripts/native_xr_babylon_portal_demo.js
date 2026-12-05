@@ -14,13 +14,27 @@ function portalParticleDefinition(definition, engine, standardBlend) {
     const ext = engine.isWebGPU && engine.getCaps().astc ? "ktx" : "png";
     // Camera composition needs alpha coverage. Additive blending preserved zero destination alpha.
     const live = Math.min(definition.capacity, definition.emitRate * definition.maxLifeTime);
-    const density = Math.max(1, live / PortalParticleLimit);
-    // Preserve the transmittance of overlapping sprites at the reduced density:
-    // (1 - newAlpha)^limit = (1 - authoredAlpha)^live. Keep the authored colors.
+    // Halfway in optical density between the faint low-count effect and full compensation.
+    const density = (1 + Math.max(1, live / PortalParticleLimit)) / 2;
     const coverage = ([r, g, b, a]) => [r, g, b, 1 - (1 - a) ** density];
+    const stops = definition.colorGradients.map(stop => ({ ...stop, color1: coverage(stop.color1),
+        ...(stop.color2 ? { color2: coverage(stop.color2) } : {}) }));
+    // The authored gradients ended at full opacity and maximum size. Keep their
+    // color trajectory, but fade the last third in the existing gradient LUT.
+    const last = stops.pop(), prior = stops[stops.length - 1], t = 2 / 3;
+    const shoulder = { gradient: prior.gradient + t * (last.gradient - prior.gradient) };
+    for (const key of ["color1", "color2"]) {
+        if (!last[key]) continue;
+        const from = prior[key] || prior.color1;
+        shoulder[key] = from.map((v, i) => v + (last[key][i] - v) * t);
+        last[key][3] = 0;
+    }
+    stops.push(shoulder, last);
     return { ...definition, texture: { ...definition.texture, name: "native_xr_portal_particle_coverage." + ext, hasAlpha: true },
-        colorGradients: definition.colorGradients.map(stop => ({ ...stop, color1: coverage(stop.color1),
-            ...(stop.color2 ? { color2: coverage(stop.color2) } : {}) })),
+        // The lintel also serves as the tracked marker; keep live particles with its pose.
+        isLocal: definition.emitterId === "pilar3" || definition.isLocal,
+        colorGradients: stops,
+        sizeGradients: [...definition.sizeGradients, { gradient: 1, factor1: 0, factor2: 0 }],
         blendMode: standardBlend, minEmitPower: 0.12, maxEmitPower: 0.35 };
 }
 
@@ -293,7 +307,7 @@ function preparePortalDrawBindings(scene, root, meshes, eye) {
 
 // Prepare emitters stopped. With no dedicated loading phase, spread the parses across frames.
 function createPortalEmitterQueue(scene, load, reportError) {
-    var pending = [], loads = [], previews = [], emitters, markerSystem, next = 0, scheduled;
+    var pending = [], loads = [], previews = [], emitters, markerSystem, markerSettings, next = 0, scheduled;
     function activate(index) {
         var system = pending[index];
         if (system && emitters && !scene.isDisposed) {
@@ -368,14 +382,40 @@ function createPortalEmitterQueue(scene, load, reportError) {
         place: function (origins) {
             if (emitters || scene.isDisposed) return;
             emitters = origins;
-            if (markerSystem) markerSystem.emitter = origins[0];
+            if (markerSystem) {
+                if (markerSettings) {
+                    Object.assign(markerSystem.particleEmitterType, markerSettings.cylinder);
+                    Object.assign(markerSystem, markerSettings.sprite);
+                }
+                markerSystem.emitter = origins[0];
+            }
             for (var i = 0; i < pending.length; i++) activate(i);
             prepare();
         },
         aim: function (marker) {
-            if (emitters || scene.isDisposed || markerSystem || !pending[0]) return;
+            if (emitters || scene.isDisposed) return;
+            if (markerSystem) {
+                if (markerSettings && markerSettings.visible !== !!marker) {
+                    markerSettings.visible = !!marker;
+                    markerSystem.layerMask = marker ? markerSettings.sprite.layerMask : 0;
+                }
+                return;
+            }
+            if (!marker || !pending[0]) return;
             markerSystem = pending[0];
             pending[0] = null;
+            var cylinder = markerSystem.particleEmitterType;
+            if (cylinder) {
+                var {radius, height, radiusRange} = cylinder;
+                var {minScaleX, maxScaleX, minScaleY, maxScaleY, minEmitPower, maxEmitPower, layerMask} = markerSystem;
+                markerSettings = { visible: true, cylinder: {radius, height, radiusRange},
+                    sprite: {minScaleX, maxScaleX, minScaleY, maxScaleY, minEmitPower, maxEmitPower, layerMask} };
+                // The reticle's centerline is a 75 mm radius ring, not a 1 m lintel.
+                Object.assign(cylinder, {radius: 0.075, height: 0.012, radiusRange: 0.16});
+                markerSystem.minScaleX = markerSystem.maxScaleX = markerSystem.minScaleY = markerSystem.maxScaleY = 0.08;
+                markerSystem.minEmitPower = 0.012;
+                markerSystem.maxEmitPower = 0.035;
+            }
             markerSystem.emitter = marker;
             markerSystem.start();
         }
@@ -2554,7 +2594,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var nativeInvertOccluderSide = globalThis.__nativeArPortalInvertOccluderSide !== false;
 
         function applyMarkerVisibility(visible) {
-            if (visible) emitters.aim(marker);
+            emitters.aim(visible ? marker : null);
             gl.isEnabled = (visible && !(referenceFloor && floorHalo)) || portalAppearded;
             if (floorHalo) floorHalo.isVisible = !!referenceFloor && visible;
             if (nativeMarkerVisible === visible) {

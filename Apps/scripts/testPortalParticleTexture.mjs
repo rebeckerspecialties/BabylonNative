@@ -33,18 +33,22 @@ test("only the authored WebGPU flare selects ASTC, leaving CPU fallback and samp
     }
 });
 
-test("64 sprites preserve the opacity envelope without bleaching either color gradient or mutating the source", () => {
+test("the 64-sprite envelope retains the authored colors, peaks between the two accepted controls and dies transparent", () => {
     for (const spec of emitters) {
         const source = JSON.stringify(spec);
         const result = ctx.portalParticleDefinition(spec, { isWebGPU: false }, 1);
+        assert.equal(result.isLocal, spec.emitterId === "pilar3");
         for (const [i, stop] of spec.colorGradients.entries()) {
             for (const key of ["color1", "color2"]) {
-                const color = Array.from(result.colorGradients[i][key]);
+                const color = Array.from(result.colorGradients[i ? 2 : 0][key]);
                 assert.deepEqual(color.slice(0, 3), stop[key].slice(0, 3));
-                assert.ok(color[3] > 0.25 && color[3] < 0.3);
-                assert.ok(Math.abs(64 * Math.log1p(-color[3]) - 200 * Math.log1p(-stop[key][3])) < 1e-10);
+                if (!i) assert.ok(color[3] > 0.18 && color[3] < 0.20);
+                else assert.equal(color[3], 0);
+                assert.ok(result.colorGradients[1][key][3] > 0.18);
             }
         }
+        assert.equal(result.sizeGradients.at(-1).factor1, 0);
+        assert.equal(result.sizeGradients.at(-1).factor2, 0);
         assert.equal(JSON.stringify(spec), source);
     }
 });

@@ -237,11 +237,22 @@ test("the tracked marker transfers its live emitter to the lintel without restar
     vm.runInContext(source, ctx);
     const starts = [], systems = [0, 1, 2].map(i => ({start() { starts.push([i, this.emitter]); }}));
     const queue = ctx.createPortalEmitterQueue({onAfterRenderObservable:observable()}, i => systems[i], assert.fail);
+    const cylinder = systems[0].particleEmitterType = {radius:0.2,height:1,radiusRange:1};
+    Object.assign(systems[0], {minScaleX:1,maxScaleX:1,minScaleY:1,maxScaleY:1,minEmitPower:.12,maxEmitPower:.35,layerMask:15});
     await queue.prepareBeforeSession();
     queue.aim("torus"); queue.aim("torus");
+    assert.deepEqual(cylinder, {radius:.075,height:.012,radiusRange:.16});
+    assert.equal(systems[0].maxScaleX * .5, .04);
+    queue.aim(null); assert.equal(systems[0].layerMask,0);
+    queue.aim("torus"); assert.equal(systems[0].layerMask,15);
+    queue.aim(null);
     queue.place(["top", "left", "right"]); queue.aim("retired torus");
     assert.deepEqual(starts, [[0,"torus"],[1,"left"],[2,"right"]]);
     assert.deepEqual(systems.map(system => system.emitter), ["top","left","right"]);
+    assert.deepEqual(cylinder,{radius:.2,height:1,radiusRange:1});
+    assert.equal(systems[0].maxScaleX,1);
+    assert.equal(systems[0].maxEmitPower,.35);
+    assert.equal(systems[0].layerMask,15);
 });
 
 for (const placedAt of [0, 1, 3]) {
