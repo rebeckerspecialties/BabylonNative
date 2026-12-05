@@ -25,8 +25,11 @@
             if (stage < 0 && now - switched < 8000) return;
             if (stage >= 0 && now - switched < 5000) return;
             if (stage >= 0) {
-                if (!effect.fragmentSourceCode.includes("portalSliceCdfHalf") || effect.name.fragment !== stages[stage])
-                    throw Error("Unexpected active shader in placed comparison");
+                if (effect.name.fragment !== stages[stage] || !store[stages[stage] + "PixelShader"].includes("portalSliceCdfHalf")) {
+                    scene.onAfterRenderObservable.remove(token);
+                    report("portal-comparison-error:expected " + stages[stage] + ", got " + JSON.stringify(effect.name));
+                    return;
+                }
                 const m = scene.activeCamera.getViewMatrix().m;
                 if (!pose) pose = m.slice();
                 for (let i = 0; i < 16; ++i) drift = Math.max(drift, Math.abs(m[i] - pose[i]));
@@ -43,7 +46,9 @@
             }
             ++stage;
             if (stage === stages.length) scene.onAfterRenderObservable.remove(token);
-            pass.updateEffect(effect.defines, null, null, undefined, undefined,
+            // ThinSSAO2PostProcess.updateEffect ignores its arguments and always
+            // selects the stock shader. Preserve its bindings and change only source.
+            BABYLON.EffectWrapper.prototype.updateEffect.call(pass._effectWrapper, effect.defines, null, null, undefined, undefined,
                 (_effect, error) => report("portal-comparison-error:" + error), undefined, stages[stage] || "ssao2");
             switched = now; previous = count = hi = drift = 0; lo = Infinity;
         });
