@@ -59,3 +59,16 @@ Canonical worktrees were not staged wholesale:
 - **BabylonNative `wgpu`**: 31 modified and 20 untracked paths. Portal transition/motion diagnostics and render-loop error logging have separate published commits in QA; mutex diagnostics are in #81 and single-projection ordering is in #59. Remaining local groups include a different wgpu/Canvas port, NativeWebGPU validation and CTS experiments, and Android V8 build/link changes. None is required by the posted comparison APK. Do not use this checkout to regenerate a claimed CI release.
 - **Babylon.js `webgpu-depthprepass-vls`**: four deleted release metadata files, loader and loader-test edits, uniform-buffer code/test, three WGSL fragment shaders, and an untracked accessor transformer. Two local commits are ahead of its configured tracking branch, which also has divergent history. Use the pinned upstream source and tracked bundle patch series instead.
 - **webapp `main`**: dirty bubblewrap submodule (untracked Gradle cache). **Samples** and **wgpu** canonical working files clean. **wgpu-native**: untracked `mutants.out/` and `mutants.out.old/` reports; no tracked changes in the canonical checkout.
+
+The follow-up clean build at `bff5625d` passed all three APK jobs. Its ordinary Factotum APK was installed from scratch and the device SHA-256 matched `cacd140437606a267263acaf7c11e312542a8f16e490ca6408c577b1bfa77562`. The APK contains both glyph coverage settings. One startup reached focused stereo with pixels in both eyes at 1216x1344 per eye and FFR 2. This does not qualify moving education glyphs. The earlier Factotum SHA above is historical.
+
+Independent uninstrumented Portal control on wgpu 30 (installed original `8e289ca2`), with the headset resting at the same placement, 60 Hz and 2x scene MSAA. Each result has 22 one-second bins:
+
+| Submitted per eye | Mean FPS | Minimum FPS | Median App |
+|---|---:|---:|---:|
+| 2032x2245 | 8.86 | 8 | 85.60 ms |
+| 2030x2243 | 8.23 | 8 | 86.59 ms |
+| 2028x2241 | 8.82 | 8 | 85.63 ms |
+| 1216x1344 (separate lower-resolution control) | 12.91 | 12 | 37.29 ms |
+
+The first two ~0.1% width steps did not expose an AR cliff. Neither the 15 FPS threshold nor motion quality can be inferred from these controls.
