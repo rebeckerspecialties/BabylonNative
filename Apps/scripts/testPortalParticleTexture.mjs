@@ -22,21 +22,19 @@ test("only the authored WebGPU flare selects ASTC, leaving CPU fallback and samp
     const spec = emitters[0];
     for (const [webgpu, astc] of [[false, false], [false, true], [true, false], [true, true]]) {
         const engine = { isWebGPU: webgpu, getCaps: () => ({ astc }) };
-        const chosen = ctx.portalGpuParticleDefinition(spec, engine);
-        if (webgpu && astc) {
-            assert.equal(chosen.texture.name, "native_xr_portal_particle_flare.ktx");
-            assert.deepEqual({ ...chosen.texture, name: spec.texture.name }, spec.texture);
-            assert.equal(spec.texture.name, "native_xr_portal_particle_flare.png");
-            const other = { texture: { name: "another.png" } };
-            assert.equal(ctx.portalGpuParticleDefinition(other, engine), other);
-        } else {
-            assert.equal(chosen, spec);
-        }
+        const chosen = ctx.portalParticleDefinition(spec, engine, BABYLON.ParticleSystem.BLENDMODE_STANDARD);
+        assert.equal(chosen.texture.name, "native_xr_portal_particle_coverage." + (webgpu && astc ? "ktx" : "png"));
+        assert.equal(chosen.texture.hasAlpha,true);
+        assert.equal(chosen.blendMode,BABYLON.ParticleSystem.BLENDMODE_STANDARD);
+        assert.ok(chosen.minEmitPower > 0);
+        assert.deepEqual({...chosen.texture, name:spec.texture.name, hasAlpha:spec.texture.hasAlpha},spec.texture);
+        const other = {texture:{name:"another.png"}};
+        assert.equal(ctx.portalParticleDefinition(other,engine,1),other);
     }
 });
 
 test("the linear ASTC flare has every mip through 1x1 with no trailing or missing blocks", () => {
-    const bytes = readFileSync(new URL("native_xr_portal_particle_flare.ktx", assets));
+    const bytes = readFileSync(new URL("native_xr_portal_particle_coverage.ktx", assets));
     assert.equal(bytes.readUInt32LE(28), 0x93b0);
     assert.deepEqual([36, 40, 52, 56].map(i => bytes.readUInt32LE(i)), [512, 492, 1, 10]);
     let offset = 64 + bytes.readUInt32LE(60);

@@ -32,6 +32,7 @@ if [ "$mode" = gt-vbao-temporal ]; then
     mode=gt-vbao-geometry
 fi
 set -- "$base/native_xr_portal_manual_validation.js"
+case $device in adb:*|print:quest1) ;; *) set -- "$@" "$base/native_xr_portal_handheld_prep.js" ;; esac
 if [ "$quest1" = true ]; then set -- "$@" "$base/quest-touch-v2.js"; fi
 if [ "$quest1:$mode" = true:gt-vbao-geometry ]; then
     set -- "$@" "$base/native_xr_portal_contact_strength.js"
