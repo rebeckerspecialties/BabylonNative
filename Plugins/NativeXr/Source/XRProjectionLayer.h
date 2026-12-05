@@ -1,5 +1,7 @@
 #pragma once
 
+#include "XRTransformInput.h"
+
 #include <napi/napi.h>
 #include <XR.h>
 
@@ -16,7 +18,7 @@ namespace Babylon
     class XRProjectionLayer final : public Napi::ObjectWrap<XRProjectionLayer>
     {
     public:
-        static void Initialize(Napi::Env env);
+        static void Initialize(Napi::Env env, const XRTransformInput& input);
         static Napi::Object New(Napi::Env env, const Napi::Object& session, const Napi::Object& init, const Napi::Object& device);
 
         explicit XRProjectionLayer(const Napi::CallbackInfo& info);
@@ -34,7 +36,8 @@ namespace Babylon
     private:
         Napi::ObjectReference m_sessionReference{};
         Napi::ObjectReference m_device{};
-        Napi::ObjectReference m_deltaPose{};
+        XRTransformInput m_transformInput;
+        Napi::ObjectReference m_deltaPose{}, m_nativeDeltaPose{};
         std::string m_colorFormat{};
         std::string m_depthStencilFormat{};
         uint32_t m_textureUsage{};

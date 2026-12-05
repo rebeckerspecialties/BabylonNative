@@ -27,11 +27,12 @@ namespace Babylon
     // Using Plugins namespace warning C5046: 'Babylon::`anonymous-namespace'::XRFrame::xxx': Symbol involving type with internal linkage not defined
     namespace Plugins
     {
-        void XRFrame::Initialize(Napi::Env env)
+        void XRFrame::Initialize(Napi::Env env, const XRTransformInput& input)
         {
             Napi::HandleScope scope{ env };
 
-            Napi::Function func = DefineClass(
+            Napi::Function func = BindTransformInput(input, [&](void* data) {
+                    return DefineClass(
                 env,
                 JS_CLASS_NAME,
                 {
@@ -47,6 +48,7 @@ namespace Babylon
                     InstanceAccessor("trackedAnchors", &XRFrame::GetTrackedAnchors, nullptr),
                     InstanceAccessor("worldInformation", &XRFrame::GetWorldInformation, nullptr),
                     InstanceAccessor("featurePointCloud", &XRFrame::GetFeaturePointCloud, nullptr),
+                }, data);
                 });
 
             env.Global().Set(JS_CLASS_NAME, func);
@@ -65,6 +67,7 @@ namespace Babylon
 
         XRFrame::XRFrame(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<XRFrame>{ info }
+            , m_transformInput{TransformInputFor(info)}
             , m_imageTrackingResultsArray{ Napi::Persistent(Napi::Array::New(info.Env())) }
             , m_jsTransform{ Napi::Persistent(XRRigidTransform::New(info.Env())) }
             , m_transform{ *XRRigidTransform::Unwrap(m_jsTransform.Value()) }
@@ -403,7 +406,7 @@ namespace Babylon
 
         Napi::Value XRFrame::CreateAnchor(const Napi::CallbackInfo& info)
         {
-            XRRigidTransform* transform = XRRigidTransform::Unwrap(info[0].As<Napi::Object>());
+            XRRigidTransform* transform = XRRigidTransform::Unwrap(NativeTransform(m_transformInput, info[0]));
             auto* referenceSpace = XRReferenceSpace::Unwrap(info[1].As<Napi::Object>());
             return CreateNativeAnchor(info, referenceSpace->GetPoseInNativeSpace(transform->GetNativePose()), nullptr);
         }

@@ -21,11 +21,11 @@ namespace Babylon
         // Publishes the interface object and returns the function that makes a pose. The caller
         // keeps that function: it is deliberately not reachable from script, which can therefore
         // neither construct a pose nor attach its own "views" to one.
-        static Napi::Function Initialize(Napi::Env env)
+        static Napi::Function Initialize(Napi::Env env, const Napi::Function& snapshot)
         {
             // ES2015 only: this is evaluated on every supported engine (no class fields).
             const auto parts = Napi::Eval(env, R"JS(
-                (function (materializeTransform, Transform) {
+                (function (snapshot) {
                     "use strict";
                     var slots = new WeakMap();
                     var get = slots.get.bind(slots), set = slots.set.bind(slots);
@@ -40,7 +40,7 @@ namespace Babylon
                         return state;
                     }
                     function transform(state, data, offset) {
-                        return state.transform || (state.transform = materializeTransform(new Transform(), data, offset));
+                        return state.transform || (state.transform = snapshot(data, offset));
                     }
                     Object.defineProperties(XRView.prototype, {
                         eye: attribute(function () { return names[eye(this).index]; }),
@@ -106,15 +106,7 @@ namespace Babylon
                     };
                     return [XRViewerPose, create, XRView];
                 })
-            )JS", "babylon-native://plugins/NativeXr/XRViewerPose.js").As<Napi::Function>().Call({
-                Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
-                    const auto result = info[0].As<Napi::Object>();
-                    auto data = info[1].As<Napi::Float32Array>();
-                    const auto offset = info[2].As<Napi::Number>().Uint32Value();
-                    auto* p = data.Data() + offset;
-                    XRRigidTransform::Unwrap(result)->Update(xr::Pose{{p[0], p[1], p[2]}, {p[3], p[4], p[5], p[6]}});
-                    return result;
-                }), env.Global().Get("XRRigidTransform")}).As<Napi::Array>();
+            )JS", "babylon-native://plugins/NativeXr/XRViewerPose.js").As<Napi::Function>().Call({snapshot}).As<Napi::Array>();
             env.Global().Set(JS_CLASS_NAME, parts.Get(uint32_t{0}));
             env.Global().Set("XRView", parts.Get(uint32_t{2}));
             return parts.Get(uint32_t{1}).As<Napi::Function>();

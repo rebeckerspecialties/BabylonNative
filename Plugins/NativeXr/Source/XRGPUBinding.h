@@ -1,5 +1,7 @@
 #pragma once
 
+#include "XRTransformInput.h"
+
 #include <napi/napi.h>
 
 namespace Babylon
@@ -13,7 +15,7 @@ namespace Babylon
     class XRGPUBinding final : public Napi::ObjectWrap<XRGPUBinding>
     {
     public:
-        static void Initialize(Napi::Env env);
+        static void Initialize(Napi::Env env, const XRTransformInput& input);
 
         explicit XRGPUBinding(const Napi::CallbackInfo& info);
 

@@ -80,11 +80,11 @@ namespace Babylon
         }
     }
 
-    void XRGPUBinding::Initialize(Napi::Env env)
+    void XRGPUBinding::Initialize(Napi::Env env, const XRTransformInput& input)
     {
         Napi::HandleScope scope{env};
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
-        XRShapedLayer::Initialize(env);
+        XRShapedLayer::Initialize(env, input);
         XRMediaBinding::Initialize(env);
 #endif
         auto constructor = DefineClass(

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "XRTransformInput.h"
+
 #include <stdexcept>
 #include <algorithm>
 #include <memory>
@@ -14,15 +16,17 @@ namespace Babylon
         static constexpr auto JS_CLASS_NAME = "XRReferenceSpace";
 
     public:
-        static void Initialize(Napi::Env env)
+        static void Initialize(Napi::Env env, const XRTransformInput& input)
         {
             Napi::HandleScope scope{env};
 
-            Napi::Function func = DefineClass(
+            Napi::Function func = BindTransformInput(input, [&](void* data) {
+                    return DefineClass(
                 env,
                 JS_CLASS_NAME,
                 {
                     InstanceMethod("getOffsetReferenceSpace", &XRReferenceSpace::GetOffsetReferenceSpace),
+                }, data);
                 });
 
             env.Global().Set(JS_CLASS_NAME, func);
@@ -91,6 +95,7 @@ namespace Babylon
 
         XRReferenceSpace(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<XRReferenceSpace>{info}
+            , m_transformInput{TransformInputFor(info)}
         {
             if (info.Length() > 0)
             {
@@ -116,7 +121,7 @@ namespace Babylon
                 }
                 else
                 {
-                    m_jsTransform = Napi::Persistent(info[0].As<Napi::Object>());
+                    m_jsTransform = Napi::Persistent(NativeTransform(m_transformInput, info[0]));
                 }
             }
         }
@@ -162,7 +167,8 @@ namespace Babylon
             // TODO: Handle XRBoundedReferenceSpace case
             // https://immersive-web.github.io/webxr/#dom-xrreferencespace-getoffsetreferencespace
 
-            auto* offset = XRRigidTransform::Unwrap(info[0].As<Napi::Object>());
+            auto native = NativeTransform(m_transformInput, info[0]);
+            auto* offset = XRRigidTransform::Unwrap(native);
             if (offset == nullptr)
             {
                 throw std::runtime_error{"XRReferenceSpace.getOffsetReferenceSpace requires an XRRigidTransform."};
@@ -177,12 +183,13 @@ namespace Babylon
                 Unwrap(space)->m_floorHeight = m_floorHeight;
                 return space;
             }
-            auto space = XRReferenceSpace::New(info);
+            auto space = XRReferenceSpace::New(info.Env(), native);
             Unwrap(space)->m_viewer = m_viewer;
             Unwrap(space)->m_floorHeight = m_floorHeight;
             return space;
         }
 
+        XRTransformInput m_transformInput;
         Napi::ObjectReference m_jsTransform{};
         std::shared_ptr<float> m_floorHeight;
         bool m_viewer{};

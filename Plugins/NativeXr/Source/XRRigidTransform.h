@@ -142,7 +142,7 @@ namespace Babylon
         static constexpr size_t MATRIX_SIZE = 16;
 
     public:
-        static void Initialize(Napi::Env env)
+        static Napi::Function Initialize(Napi::Env env)
         {
             Napi::HandleScope scope{env};
 
@@ -150,38 +150,25 @@ namespace Babylon
                 env,
                 JS_CLASS_NAME,
                 {
-                    InstanceAccessor("position", &XRRigidTransform::Position, nullptr),
-                    InstanceAccessor("orientation", &XRRigidTransform::Orientation, nullptr),
-                    InstanceAccessor("matrix", &XRRigidTransform::Matrix, nullptr),
+                    InstanceAccessor("position", &XRRigidTransform::Position, nullptr, napi_configurable),
+                    InstanceAccessor("orientation", &XRRigidTransform::Orientation, nullptr, napi_configurable),
+                    InstanceAccessor("matrix", &XRRigidTransform::Matrix, nullptr, napi_configurable),
                     InstanceAccessor("inverse", &XRRigidTransform::Inverse, nullptr, napi_configurable),
                 });
 
-            // A live transform keeps its inverse alive, but an unreachable pair is collectible.
-            // Keep those edges outside the wrappers so inverse also works after Object.freeze.
-            // ES2015 only: this is evaluated on every supported engine.
-            Napi::Eval(env, R"JS(
-                (function (proto) {
-                    "use strict";
-                    var cache = new WeakMap();
-                    var get = cache.get.bind(cache), set = cache.set.bind(cache);
-                    var create = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(proto, "inverse").get);
-                    Object.defineProperty(proto, "inverse", { configurable: false, get: function () {
-                        var cached = get(this);
-                        if (cached !== undefined) return cached;
-                        var inverse;
-                        try {
-                            inverse = create(this);
-                        } catch (error) {
-                            // Engines disagree on what a foreign receiver raises; WebIDL requires TypeError.
-                            throw new TypeError("XRRigidTransform.inverse requires an XRRigidTransform");
-                        }
-                        set(this, inverse);
-                        set(inverse, this);
-                        return inverse;
-                    }});
-                })
-            )JS", "babylon-native://plugins/NativeXr/transformInverse.js").As<Napi::Function>().Call({func.Get("prototype")});
-            env.Global().Set(JS_CLASS_NAME, func);
+            const auto bindings = Napi::Eval(env,
+#include "XRTransformSnapshots.inc"
+                , "babylon-native://plugins/NativeXr/XRTransformSnapshots.js").As<Napi::Function>().Call({
+                    func, Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+                        auto result = info[0].As<Napi::Object>();
+                        auto data = info[1].As<Napi::Float32Array>();
+                        const auto offset = info[2].As<Napi::Number>().Uint32Value();
+                        const auto* p = data.Data() + offset;
+                        Unwrap(result)->Update(xr::Pose{{p[0], p[1], p[2]}, {p[3], p[4], p[5], p[6]}});
+                        return result;
+                    })}).As<Napi::Array>();
+            env.Global().Set(JS_CLASS_NAME, bindings.Get(uint32_t{0}));
+            return bindings.Get(uint32_t{1}).As<Napi::Function>();
         }
 
         static Napi::Object New(const Napi::Env& env)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "XRTransformInput.h"
+
 namespace Babylon
 {
     namespace Plugins
@@ -9,7 +11,7 @@ namespace Babylon
             static constexpr auto JS_CLASS_NAME = "XRFrame";
 
         public:
-            static void Initialize(Napi::Env env);
+            static void Initialize(Napi::Env env, const XRTransformInput& input);
             static Napi::Object New(const Napi::CallbackInfo& info);
             static Napi::Object WrapForScript(const Napi::Object& frame);
 
@@ -50,6 +52,7 @@ namespace Babylon
             Napi::FunctionReference m_currentEye{};
             Napi::ObjectReference m_sessionBrand{};
             double m_serial{};
+            XRTransformInput m_transformInput;
             XRViewerPoseCache m_viewerPoses{};
             std::vector<Napi::ObjectReference> m_trackedAnchors{};
             std::vector<Napi::ObjectReference> m_pendingAnchors{};
