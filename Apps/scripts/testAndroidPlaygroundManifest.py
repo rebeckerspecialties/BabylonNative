@@ -25,7 +25,11 @@ class PlaygroundManifestTests(unittest.TestCase):
 
     def test_flat_and_vr_launchers(self):
         self.assertEqual(self.activity.get(A + "exported"), "true")
-        required = {"android.intent.category.LAUNCHER", "com.oculus.intent.category.VR"}
+        required = {
+            "android.intent.category.LAUNCHER",
+            "org.khronos.openxr.intent.category.IMMERSIVE_HMD",
+            "com.oculus.intent.category.VR",
+        }
         self.assertTrue(any(required <= {c.get(A + "name") for c in f.findall("category")}
                             for f in self.filters("android.intent.action.MAIN")))
 
