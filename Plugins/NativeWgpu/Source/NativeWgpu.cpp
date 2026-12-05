@@ -3002,6 +3002,12 @@ namespace Babylon::Plugins::NativeWgpu
         void InstallCommandEncoderPrototype(Napi::Env env)
         {
             auto encoder = env.Global().Get("GPUCommandEncoder").As<Napi::Object>().Get("prototype").As<Napi::Object>();
+            encoder.Set("_discardResolvedMSAA", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) {
+                const auto id = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
+                return Napi::Boolean::New(info.Env(), info.Length() == 3 && babylon_wgpu_native_discard_resolved_msaa(id,
+                    GetNativeHandleId(info[0], NativeResourceKind::Texture), GetNativeHandleId(info[1], NativeResourceKind::Texture),
+                    GetNativeHandleId(info[2], NativeResourceKind::Texture)));
+            }));
             auto noOp = GetNoOpFunction(env);
             encoder.Set("beginRenderPass", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) -> Napi::Value {
                 g_renderPassBeginCount.fetch_add(1, std::memory_order_relaxed);

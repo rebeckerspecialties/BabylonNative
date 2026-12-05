@@ -59,7 +59,9 @@ test("opaque AO prepares each rig eye independently and never rebinds or clears 
         _scissorCached: { x:0, y:0, z:-1, w:0 }, enableScissor(...args) { scissors.push(args); }, disableScissor() { scissors.push("restore"); },
         getDepthBuffer: () => state[0], getDepthWrite: () => state[1], getAlphaMode: () => state[2],
         setDepthBuffer: d => state[0] = d, setDepthWrite: w => state[1] = w, setAlphaMode: a => state[2] = a };
-    const preps = [];
+    const preps = [], discards = [];
+    c.__questPortalNative2x = true;
+    engine._renderEncoder = { _discardResolvedMSAA(...textures) { discards.push(textures); } };
     let frame = 1;
     const projection = B.Matrix.Identity();
     projection.m[11] = 1;
@@ -85,6 +87,22 @@ test("opaque AO prepares each rig eye independently and never rebinds or clears 
         onAfterRenderTargetsRenderObservable: new B.Observable(), onDisposeObservable: new B.Observable() };
     c.__nativeArPortalStartProfile(scene, () => {});
     assert.deepEqual(camera._postProcesses,[color]);
+    // Only the resolved XR copy ends the lifetime of these private attachments.
+    const t = color.inputTexture, resolve = {}, ms = {}, z = {};
+    t.samples = 4;
+    t.texture = { _hardwareTexture: { underlyingResource: resolve, getMSAATexture: () => ms } };
+    t._depthStencilTexture = { _hardwareTexture: { getMSAATexture: () => z } };
+    color.autoClear = scene._allowPostProcessClearColor = true;
+    color.alphaMode = B.Constants.ALPHA_DISABLE;
+    scene.activeCamera = eyes[0];
+    color.onBeforeRenderObservable.notifyObservers();
+    engine._currentRenderTarget = eyes[0].outputRenderTarget.renderTarget;
+    color.onBeforeRenderObservable.notifyObservers();
+    scene._allowPostProcessClearColor = false;
+    color.onBeforeRenderObservable.notifyObservers();
+    assert.deepEqual(discards, [[ms, z, resolve]]);
+    delete t.texture;
+    engine._currentRenderTarget = t;
     assert.equal(combine.alphaMode, B.Constants.ALPHA_MULTIPLY);
     const store = c.BABYLON.ShaderStore.ShadersStoreWGSL;
     assert.doesNotMatch(store.portalOpaqueAoPixelShader, /originalColor/);

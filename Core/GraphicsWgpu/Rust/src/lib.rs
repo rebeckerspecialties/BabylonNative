@@ -1174,6 +1174,13 @@ pub extern "C" fn babylon_wgpu_native_create_command_encoder() -> u64 {
 }
 
 #[no_mangle]
+pub extern "C" fn babylon_wgpu_native_discard_resolved_msaa(encoder: u64, color: u64, depth: u64, resolve: u64) -> bool {
+    run_with_active_backend("discard resolved MSAA attachments", false, |backend| {
+        Ok(backend.discard_resolved_msaa(encoder, color, depth, resolve))
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn babylon_wgpu_native_command_encoder_begin_render_pass(
     encoder_id: u64,
     descriptor_json: *const c_char,
@@ -6174,6 +6181,38 @@ mod upstream_wgpu_native {
             Ok(id)
         }
 
+        /// The owner has finished with both private multisample images. Only edit
+        /// the last recorded pass, before finish; never search past another use.
+        pub fn discard_resolved_msaa(&mut self, encoder: u64, color: u64, depth: u64, resolve: u64) -> bool {
+            let textures = &self.resources.textures;
+            let (Some(color), Some(depth), Some(resolve)) = (textures.get(&color), textures.get(&depth), textures.get(&resolve)) else {
+                return false;
+            };
+            let Some(EncoderCommand::RenderPass { descriptor, .. }) =
+                self.resources.command_encoders.get_mut(&encoder).and_then(|e| e.commands.last_mut()) else {
+                return false;
+            };
+            let ([Some(c)], Some(d)) = (descriptor.color_attachments.as_mut_slice(), descriptor.depth_stencil_attachment.as_mut()) else {
+                return false;
+            };
+            if descriptor.multiview_mask.is_some()
+                || color.texture.sample_count() <= 1
+                || depth.texture.sample_count() != color.texture.sample_count()
+                || c.view.texture() != &color.texture
+                || d.view.texture() != &depth.texture
+                || !matches!(c.load, wgpu::LoadOp::Clear(_))
+                || !d.depth_ops.is_some_and(|ops| matches!(ops.load, wgpu::LoadOp::Clear(_)))
+                || !d.stencil_ops.is_some_and(|ops| matches!(ops.load, wgpu::LoadOp::Clear(_)))
+                || c.resolve_target.as_ref().map(|v| v.texture()) != Some(&resolve.texture)
+            {
+                return false;
+            }
+            c.store = wgpu::StoreOp::Discard;
+            if let Some(ops) = &mut d.depth_ops { ops.store = wgpu::StoreOp::Discard; }
+            if let Some(ops) = &mut d.stencil_ops { ops.store = wgpu::StoreOp::Discard; }
+            true
+        }
+
         pub fn command_encoder_begin_render_pass(
             &mut self,
             encoder_id: u64,
@@ -10454,6 +10493,42 @@ mod upstream_wgpu_native {
                     assert_eq!(pipeline.is_ok(), group == 1, "{pipeline:?}");
                 }
             }
+        }
+
+        #[test]
+        #[ignore = "requires a native GPU adapter; run explicitly on device"]
+        fn discard_only_the_matching_completed_msaa_resolve() {
+            let mut ctx = super::InteropBackendContext::create(super::LocalBootstrapConfig {
+                width: 16, height: 16, surface_layer: std::ptr::null_mut(), prefer_low_power: false, hdr10: false,
+            }).unwrap();
+            let mut image = |format, samples| ctx.create_texture(&serde_json::json!({
+                "size":{"width":16,"height":16},"format":format,"sampleCount":samples,"usage":16
+            }).to_string()).unwrap();
+            let color = image("rgba8unorm", 4);
+            let depth = image("depth24plus-stencil8", 4);
+            let resolve = image("rgba8unorm", 1);
+            let cv = ctx.create_texture_view(color, "{}").unwrap();
+            let dv = ctx.create_texture_view(depth, "{}").unwrap();
+            let rv = ctx.create_texture_view(resolve, "{}").unwrap();
+            let enc = ctx.create_command_encoder().unwrap();
+            for load in ["load","clear"] {
+                let desc = serde_json::json!({"colorAttachments":[{"view":{"$nativeId":cv},"resolveTarget":{"$nativeId":rv},
+                    "loadOp":load,"storeOp":"store","clearValue":[0.0,0.0,0.0,1.0]}],"depthStencilAttachment":{
+                    "view":{"$nativeId":dv},"depthLoadOp":"clear","depthStoreOp":"store","depthClearValue":1.0,
+                    "stencilLoadOp":"clear","stencilStoreOp":"store","stencilClearValue":0}});
+                let pass = ctx.command_encoder_begin_render_pass(enc, &desc.to_string()).unwrap();
+                ctx.render_pass_end(pass).unwrap();
+                assert!(!ctx.discard_resolved_msaa(enc, resolve, depth, color));
+                assert_eq!(ctx.discard_resolved_msaa(enc, color, depth, resolve), load == "clear");
+                let Some(super::EncoderCommand::RenderPass { descriptor, .. }) = ctx.resources.command_encoders[&enc].commands.last() else { panic!() };
+                let c = descriptor.color_attachments[0].as_ref().unwrap();
+                let d = descriptor.depth_stencil_attachment.as_ref().unwrap();
+                assert!(c.resolve_target.is_some());
+                let store = if load == "clear" { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
+                assert_eq!((c.store, d.depth_ops.unwrap().store, d.stencil_ops.unwrap().store), (store, store, store));
+            }
+            ctx.command_encoder_finish(enc).unwrap();
+            assert!(!ctx.discard_resolved_msaa(enc, color, depth, resolve));
         }
 
         #[test]

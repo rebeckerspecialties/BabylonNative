@@ -807,6 +807,20 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
     function installPortalOpaqueAo(scene, camera, original, chain, receiverBounds) {
         var manager = scene.postProcessManager;
         var engine = scene.getEngine();
+        if (globalThis.__questPortalNative2x && typeof engine._renderEncoder?._discardResolvedMSAA === "function") {
+            original.onBeforeRenderObservable.add(function () {
+                var eye = scene.activeCamera, target = original.inputTexture;
+                if (!eye || camera.rigCameras.indexOf(eye) < 0 || !eye.outputRenderTarget ||
+                    engine._currentRenderTarget !== eye.outputRenderTarget.renderTarget || !target || target.samples <= 1 ||
+                    !original.autoClear || !scene._allowPostProcessClearColor ||
+                    (original.alphaMode !== BABYLON.Constants.ALPHA_DISABLE && !original.forceAutoClearInAlphaMode)) return;
+                // The eye now samples only the resolve. The next eye clears these private
+                // attachments. An earlier pass interrupted by an upload must keep its stores.
+                var color = target.texture?._hardwareTexture, depth = target._depthStencilTexture?._hardwareTexture;
+                var msaa = color?.getMSAATexture(target.samples), z = depth?.getMSAATexture(target.samples);
+                if (msaa && z) engine._renderEncoder._discardResolvedMSAA(msaa, z, color.underlyingResource);
+            });
+        }
         var group = scene._renderingManager.getRenderingGroup(1);
         var before = group.onBeforeTransparentRendering;
         var composite = [chain[chain.length - 1]];

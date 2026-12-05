@@ -172,6 +172,7 @@ extern "C"
     uint64_t babylon_wgpu_native_finish_bundle(uint64_t id, const char* label);
     uint64_t babylon_wgpu_native_execute_bundles(uint64_t pass, const uint64_t* ids, size_t count);
     uint64_t babylon_wgpu_native_command_encoder_begin_render_pass(uint64_t encoder_id, const char* descriptor_json);
+    bool babylon_wgpu_native_discard_resolved_msaa(uint64_t encoder_id, uint64_t color_id, uint64_t depth_id, uint64_t resolve_id);
     uint64_t babylon_wgpu_native_command_encoder_begin_compute_pass(uint64_t encoder_id, const char* descriptor_json);
     bool babylon_wgpu_native_command_encoder_copy_buffer_to_buffer(
         uint64_t encoder_id,
