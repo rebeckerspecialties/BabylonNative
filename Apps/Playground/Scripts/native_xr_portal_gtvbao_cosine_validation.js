@@ -673,6 +673,13 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                 if (globalThis.__nativeArPortalSupersampleTownColor === true) {
                     original._options = 1.25;
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_BILINEAR_SAMPLINGMODE;
+                    // Small eyes benefit from a filtered town image; a supersampled projection
+                    // already supplies that image. Use the real eye, including after a resize.
+                    scene.onBeforeCameraRenderObservable.add(function (eye) {
+                        if (camera.rigCameras.indexOf(eye) < 0) return;
+                        var width = eye.outputRenderTarget?.getRenderWidth();
+                        if (width > 0) original._options = Math.min(1.25, Math.max(1, 2032 / width));
+                    });
                 } else {
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
                 }

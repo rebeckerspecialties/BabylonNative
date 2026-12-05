@@ -608,7 +608,7 @@ for (const mode of ["stereo", "opt-out", "unsupported", "supersampled", "downstr
         const pipeline = { name: "native-xr-portal-ssao2", _thinSSAORenderingPipeline: thin, _originalColorPostProcess: color,
             _ssaoPostProcess: ao, _blurHPostProcess: h, _blurVPostProcess: v, _ssaoCombinePostProcess: combine,
             [mode === "shared-mrt" ? "_prePassRenderer" : "_geometryBufferRenderer"]: {} };
-        const scene = { activeCamera: camera, materials: [], getEngine: () => ({ getCaps: () => ({ maxMSAASamples: mode === "unsupported" ? 1 : 4 }) }),
+        const scene = { activeCamera: camera, materials: [], onBeforeCameraRenderObservable: new B.Observable(), getEngine: () => ({ getCaps: () => ({ maxMSAASamples: mode === "unsupported" ? 1 : 4 }) }),
             postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
             onBeforeRenderObservable: { addOnce: cb => cb() }, onDisposeObservable: new B.Observable() };
         c.__nativeArPortalStartProfile(scene, () => {});
@@ -616,6 +616,16 @@ for (const mode of ["stereo", "opt-out", "unsupported", "supersampled", "downstr
         assert.equal(color.samples, ["stereo", "supersampled", "multisample"].includes(mode) ? 4 : 1);
         for (const pass of [ao, h, v, combine]) assert.equal(pass.samples, undefined);
         assert.equal(color._options, mode === "supersampled" ? 1.25 : 1);
+        if (mode === "supersampled") {
+            const eye = camera.rigCameras[0];
+            for (const [width, expected] of [[1216, 1.25], [1800, 2032 / 1800], [2032, 1], [2300, 1], [1216, 1.25]]) {
+                eye.outputRenderTarget = { getRenderWidth: () => width };
+                scene.onBeforeCameraRenderObservable.notifyObservers(eye);
+                assert.equal(color._options, expected);
+            }
+            scene.onBeforeCameraRenderObservable.notifyObservers({ outputRenderTarget: {getRenderWidth: () => 4096} });
+            assert.equal(color._options, 1.25);
+        }
         assert.equal(ao._options, 0.5);
         if (!nativeGrid && !["supersampled", "downstream-pass", "scaled-viewport"].includes(mode)) {
             assert.equal(fragment, undefined);
