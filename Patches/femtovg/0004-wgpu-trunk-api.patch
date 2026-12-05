@@ -1,0 +1,100 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 1d429686..9623b3a4 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -35,7 +35,7 @@ glow = { version = "0.18.0", default-features = false }
+ log = "0.4"
+ # std for wgpu::util::StagingBelt, which the web build has no other way to get (its objects are not
+ # Send, and the target panics by aborting).
+-wgpu = { version = "30.0.0", optional = true, default-features = false, features = ["wgsl", "std"] }
++wgpu = { version = "31.0.0", optional = true, default-features = false, features = ["wgsl", "std"] }
+ itertools = "0.15"
+ ttf-parser = { version = "0.25.1", optional = true }
+ swash = { version = "0.2.6", optional = true }
+@@ -53,7 +53,7 @@ web_sys = { version = "0.3", package = "web-sys", features = [
+     "WebGlTexture",
+ ] }
+ wasm-bindgen = "0.2"
+-wgpu = { version = "30.0.0", optional = true, default-features = false, features = ["web"] }
++wgpu = { version = "31.0.0", optional = true, default-features = false, features = ["web"] }
+ 
+ [build-dependencies]
+ cfg_aliases = "0.2"
+@@ -82,7 +82,7 @@ cosmic-text = "0.19.0"
+ swash = "0.2.6"
+ lazy_static = "1.4.0"
+ pollster = "1.0"
+-wgpu = { version = "30.0.0", features = ["counters"] }
++wgpu = { version = "31.0.0", features = ["counters"] }
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+ glutin = "0.32.3"
+@@ -99,7 +99,7 @@ console_error_panic_hook = "0.1.5"
+ instant = { version = "0.1", features = ["wasm-bindgen", "now"] }
+ resource = { version = "0.6.1", features = ["force-static"] }
+ getrandom = { version = "0.4.1", features = ["wasm_js"] }
+-wgpu = { version = "30.0.0", features = ["webgl"] }
++wgpu = { version = "31.0.0", features = ["webgl"] }
+ wasm-bindgen-futures = { version = "0.4.45" }
+ 
+ [[example]]
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -665,6 +665,7 @@
+                     | wgpu::TextureUsages::COPY_DST
+                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                 view_formats: &[],
++                texture_binding_view_dimension: None,
+             });
+             self.queue.copy_external_image_to_texture(
+                 &wgpu::CopyExternalImageSourceInfo {
+@@ -728,6 +729,7 @@
+             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+             label: None,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         };
+         // A dynamic offset must be a multiple of this, usually 256.
+         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
+@@ -749,6 +751,7 @@
+         let empty_texture = device.create_texture(&wgpu::TextureDescriptor {
+             label: Some("empty"),
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+             ..texture_descriptor
+         });
+ 
+@@ -1121,7 +1124,7 @@
+         }
+         // Draws through an sRGB view are encoded on write, so the copy
+         // decodes on read: drawing it back then encodes once.
+-        let format = if render_pass_builder.screen_surface_format.is_srgb() {
++        let format = if render_pass_builder.screen_surface_format.has_srgb_suffix() {
+             surface.format().add_srgb_suffix()
+         } else {
+             surface.format().remove_srgb_suffix()
+@@ -1144,6 +1147,7 @@
+                 format,
+                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                 view_formats: &[],
++                texture_binding_view_dimension: None,
+             })
+         });
+         let origin = wgpu::Origin3d { x, y, z: 0 };
+@@ -1553,6 +1557,7 @@
+                     | wgpu::TextureUsages::COPY_DST
+                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                 view_formats: &[],
++                texture_binding_view_dimension: None,
+             })),
+             info,
+             owned: true,
+@@ -3311,6 +3316,7 @@
+         dimension: wgpu::TextureDimension::D2,
+         format: wgpu::TextureFormat::Stencil8,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+     })
+ }

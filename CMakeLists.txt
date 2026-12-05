@@ -90,18 +90,15 @@ FetchContent_Declare(webgpu_headers
     URL https://github.com/webgpu-native/webgpu-headers/archive/673658bc2bd70ec39fc55ebe6bb0173cf6d0a603.tar.gz
     URL_HASH SHA256=6754c6c2465c79a954f7c04c7890c9f00b7ecce8addbe01b5056e860ba3933e6
     EXCLUDE_FROM_ALL)
-# Published parity runtime based on current wgpu-native trunk.
-# Align its core/hal dependencies with the workspace's wgpu 30.0.1 release.
+# Published Arc API bridge, pinned to the same wgpu revision as the renderer.
 FetchContent_Declare(wgpu_native
     GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu-native.git
-    GIT_TAG 8322fe1a94ad0193c3393d03fd2a2f3c565e320b
-    PATCH_COMMAND ${CMAKE_COMMAND}
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Patches/wgpu-native/0001-wgpu-30.0.1.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
+    GIT_TAG bd691c5b78629be1a0ebf7491e2a1a3278fac003
     EXCLUDE_FROM_ALL)
 set(BABYLON_NATIVE_CANVAS_REV dde7023118892974f14d4c7dd2c44efba7ccb1d0) # upstream v0.28.0
 set(BABYLON_NATIVE_CANVAS_PATCH "${CMAKE_CURRENT_LIST_DIR}/Patches/femtovg/0002-share-device-pipelines-0.28.patch")
 set(BABYLON_NATIVE_CANVAS_SHADER_PATCH "${CMAKE_CURRENT_LIST_DIR}/Patches/femtovg/0003-isolate-image-filter-pipelines.patch")
+set(BABYLON_NATIVE_CANVAS_WGPU_PATCH "${CMAKE_CURRENT_LIST_DIR}/Patches/femtovg/0004-wgpu-trunk-api.patch")
 FetchContent_Declare(canvas_femtovg
     GIT_REPOSITORY https://github.com/femtovg/femtovg.git
     GIT_TAG ${BABYLON_NATIVE_CANVAS_REV}
@@ -109,9 +106,11 @@ FetchContent_Declare(canvas_femtovg
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
         COMMAND ${CMAKE_COMMAND} "-DPATCH_FILE=${BABYLON_NATIVE_CANVAS_SHADER_PATCH}"
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
+        COMMAND ${CMAKE_COMMAND} "-DPATCH_FILE=${BABYLON_NATIVE_CANVAS_WGPU_PATCH}"
+        -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
     EXCLUDE_FROM_ALL)
 # Shader and Vulkan driver corrections at the same wgpu revision as Cargo.toml.
-set(BABYLON_NATIVE_WGPU_SHADER_REV 99da9bee34389cf376bdef55c3f904a25532e056)
+set(BABYLON_NATIVE_WGPU_SHADER_REV c235225f961ac033bc8c2a6f44f5ab4c047b0424)
 FetchContent_Declare(wgpu_shader_codegen
     GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu.git
     GIT_TAG ${BABYLON_NATIVE_WGPU_SHADER_REV}
@@ -452,7 +451,7 @@ set(BABYLON_NATIVE_PLUGIN_TESTUTILS ON CACHE BOOL "" FORCE)
 if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     FetchContent_MakeAvailable_With_Message(wgpu_native)
     FetchContent_MakeAvailable_With_Message(canvas_femtovg)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BABYLON_NATIVE_CANVAS_PATCH}" "${BABYLON_NATIVE_CANVAS_SHADER_PATCH}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BABYLON_NATIVE_CANVAS_PATCH}" "${BABYLON_NATIVE_CANVAS_SHADER_PATCH}" "${BABYLON_NATIVE_CANVAS_WGPU_PATCH}")
     execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${canvas_femtovg_SOURCE_DIR}"
         OUTPUT_VARIABLE _canvas_rev OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     if(NOT _canvas_rev STREQUAL BABYLON_NATIVE_CANVAS_REV)
@@ -461,6 +460,8 @@ if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     execute_process(COMMAND git apply --reverse --check "${BABYLON_NATIVE_CANVAS_PATCH}"
         WORKING_DIRECTORY "${canvas_femtovg_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND git apply --reverse --check "${BABYLON_NATIVE_CANVAS_SHADER_PATCH}"
+        WORKING_DIRECTORY "${canvas_femtovg_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND git apply --reverse --check "${BABYLON_NATIVE_CANVAS_WGPU_PATCH}"
         WORKING_DIRECTORY "${canvas_femtovg_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
     file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/Cargo.toml" _shader_wgpu_dependencies REGEX "^wgpu = ")
     if(NOT _shader_wgpu_dependencies)
