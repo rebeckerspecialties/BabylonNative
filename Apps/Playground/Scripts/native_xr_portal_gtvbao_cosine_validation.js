@@ -88,9 +88,9 @@
 // portalSliceCdf for a point given by its view and tangent components, in
 // 16-bit floats. slice is (sinGamma, cosGamma, lower, inverseTotal).
 fn portalSliceCdfHalf(point: vec2h, slice: vec4h) -> f16 {
-    // Only the direction matters. Contact samples are a few thousandths of the
-    // radius away, and their squares would fall below the smallest normal half.
-    let p = point * select(1.0h, 64.0h, max(abs(point.x), abs(point.y)) < 0.015625h);
+    // Slab endpoints are clipped to the unit radius. A uniform power-of-two
+    // scale keeps contact distances normal without overflowing the squared length.
+    let p = point * 64.0h;
     if (p.x * slice.y + p.y * slice.x <= 0.0h) {
         return select(0.0h, 1.0h, p.y >= 0.0h);
     }

@@ -308,7 +308,7 @@ test("half precision, the default, evaluates the same slab and slice distributio
     assert.doesNotMatch(shader, /portalClipSlab\(delta, ray|enable f16/);
     const full = sliceCdf(install().BABYLON.ShaderStore.ShadersStoreWGSL.ssao2PixelShader).cdf;
     const body = functionBody(shader, "portalSliceCdfHalf").replace(/(\d)h\b/g, "$1").replace(/\blet\b/g, "const")
-        .replace("point * select(", "scale(point, select(").replace("0.015625);", "0.015625));");
+        .replace("point * 64.0", "scale(point, 64.0)");
     const half = new Function("point", "slice", "const abs = Math.abs, sqrt = Math.sqrt, max = Math.max; const inverseSqrt = (x) => 1 / Math.sqrt(x);" +
         "const clamp = (x, a, b) => Math.min(Math.max(x, a), b); const select = (f, t, c) => (c ? t : f);" +
         "const dot = (a, b) => a.x * b.x + a.y * b.y; const scale = (a, k) => ({ x: a.x * k, y: a.y * k });" + body);
@@ -318,7 +318,7 @@ test("half precision, the default, evaluates the same slab and slice distributio
         const total = cosGamma + gamma * sinGamma;
         const lower = 0.25 * cosGamma + 0.5 * (gamma - Math.PI / 2) * sinGamma;
         // From contact distance to the full radius, in units of the radius.
-        for (const length of [0.0004, 0.01, 0.3, 1]) {
+        for (const length of [0.00024, 0.0004, 0.01, 1 / 64, 0.3, 1]) {
             for (let theta = -3; theta <= 3; theta += 0.05) {
                 const x = length * Math.cos(theta);
                 const y = length * Math.sin(theta);
