@@ -62,6 +62,8 @@ Canonical worktrees were not staged wholesale:
 
 The follow-up clean build at `bff5625d` passed all three APK jobs. Its ordinary Factotum APK was installed from scratch and the device SHA-256 matched `cacd140437606a267263acaf7c11e312542a8f16e490ca6408c577b1bfa77562`. The APK contains both glyph coverage settings. One startup reached focused stereo with pixels in both eyes at 1216x1344 per eye and FFR 2. This does not qualify moving education glyphs. The earlier Factotum SHA above is historical.
 
+The same installed package's automated education replay passed both-eye pixel coverage at the April checkpoint (38 cubes, four rings), with narration and active recording. Its subsequent 20 one-second bins averaged 60.0 FPS (59-61, 46 compositor stale reports). One Start Story window peaked at 92.96 ms. These figures are at 1216x1344, not the high-resolution label readability run.
+
 Independent uninstrumented Portal control on wgpu 30 (installed original `8e289ca2`), with the headset resting at the same placement, 60 Hz and 2x scene MSAA. Each result has 22 one-second bins:
 
 | Submitted per eye | Mean FPS | Minimum FPS | Median App |
