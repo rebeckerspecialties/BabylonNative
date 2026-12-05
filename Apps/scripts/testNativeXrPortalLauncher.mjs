@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -42,4 +42,25 @@ test("the launch preset is explicit, and only first-generation Quest defaults to
     assert.match(baked.stdout, /^--xr-only /);
     assert.doesNotMatch(run("", "ios-udid").stdout, /--xr-only/);
     assert.ok(run("monterey", "adb:test").stdout.includes("'" + baked.stdout.trim() + "'"));
+    const ios = run("", "print:ios");
+    assert.equal(ios.status, 0);
+    assert.deepEqual(ios.stdout.trim().split(" "), run("", "ios-udid").stdout.split("\n").filter(line => line.startsWith("app:///")));
+});
+
+test("the Home-screen entry uses the exact script bytes in launch order and fails closed if one is absent", t => {
+    const dir = mkdtempSync(join(tmpdir(), "portal-home-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const app = join(dir, "Playground.app"), scripts = join(app, "Scripts");
+    mkdirSync(scripts, { recursive: true });
+    const preset = spawnSync("sh", [fileURLToPath(new URL("./runPortalAr.sh", import.meta.url)), "print:ios"], { encoding: "utf8" });
+    const names = preset.stdout.trim().split(" ").map(url => url.split("/").pop());
+    const entry = join(scripts, "webgpu_smoke.js");
+    const build = () => spawnSync(process.execPath, [fileURLToPath(new URL("./stageIosPortalEntry.mjs", import.meta.url)), app]);
+    writeFileSync(entry, "original");
+    for (const name of names.slice(0, -1)) writeFileSync(join(scripts, name), "// " + name);
+    assert.notEqual(build().status, 0);
+    assert.equal(readFileSync(entry, "utf8"), "original");
+    writeFileSync(join(scripts, names.at(-1)), "// " + names.at(-1));
+    assert.equal(build().status, 0);
+    assert.equal(readFileSync(entry, "utf8"), names.map(name => "// " + name + "\n;\n").join(""));
 });
