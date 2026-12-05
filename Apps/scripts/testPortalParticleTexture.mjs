@@ -33,6 +33,22 @@ test("only the authored WebGPU flare selects ASTC, leaving CPU fallback and samp
     }
 });
 
+test("64 sprites preserve the opacity envelope without bleaching either color gradient or mutating the source", () => {
+    for (const spec of emitters) {
+        const source = JSON.stringify(spec);
+        const result = ctx.portalParticleDefinition(spec, { isWebGPU: false }, 1);
+        for (const [i, stop] of spec.colorGradients.entries()) {
+            for (const key of ["color1", "color2"]) {
+                const color = Array.from(result.colorGradients[i][key]);
+                assert.deepEqual(color.slice(0, 3), stop[key].slice(0, 3));
+                assert.ok(color[3] > 0.25 && color[3] < 0.3);
+                assert.ok(Math.abs(64 * Math.log1p(-color[3]) - 200 * Math.log1p(-stop[key][3])) < 1e-10);
+            }
+        }
+        assert.equal(JSON.stringify(spec), source);
+    }
+});
+
 test("the linear ASTC flare has every mip through 1x1 with no trailing or missing blocks", () => {
     const bytes = readFileSync(new URL("native_xr_portal_particle_coverage.ktx", assets));
     assert.equal(bytes.readUInt32LE(28), 0x93b0);

@@ -8,11 +8,19 @@ function setNativeArPortalDefault(name, value) {
     }
 }
 
+const PortalParticleLimit = 64;
 function portalParticleDefinition(definition, engine, standardBlend) {
     if (definition.texture?.name !== "native_xr_portal_particle_flare.png") return definition;
     const ext = engine.isWebGPU && engine.getCaps().astc ? "ktx" : "png";
     // Camera composition needs alpha coverage. Additive blending preserved zero destination alpha.
-    return { ...definition, texture: { ...definition.texture, name: "native_xr_portal_particle_coverage." + ext, hasAlpha:true },
+    const live = Math.min(definition.capacity, definition.emitRate * definition.maxLifeTime);
+    const density = Math.max(1, live / PortalParticleLimit);
+    // Preserve the transmittance of overlapping sprites at the reduced density:
+    // (1 - newAlpha)^limit = (1 - authoredAlpha)^live. Keep the authored colors.
+    const coverage = ([r, g, b, a]) => [r, g, b, 1 - (1 - a) ** density];
+    return { ...definition, texture: { ...definition.texture, name: "native_xr_portal_particle_coverage." + ext, hasAlpha: true },
+        colorGradients: definition.colorGradients.map(stop => ({ ...stop, color1: coverage(stop.color1),
+            ...(stop.color2 ? { color2: coverage(stop.color2) } : {}) })),
         blendMode: standardBlend, minEmitPower: 0.12, maxEmitPower: 0.35 };
 }
 
@@ -1057,7 +1065,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             try {
                 serializationObject.emitRateControl = true;
                 system = BABYLON.GPUParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
-                system.activeParticleCount = Math.min(capacity, 64);
+                system.activeParticleCount = Math.min(capacity, PortalParticleLimit);
                 // Dispatch compute before drawing so particle updates do not split the eye color pass.
                 system.updateInAnimate = true;
                 reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + capacity + ":activeLimit=" + system.activeParticleCount);
@@ -1067,8 +1075,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             }
         }
         if (!system) {
-            system = BABYLON.ParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
-            reportStatus("native-xr-portal:particle-mode:cpu:capacity=" + String(capacity));
+            var cpuCapacity = Math.min(capacity, PortalParticleLimit);
+            system = BABYLON.ParticleSystem.Parse(serializationObject, scene, rootUrl, true, cpuCapacity);
+            reportStatus("native-xr-portal:particle-mode:cpu:capacity=" + String(cpuCapacity));
         }
         reportStatus("native-xr-portal:particle-loaded:" + url);
         system.renderingGroupId = 1;
