@@ -78,3 +78,16 @@ Independent uninstrumented Portal control on wgpu 30 (installed original `8e289c
 The first two ~0.1% width steps did not expose an AR cliff. The coarse low-resolution bracket does not establish a highest acceptable width or visual quality. The separate normal-color `portalYawReplay.js` (qualification only, no shader override) retained doorway coverage in both eyes in 956 frames at 2032 and 960 at 1088. Do not count those screen-recorded sessions as FPS evidence, nor use doorway coverage as proof of reflection, aliasing, or AO stability.
 
 The [initial wgpu trunk Portal APK](https://github.com/rebeckerspecialties/webapp/actions/runs/47492808282) built cleanly and matched its installed hash `7835e2f2be79163d95b79c06e6935764e19fb97685efa410896d7a6e57ae3cb8`, but failed before a projection was created. The first error was a read view requested from a write-mapped buffer; particle initialization fell back, then SSAO geometry allocation failed and tripped the R8 check. This was not a new shader regression. [BabylonNative #83](https://github.com/rebeckerspecialties/BabylonNative/pull/83) commit `5232c143` preserves write-mapped contents from host data and adds a test that reproduces the exact error on the old code and passes on M4 with the fix. The [corrected Android build](https://github.com/rebeckerspecialties/webapp/actions/runs/47494184805) must pass device startup and motion separately. The prior runnable Portal was restored while CI runs.
+
+The corrected APK shipped from webapp `da580b37`, BabylonNative `5232c143`, wgpu-native `bd691c5b` and wgpu `c235225f` (upstream trunk `b5241ea0` plus the fork stack). It is now installed under the ordinary Playground ID with SHA-256 `8352512cf1ba22532534f1e7e078024792f4722d2af0fa36793a1142f49fc2af`. Its packaged AO shader and preset match the committed source, and startup and tracked-reference-floor placement passed. Matched 60 Hz focused Quest 1, 2x scene MSAA, 22 unrecorded bins each:
+
+| Actual projection per eye | Mean FPS | Minimum FPS | VrApi App median |
+|---|---:|---:|---:|
+| 2032x2245 | 9.00 | 9 | 81.77 ms |
+| 2030x2243 | 9.00 | 9 | 84.29 ms |
+| 2028x2241 | 9.00 | 9 | 82.82 ms |
+| 1088x1202 (coarse bracket) | 14.41 | 13 | 30.00 ms |
+| 1025x1132 | 14.91 | 13 | 28.58 ms |
+| 1024x1131 | 15.00 | 14 | 28.76 ms |
+
+There was no one-step AR cliff in either tested interval; the old Factotum VR cliff differs in workload and FFR setting. The low-resolution timing pass is not a visual-quality pass and does not establish a global maximum. Do not change the 2032-wide launch default based on it.
