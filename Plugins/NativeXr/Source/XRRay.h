@@ -1,5 +1,7 @@
 #pragma once
 
+#include "XRTransformInput.h"
+
 #include <cmath>
 
 namespace Babylon
@@ -10,17 +12,19 @@ namespace Babylon
         static constexpr auto JS_CLASS_NAME = "XRRay";
 
     public:
-        static void Initialize(Napi::Env env)
+        static void Initialize(Napi::Env env, const XRTransformInput& input)
         {
             Napi::HandleScope scope{env};
 
-            Napi::Function func = DefineClass(
+            Napi::Function func = BindTransformInput(input, [&](void* data) {
+                    return DefineClass(
                 env,
                 JS_CLASS_NAME,
                 {
                     InstanceAccessor("origin", &XRRay::Origin, nullptr),
                     InstanceAccessor("direction", &XRRay::Direction, nullptr),
                     InstanceAccessor("matrix", &XRRay::Matrix, nullptr),
+                }, data);
                 });
 
             env.Global().Set(JS_CLASS_NAME, func);
@@ -49,7 +53,7 @@ namespace Babylon
                 // check properties of XRRigidTransform are present
                 if (argumentObject.Has("position") && argumentObject.Has("orientation") && argumentObject.Has("matrix"))
                 {
-                    XRRigidTransform* transform{XRRigidTransform::Unwrap(argumentObject)};
+                    XRRigidTransform* transform{XRRigidTransform::Unwrap(NativeTransform(TransformInputFor(info), argumentObject))};
                     // The value passed in to the constructor is an XRRigidTransform
                     xr::Pose pose{transform->GetNativePose()};
                     tempVals.Origin = pose.Position;

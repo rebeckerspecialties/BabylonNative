@@ -1,5 +1,7 @@
 #pragma once
 
+#include "XRTransformInput.h"
+
 #include "XRPose.h"
 #include "XRFrame.h"
 #include "XRReferenceSpace.h"
@@ -43,19 +45,22 @@ namespace Babylon
         // Implementation of the XRHitTestResult interface: https://immersive-web.github.io/hit-test/#xr-hit-test-result-interface
         class XRHitTestResult : public Napi::ObjectWrap<XRHitTestResult>
         {
+            XRTransformInput m_transformInput;
             static constexpr auto JS_CLASS_NAME = "XRHitTestResult";
 
         public:
-            static void Initialize(Napi::Env env)
+            static void Initialize(Napi::Env env, const XRTransformInput& input)
             {
                 Napi::HandleScope scope{env};
 
-                Napi::Function func = DefineClass(
+                Napi::Function func = BindTransformInput(input, [&](void* data) {
+                        return DefineClass(
                     env,
                     JS_CLASS_NAME,
                     {
                         InstanceMethod("getPose", &XRHitTestResult::GetPose),
                         InstanceMethod("createAnchor", &XRHitTestResult::CreateAnchor),
+                    }, data);
                     });
 
                 env.Global().Set(JS_CLASS_NAME, func);
@@ -68,6 +73,7 @@ namespace Babylon
 
             XRHitTestResult(const Napi::CallbackInfo& info)
                 : Napi::ObjectWrap<XRHitTestResult>{info}
+            , m_transformInput{TransformInputFor(info)}
             {
             }
 
@@ -102,7 +108,7 @@ namespace Babylon
                 auto anchorPose{m_hitResult.Pose};
                 if (info.Length() > 0 && info[0].IsObject())
                 {
-                    anchorPose = ComposePose(anchorPose, XRRigidTransform::Unwrap(info[0].As<Napi::Object>())->GetNativePose());
+                    anchorPose = ComposePose(anchorPose, XRRigidTransform::Unwrap(NativeTransform(m_transformInput, info[0]))->GetNativePose());
                 }
                 return m_frame->CreateNativeAnchor(info, anchorPose, m_hitResult.NativeTrackable);
             }

@@ -9,7 +9,6 @@
 #include "XRWebGLBinding.h"
 #include "XRWebGLLayer.h"
 #include "XRRigidTransform.h"
-#include "XRView.h"
 #include "XRViewerPose.h"
 #include "XRPose.h"
 #include "XRRay.h"
@@ -28,11 +27,12 @@ namespace Babylon
     // Using Plugins namespace warning C5046: 'Babylon::`anonymous-namespace'::XRFrame::xxx': Symbol involving type with internal linkage not defined
     namespace Plugins
     {
-        void XRFrame::Initialize(Napi::Env env)
+        void XRFrame::Initialize(Napi::Env env, const XRTransformInput& input)
         {
             Napi::HandleScope scope{ env };
 
-            Napi::Function func = DefineClass(
+            Napi::Function func = BindTransformInput(input, [&](void* data) {
+                    return DefineClass(
                 env,
                 JS_CLASS_NAME,
                 {
@@ -48,6 +48,7 @@ namespace Babylon
                     InstanceAccessor("trackedAnchors", &XRFrame::GetTrackedAnchors, nullptr),
                     InstanceAccessor("worldInformation", &XRFrame::GetWorldInformation, nullptr),
                     InstanceAccessor("featurePointCloud", &XRFrame::GetFeaturePointCloud, nullptr),
+                }, data);
                 });
 
             env.Global().Set(JS_CLASS_NAME, func);
@@ -66,6 +67,7 @@ namespace Babylon
 
         XRFrame::XRFrame(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<XRFrame>{ info }
+            , m_transformInput{TransformInputFor(info)}
             , m_imageTrackingResultsArray{ Napi::Persistent(Napi::Array::New(info.Env())) }
             , m_jsTransform{ Napi::Persistent(XRRigidTransform::New(info.Env())) }
             , m_transform{ *XRRigidTransform::Unwrap(m_jsTransform.Value()) }
@@ -84,6 +86,7 @@ namespace Babylon
             if (m_frame != frame)
             {
                 m_viewerPoses.Clear();
+                ++m_serial;
             }
             m_frame = frame;
 
@@ -197,7 +200,8 @@ namespace Babylon
             std::optional<xr::Pose> inverse;
             if (referenceSpace && (referenceSpace->HasOffset() || referenceSpace->IsViewer()))
                 inverse = InvertPose(referenceSpace->OriginInNativeFrame(ViewerOrigin()));
-            const auto pose = XRViewerPose::New(info.Env(), m_createViewerPose.Value(), m_frame, inverse);
+            const auto pose = XRViewerPose::New(info.Env(), m_createViewerPose.Value(), m_frame->Views, m_frame->ViewerSpace,
+                m_frame->IsTracking, m_sessionBrand.Value(), inverse, m_serial);
             m_viewerPoses.Insert(space, pose);
             return pose;
         }
@@ -402,7 +406,7 @@ namespace Babylon
 
         Napi::Value XRFrame::CreateAnchor(const Napi::CallbackInfo& info)
         {
-            XRRigidTransform* transform = XRRigidTransform::Unwrap(info[0].As<Napi::Object>());
+            XRRigidTransform* transform = XRRigidTransform::Unwrap(NativeTransform(m_transformInput, info[0]));
             auto* referenceSpace = XRReferenceSpace::Unwrap(info[1].As<Napi::Object>());
             return CreateNativeAnchor(info, referenceSpace->GetPoseInNativeSpace(transform->GetNativePose()), nullptr);
         }

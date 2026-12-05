@@ -1,5 +1,7 @@
 #pragma once
 
+#include "XRTransformInput.h"
+
 #include <napi/napi.h>
 
 namespace Babylon
@@ -13,7 +15,7 @@ namespace Babylon
     class XRGPUBinding final : public Napi::ObjectWrap<XRGPUBinding>
     {
     public:
-        static void Initialize(Napi::Env env);
+        static void Initialize(Napi::Env env, const XRTransformInput& input);
 
         explicit XRGPUBinding(const Napi::CallbackInfo& info);
 
@@ -30,6 +32,6 @@ namespace Babylon
         Napi::Value CreateShapedLayer(const Napi::CallbackInfo& info);
         Napi::Value GetSubImage(const Napi::CallbackInfo& info);
         Napi::Value GetViewSubImage(const Napi::CallbackInfo& info);
-        Napi::Object GetSubImageForEye(Napi::Env env, const Napi::Object& layer, const std::string& eye);
+        Napi::Object GetSubImageForEye(Napi::Env env, const Napi::Object& layer, uint32_t viewIndex);
     };
 }

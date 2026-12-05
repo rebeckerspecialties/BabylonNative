@@ -80,11 +80,11 @@ namespace Babylon
         }
     }
 
-    void XRGPUBinding::Initialize(Napi::Env env)
+    void XRGPUBinding::Initialize(Napi::Env env, [[maybe_unused]] const XRTransformInput& input)
     {
         Napi::HandleScope scope{env};
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
-        XRShapedLayer::Initialize(env);
+        XRShapedLayer::Initialize(env, input);
         XRMediaBinding::Initialize(env);
 #endif
         auto constructor = DefineClass(
@@ -253,15 +253,15 @@ namespace Babylon
             return info.Env().Undefined();
         }
         const auto view = info[1].As<Napi::Object>();
-        if (!m_session.IsCurrentView(view))
+        const auto eye = m_session.CurrentEye(view);
+        if (eye < 0)
         {
             return RejectSubImage(info.Env(), "InvalidStateError", "The XRView is not from this session's active animation frame.");
         }
-        const auto eye = view.Get("eye").As<Napi::String>().Utf8Value();
-        return GetSubImageForEye(info.Env(), info[0].As<Napi::Object>(), eye);
+        return GetSubImageForEye(info.Env(), info[0].As<Napi::Object>(), eye == 1 ? 1u : 0u);
     }
 
-    Napi::Object XRGPUBinding::GetSubImageForEye(Napi::Env env, const Napi::Object& layer, const std::string& eye)
+    Napi::Object XRGPUBinding::GetSubImageForEye(Napi::Env env, const Napi::Object& layer, uint32_t viewIndex)
     {
         auto* projectionLayer = XRProjectionLayer::Unwrap(layer);
         if (projectionLayer == nullptr || !projectionLayer->BelongsTo(m_session) || !projectionLayer->UsesDevice(m_deviceReference.Value()) || !m_session.IsInAnimationCallback())
@@ -275,7 +275,6 @@ namespace Babylon
             return {};
         }
 
-        const auto viewIndex = eye == XREye::NONE ? 0 : XREye::EyeToIndex(eye);
         const auto subImage = m_session.GetWebGPUSubImage(viewIndex);
         if (!subImage)
         {

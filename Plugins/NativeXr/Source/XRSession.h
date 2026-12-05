@@ -56,7 +56,7 @@ namespace Babylon
             bool IsLayersFeatureEnabled() const;
             bool IsCurrentAnimationFrame(const Napi::Object& frame) const;
             bool IsInAnimationCallback() const { return m_inAnimationCallback; }
-            bool IsCurrentView(const Napi::Object& view) const;
+            int32_t CurrentEye(const Napi::Object& view) const;
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
             std::shared_ptr<xr::System::Session> PlatformSession() const { return m_rateSession.lock(); }
             void UpdateProjectionFoveation(const Babylon::XRProjectionLayer& layer);

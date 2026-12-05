@@ -51,10 +51,11 @@ namespace Babylon
         }
     }
 
-    void XRProjectionLayer::Initialize(Napi::Env env)
+    void XRProjectionLayer::Initialize(Napi::Env env, const XRTransformInput& input)
     {
         Napi::HandleScope scope{env};
-        auto constructor = DefineClass(
+        auto constructor = BindTransformInput(input, [&](void* data) {
+                return DefineClass(
             env,
             JS_CLASS_NAME,
             {
@@ -66,6 +67,7 @@ namespace Babylon
                 InstanceAccessor("layout", &XRProjectionLayer::GetLayout, nullptr),
                 InstanceAccessor("fixedFoveation", &XRProjectionLayer::GetFixedFoveation, &XRProjectionLayer::SetFixedFoveation),
                 InstanceAccessor("deltaPose", &XRProjectionLayer::GetDeltaPose, &XRProjectionLayer::SetDeltaPose),
+            }, data);
             });
         env.Global().Set(JS_CLASS_NAME, constructor);
     }
@@ -78,6 +80,7 @@ namespace Babylon
     XRProjectionLayer::XRProjectionLayer(const Napi::CallbackInfo& info)
         : Napi::ObjectWrap<XRProjectionLayer>{info}
         , m_sessionReference{Napi::Weak(RequireXRSession(info))}
+        , m_transformInput{TransformInputFor(info)}
     {
         UnwrapXRSession(m_sessionReference.Value());
         const auto init = RequireLayerInit(info);
@@ -164,7 +167,7 @@ namespace Babylon
 
     xr::Pose XRProjectionLayer::DeltaPose() const
     {
-        return m_deltaPose.IsEmpty() ? xr::Pose{{0, 0, 0}, {0, 0, 0, 1}} : XRRigidTransform::Unwrap(m_deltaPose.Value())->GetNativePose();
+        return m_deltaPose.IsEmpty() ? xr::Pose{{0, 0, 0}, {0, 0, 0, 1}} : XRRigidTransform::Unwrap(m_nativeDeltaPose.Value())->GetNativePose();
     }
 
     Napi::Value XRProjectionLayer::GetDeltaPose(const Napi::CallbackInfo& info)
@@ -175,9 +178,10 @@ namespace Babylon
     void XRProjectionLayer::SetDeltaPose(const Napi::CallbackInfo& info, const Napi::Value& value)
     {
         if (!GetSession().IsSpaceWarpEnabled()) return;
-        if (value.IsNull() || value.IsUndefined()) { m_deltaPose.Reset(); return; }
+        if (value.IsNull() || value.IsUndefined()) { m_deltaPose.Reset(); m_nativeDeltaPose.Reset(); return; }
         if (!value.IsObject() || !IsInstanceOfGlobalClass(value.As<Napi::Object>(), "XRRigidTransform"))
             throw Napi::TypeError::New(info.Env(), "deltaPose must be an XRRigidTransform or null");
+        m_nativeDeltaPose = Napi::Persistent(NativeTransform(m_transformInput, value));
         m_deltaPose = Napi::Persistent(value.As<Napi::Object>());
     }
 

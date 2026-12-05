@@ -16,7 +16,6 @@
 #include "XRGPUSubImage.h"
 #include "XRProjectionLayer.h"
 #include "XRRigidTransform.h"
-#include "XRView.h"
 #include "XRViewerPose.h"
 #include "XRPose.h"
 #include "XRRay.h"
@@ -56,23 +55,23 @@ namespace Babylon
 
             XRWebGLBinding::Initialize(env);
             XRWebGLLayer::Initialize(env);
-            XRRigidTransform::Initialize(env);
-            XRView::Initialize(env);
-            const auto createViewerPose = XRViewerPose::Initialize(env);
+            const auto snapshot = XRRigidTransform::Initialize(env);
+            const auto input = CreateTransformInput(snapshot);
+            const auto createViewerPose = XRViewerPose::Initialize(env, snapshot);
             XRPose::Initialize(env);
-            XRReferenceSpace::Initialize(env);
-            XRFrame::Initialize(env);
+            XRReferenceSpace::Initialize(env, input);
+            XRFrame::Initialize(env, input);
             XRHand::Initialize(env);
             XRPlane::Initialize(env);
             XRMesh::Initialize(env);
             XRAnchor::Initialize(env);
             XRHitTestSource::Initialize(env);
-            XRHitTestResult::Initialize(env);
-            XRRay::Initialize(env);
+            XRHitTestResult::Initialize(env, input);
+            XRRay::Initialize(env, input);
             XRSession::Initialize(env);
             XRGPUSubImage::Initialize(env);
-            XRProjectionLayer::Initialize(env);
-            XRGPUBinding::Initialize(env);
+            XRProjectionLayer::Initialize(env, input);
+            XRGPUBinding::Initialize(env, input);
             NativeWebXRRenderTarget::Initialize(env);
             NativeRenderTargetProvider::Initialize(env);
             XR::Initialize(env, impl, createViewerPose);

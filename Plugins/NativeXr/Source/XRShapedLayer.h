@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JsInstanceOf.h"
+#include "XRTransformInput.h"
 #include "XRSession.h"
 #include "XRRigidTransform.h"
 #include "XRReferenceSpace.h"
@@ -15,6 +16,8 @@ namespace Babylon
         using Layout = xr::LayerLayout;
         std::weak_ptr<xr::System::Session> m_session;
         Napi::ObjectReference m_device;
+        XRTransformInput m_transformInput;
+        Napi::ObjectReference m_lastTransform, m_nativeTransform;
         uint64_t m_id{};
         uint32_t m_width{}, m_height{}, m_usage{};
         Shape m_shape{};
@@ -51,10 +54,10 @@ namespace Babylon
         static constexpr std::pair<const char*, Shape> Types[] = {
             {"XRQuadLayer", Shape::Quad}, {"XRCylinderLayer", Shape::Cylinder},
             {"XREquirectLayer", Shape::Equirect}, {"XRCubeLayer", Shape::Cube}};
-        static void Initialize(Napi::Env env)
+        static void Initialize(Napi::Env env, const XRTransformInput& input)
         {
             for (auto [name, shape] : Types)
-                SetGlobalClass(env, name, DefineClass(env, name, {InstanceMethod("destroy", &XRShapedLayer::Destroy), InstanceAccessor("needsRedraw", &XRShapedLayer::NeedsRedraw, nullptr)}));
+                SetGlobalClass(env, name, BindTransformInput(input, [&](void* data) { return DefineClass(env, name, {InstanceMethod("destroy", &XRShapedLayer::Destroy), InstanceAccessor("needsRedraw", &XRShapedLayer::NeedsRedraw, nullptr)}, data); }));
         }
         static XRShapedLayer* From(Napi::Value value)
         {
@@ -75,6 +78,7 @@ namespace Babylon
         bool IsMedia() const { return m_media; }
         XRShapedLayer(const Napi::CallbackInfo& info)
             : Napi::ObjectWrap<XRShapedLayer>{info}
+            , m_transformInput{TransformInputFor(info)}
         {
             if ((info.Length() != 4 && info.Length() != 5) || !info[0].IsExternal())
                 throw Napi::TypeError::New(info.Env(), "Illegal layer constructor");
@@ -136,7 +140,7 @@ namespace Babylon
             }
         }
         ~XRShapedLayer() { Retire(); }
-        xr::LayerPlacement Placement() const
+        xr::LayerPlacement Placement()
         {
             auto obj = Value();
             xr::LayerPlacement p;
@@ -145,7 +149,12 @@ namespace Babylon
             if (!space.IsObject() || !IsInstanceOfGlobalClass(space.As<Napi::Object>(), "XRReferenceSpace") ||
                 !transform.IsObject() || !IsInstanceOfGlobalClass(transform.As<Napi::Object>(), "XRRigidTransform"))
                 throw Napi::TypeError::New(obj.Env(), "Invalid layer space or transform");
-            auto pose = XRRigidTransform::Unwrap(transform.As<Napi::Object>())->GetNativePose();
+            if (m_lastTransform.IsEmpty() || !m_lastTransform.Value().StrictEquals(transform))
+            {
+                m_nativeTransform = Napi::Persistent(NativeTransform(m_transformInput, transform));
+                m_lastTransform = Napi::Persistent(transform.As<Napi::Object>());
+            }
+            auto pose = XRRigidTransform::Unwrap(m_nativeTransform.Value())->GetNativePose();
             if (m_shape == Shape::Cube && obj.Get("orientation").IsObject())
             {
                 const auto q = obj.Get("orientation").As<Napi::Object>();
