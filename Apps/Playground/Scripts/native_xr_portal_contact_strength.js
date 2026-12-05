@@ -28,10 +28,11 @@ globalThis.__nativePlaygroundConfigureEngine = engine => {
 globalThis.__nativeArPortalAttachControllerTiming = (scene, xr) => {
     const session = xr.baseExperience.sessionManager;
     const counter = scene.getEngine().getGPUFrameTimeCounter();
-    let board, label, frames = 0, since = 0, seen = -1;
+    let board, texture, frames = 0, since = 0, seen = -1, reported = false;
     const reset = () => {
         if (board) board.dispose(false, true);
-        board = label = null;
+        board = texture = null;
+        reported = false;
         frames = since = 0;
         seen = -1;
     };
@@ -44,6 +45,7 @@ globalThis.__nativeArPortalAttachControllerTiming = (scene, xr) => {
         const fps = 1000 * frames / (now - since);
         frames = 0; since = now;
         const controller = xr.input.controllers.find(c => c.inputSource.targetRayMode === "tracked-pointer"
+            && Array.prototype.includes.call(frame.session.inputSources, c.inputSource)
             && frame.getPose(c.inputSource.gripSpace || c.inputSource.targetRaySpace, session.referenceSpace));
         if (!controller) { if (board) board.setEnabled(false); return; }
         if (!board || board.isDisposed()) {
@@ -51,18 +53,31 @@ globalThis.__nativeArPortalAttachControllerTiming = (scene, xr) => {
                 sideOrientation: BABYLON.Mesh.DOUBLESIDE}, scene);
             board.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL;
             board.isPickable = false;
-            const surface = BABYLON.GUI.AdvancedDynamicTexture.CreateForMesh(board, 384, 160, false);
-            surface.background = "#15171c";
-            label = new BABYLON.GUI.TextBlock();
-            label.fontSize = 50;
-            label.color = "white";
-            surface.addControl(label);
+            // A read-only HUD needs neither pointer picking nor DOM font metrics.
+            texture = new BABYLON.DynamicTexture("Controller timings", {width:384,height:160}, scene, false);
+            const material = new BABYLON.StandardMaterial("Controller timings", scene);
+            material.disableLighting = true;
+            material.emissiveTexture = texture;
+            material.specularColor = BABYLON.Color3.Black();
+            board.material = material;
         }
         board.parent = controller.grip || controller.pointer;
         board.position.set(0, 0.11, 0);
         board.setEnabled(true);
         const fresh = counter.count > 0 && counter.count !== seen && Number.isFinite(counter.current) && counter.current > 0;
         seen = counter.count;
-        label.text = fps.toFixed(1) + " FPS\nGPU " + (fresh ? (counter.current / 1e6).toFixed(1) + " ms" : "--");
+        const gpu = fresh ? (counter.current / 1e6).toFixed(1) + " ms" : "--";
+        const ctx = texture.getContext();
+        ctx.fillStyle = "#15171c";
+        ctx.fillRect(0, 0, 384, 160);
+        ctx.font = "48px sans-serif";
+        ctx.fillStyle = "white";
+        ctx.fillText(fps.toFixed(1) + " FPS", 12, 62);
+        ctx.fillText("GPU " + gpu, 12, 135);
+        texture.update();
+        if (fresh && !reported) {
+            reported = true;
+            globalThis.__nativePlaygroundStatus?.("portal-controller-hud:" + controller.inputSource.handedness + ":gpu=" + gpu);
+        }
     });
 };
