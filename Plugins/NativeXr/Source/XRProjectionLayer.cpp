@@ -79,8 +79,8 @@ namespace Babylon
 
     XRProjectionLayer::XRProjectionLayer(const Napi::CallbackInfo& info)
         : Napi::ObjectWrap<XRProjectionLayer>{info}
-            , m_transformInput{TransformInputFor(info)}
         , m_sessionReference{Napi::Weak(RequireXRSession(info))}
+        , m_transformInput{TransformInputFor(info)}
     {
         UnwrapXRSession(m_sessionReference.Value());
         const auto init = RequireLayerInit(info);

@@ -144,7 +144,7 @@ namespace Babylon
     public:
         static Napi::Function Initialize(Napi::Env env)
         {
-            Napi::HandleScope scope{env};
+            Napi::EscapableHandleScope scope{env};
 
             Napi::Function func = DefineClass(
                 env,
@@ -168,7 +168,7 @@ namespace Babylon
                         return result;
                     })}).As<Napi::Array>();
             env.Global().Set(JS_CLASS_NAME, bindings.Get(uint32_t{0}));
-            return bindings.Get(uint32_t{1}).As<Napi::Function>();
+            return scope.Escape(bindings.Get(uint32_t{1})).As<Napi::Function>();
         }
 
         static Napi::Object New(const Napi::Env& env)
