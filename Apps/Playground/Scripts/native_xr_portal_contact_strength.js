@@ -3,6 +3,7 @@ globalThis.__nativeArPortalSSAOStrength ??= 1.2;
 globalThis.__nativeArPortalSupersampleTownColor ??= true;
 globalThis.__nativeArPortalFilterSubpixelContact ??= true;
 globalThis.__nativeArPortalPrepareStereoPasses ??= true;
+globalThis.__nativePlaygroundGpuTimingScope ??= "frame";
 globalThis.__nativePlaygroundRequiredFeatures = [...new Set([...(globalThis.__nativePlaygroundRequiredFeatures || []), "timestamp-query"])];
 const configureContactEngine = globalThis.__nativePlaygroundConfigureEngine;
 globalThis.__nativePlaygroundConfigureEngine = engine => {

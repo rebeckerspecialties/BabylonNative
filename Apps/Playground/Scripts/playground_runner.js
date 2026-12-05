@@ -195,6 +195,7 @@ var engine = null;
         var webgpuEngine = new BABYLON.WebGPUEngine(canvas, {
             antialias: false,
             adaptToDeviceRatio: true,
+            gpuTimingScope: globalThis.__nativePlaygroundGpuTimingScope,
             // Explicit validation-only requests retain normal WebGPU feature gating.
             deviceDescriptor: { requiredFeatures: globalThis.__nativePlaygroundRequiredFeatures || [] },
             // Babylon.js refuses to start a WebGPU XR session on an engine that was not
