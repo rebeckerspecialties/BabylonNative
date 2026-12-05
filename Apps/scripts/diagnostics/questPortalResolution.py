@@ -16,6 +16,19 @@ WIDTH = "debug.babylon.xr_direct_width"
 APP = PACKAGE + "/.PlaygroundActivity"
 
 
+@contextmanager
+def capture_log(serial, path):
+    # The Quest's main ring can evict placement and extent before the window ends.
+    with path.open("xb") as output, subprocess.Popen([
+        "adb", "-s", serial, "logcat", "-T", "1", "-v", "epoch",
+        "-s", "BabylonNative", "VrApi", "AndroidRuntime",
+    ], stdout=output) as process:
+        try:
+            yield
+        finally:
+            process.terminate()
+
+
 def widths(first, last):
     # One per mille of the starting width is approximately two pixels.
     step = max(1, round(first / 1000))
@@ -102,25 +115,25 @@ def main():
         for width in widths(args.first_width, args.last_width):
             adb("shell", "am", "force-stop", PACKAGE)
             adb("shell", "setprop", WIDTH, str(width))
-            adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", APP)
-            pid = adb("shell", "pidof", PACKAGE)
-            if not pid.isdecimal():
-                raise ValueError("Expected one Portal process")
-            deadline = time.monotonic() + 75
-            while time.monotonic() < deadline:
-                log = adb("logcat", "--pid", pid, "-d", "-v", "epoch", "-s", "BabylonNative", "VrApi", "AndroidRuntime")
-                (args.out / f"{width}.log").write_text(log + "\n")
-                if result := score(log, pid, width):
-                    if previous_pose is not None and not comparable_pose(previous_pose, result["pose"]):
-                        raise ValueError("Placement changed; repeat from the same held pose before comparing")
-                    if previous_pose is None:
-                        previous_pose = result["pose"]
-                    result["apkSha256"] = args.apk_sha256
-                    print(json.dumps(result), flush=True)
-                    break
-                time.sleep(1)
-            else:
-                raise TimeoutError(f"No qualified interval at {width}px")
+            path = args.out / f"{width}.log"
+            with capture_log(args.serial, path):
+                adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", APP)
+                pid = adb("shell", "pidof", PACKAGE)
+                if not pid.isdecimal():
+                    raise ValueError("Expected one Portal process")
+                deadline = time.monotonic() + 75
+                while time.monotonic() < deadline:
+                    if result := score(path.read_text(errors="replace"), pid, width):
+                        if previous_pose is not None and not comparable_pose(previous_pose, result["pose"]):
+                            raise ValueError("Placement changed; repeat from the same held pose before comparing")
+                        if previous_pose is None:
+                            previous_pose = result["pose"]
+                        result["apkSha256"] = args.apk_sha256
+                        print(json.dumps(result), flush=True)
+                        break
+                    time.sleep(1)
+                else:
+                    raise TimeoutError(f"No qualified interval at {width}px")
             if result["fps"] >= 15:
                 break  # Repeat this pair and qualify visuals separately before adopting it.
     finally:
