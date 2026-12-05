@@ -1,0 +1,48 @@
+# Quest release qualification: December 4
+
+**Release blocked.** In the headset the current Hill Valley portal flickers on reflective surfaces. In Factotum education the right dependency-ring label is barely legible and the version text on its cube is illegible when targeted. The fixed-pose doorway detector and successful education playback tests did not check these properties. Do not treat either as a visual pass, or ask someone to wear an 8-9 FPS scene through a benchmark.
+
+## What was actually installed
+
+Read-only APK hashes from Quest 1. Match these to the CI download before any replacement. Ordinary launcher packages, not qualification variants:
+
+| App | APK ID | SHA-256 | CI |
+|---|---|---|---|
+| Hill Valley | `com.android.babylonnative.playground` | `8e289ca293911c53efbf58f19d4f298c373d7e10c8f58066428053533591c445` | [47484665515](https://github.com/rebeckerspecialties/webapp/actions/runs/47484665515) |
+| Factotum | `com.rebecker.factotum.xr` | `10749721f1b44e8a8e594cacd81765d93d62f51911a3ebf58ea93d97b619f536` | [47480397631](https://github.com/rebeckerspecialties/webapp/actions/runs/47480397631) |
+| Samples | `com.rebeckerspecialties.xrsamples` | `933e9b1ea7630169b5cbe25f5134e40f6dae2e643ce0d5c2da6b1e7e6b64ef80` | [47480397631](https://github.com/rebeckerspecialties/webapp/actions/runs/47480397631) |
+
+The more recent workflow uses webapp `73d18496`, Samples `0d869a4d` and BabylonNative `7dd99610`. Inspect the shared runtime and wgpu pins from that workflow, not the local working copy or the moving head of a PR. The Quest global direct-width override was unset at inventory. At this revision only the portal launcher has a built-in 2032-wide default. Read the same-PID **OpenXR Vulkan projection** log; JS canvas size, suggested resolution, APK name and configured defaults do not establish what reached the compositor.
+
+## Measurements that must not be combined
+
+| Quest 1 workload | Conditions | Result |
+|---|---|---|
+| Factotum opening FTUX, resolution A/B/A | 60 Hz, FFR 2, 33 C, 24 one-second bins per arm | 2032x2245: 30.04 FPS / 26.76 ms app GPU; 2033x2247: 19.04 / 48.02; 2032x2245 again: 30.00 / 25.78. Minima 30/17/30. A cliff in this scene; neither zero stales nor a specific GMEM transition is established. |
+| Placed portal, scene MSAA | **2032x2245 per eye** throughout | [#76](https://github.com/rebeckerspecialties/BabylonNative/pull/76): 4x: 163.42/166.63 ms VrApi App; 2x: 140.32/137.24. This is not the FTUX resolution sweep. |
+| Placed portal, final private attachment stores | **2032x2245**, 2x, same 91 meshes and placement, 60 Hz; keep/discard/discard/keep | 87.82/76.47/76.23/87.87 ms median hardware GPU, 8/9/9/8 VrApi FPS. TW about 5 ms throughout. Ordinary launcher 9 FPS for 22 settled bins. The earlier 12.45 FPS portal run used **1216x1344**. |
+| Factotum, education | Installed ordinary release, **1216x1344** | 59.05 FPS with 49 stale reports in 20 seconds. Not evidence of 59 FPS or legible text at 2032x2245. |
+| Physical Quest Samples, tracked selection | 2032x2245 per eye, 72 Hz, max FFR, runtime timewarp, no application spacewarp | Nine vs four shapes: 18.31 vs 20.13 FPS; App 52.05 vs 46.63 ms. A reduced workload, not an optimization of the nine-shape score. |
+
+The portal's older sparse pass medians identified original-color MSAA (~38.53 ms for both eyes), projection composites (~16.58), G-buffers (~11.65) and AO evaluate/filter/combine (~7.07). These are not additive components of a single frame. Queue/fence waits overlap GPU work. Do not attribute a compositor stall, GC, GMEM spill or overdraw without correlated evidence.
+
+## First two regression tests
+
+1. **Factotum glyphs.** Pause at the same education frame. Capture the right-hand dependency-ring label and select its cube to show the version; keep the same text, distance, glyph atlas, view and focus. Compare actual 1216x1344 and 2032x2245, each with and without [filtered label coverage, webapp #1354](https://github.com/rebeckerspecialties/webapp/pull/1354). The inspected installed bundle creates a mipmapped label texture but lacks the change's two material settings (`useAlphaFromDiffuseTexture`, `MATERIAL_ALPHABLEND`); [#1361](https://github.com/rebeckerspecialties/webapp/pull/1361) only prewarms labels. Check text against its backing and overlapping geometry in both eyes, stationary and on a repeated slow turn, against Quest Browser. Save full frames and legible-size crops; include an assertion that fails on the installed build. Do not shrink selection targets or compare a 1216 FPS result to 2032 pixels.
+2. **Portal reflections.** Reproduce from outside looking past the car; capture a fixed hold and a slow left/right return to matched poses. Separate the reflective hood/bumper from the emissive grille, matte curb/building, under-car shadow, door and sky. [#70](https://github.com/rebeckerspecialties/BabylonNative/pull/70) is an earlier physically checked curb/grille comparison, not a universally good binary. Compare scene-color extent before/after `69c7644b` (removes double supersampling) independently of the final-store change in `7dd99610`, then together. Keep submitted 2032x2245, 2x scene MSAA, FFR, particles and camera path fixed; log private attachment extents, resolve/load/store, eye slice and tracking. If neither explains it, isolate reflection/roughness mip selection, normals, lighting, then per-eye GT-VBAO using matched controls. Measure temporal variation after aligning the *same surface*, separately by eye; specular response to motion alone is not an error. Old footage showing 716 complete doorways says nothing about the reflection. Keep performance recordings separate from pixel recordings.
+
+Use one clean CI integration build for all three apps after the fix, verify each install's SHA, and report the exact browser and device baselines. Keep CTS off for physical Quest timing and use normal logging. Leave the tested launchers available. Retain low-level wins in separate commits when they preserve correctness; a single flat FPS result is not grounds for dropping a measured instruction, memory or GPU saving. Test interactions as well as isolated changes.
+
+## Reproduction and scope
+
+- Fixed-eye coverage checker: `Apps/scripts/checkQuestPortalEyes.mjs`. Motion scoring: `Apps/scripts/diagnostics/scorePortalMotion.py`; inspect aligned crops and have the in-lens legibility check confirmed. Do not publish footage of the physical room.
+- Matched store comparison: load `Apps/scripts/diagnostics/portalMsaaStoreComparison.js` as a qualification prelude before the Portal. Score timestamped epoch logcat with `python3 Apps/scripts/diagnostics/scorePortalStoreComparison.py system.log` (no Python optimization mode). Reject wrong extent, different active mesh counts, missed retirements or lost focus. Do not enable its instrumentation in the launcher.
+- Separate diagnostics: [context-lock wait counters](https://github.com/rebeckerspecialties/BabylonNative/pull/81), [single-view Apple grid replay](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/pull/10). The A14 grid was verified onscreen separately; 0.50 s of attributable CPU counters was insufficient for a cache conclusion.
+- [webapp #1368](https://github.com/rebeckerspecialties/webapp/pull/1368) pins the apps; [native #80](https://github.com/rebeckerspecialties/BabylonNative/pull/80) is the runtime integration; [Samples #9](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/pull/9) is the tracked grid. [webapp #1367](https://github.com/rebeckerspecialties/webapp/pull/1367) reduces keyframe allocations but does not eliminate major GC. [Patch inventory](FactotumQuestPatchInventory.md), [transition controls](QuestTransitionProfiling.md), [runtime handoff](QuestRuntimeHandoff.md).
+- GT-VBAO is distinct from foliage occlusion. The one-time per-vertex foliage visibility bake exists in `native_xr_portal_foliage_occlusion.js` but is not in the ordinary Quest or iOS portal launch lists at this pin. Measure it in the full scene before promoting; do not substitute full-scene voxel shadows. Preserve the shared GLTF materials, sky, under-car contact and physical floor lock.
+
+## Fresh-session prompt
+
+Restore release visual quality before more tuning. Read this handoff and AGENTS.md; inventory the actual installed CI APKs, bundle hashes, native/wgpu pins and projection extents. Reproduce the unreadable Factotum ring and cube-hover text and Hill Valley's reflective flicker in both eyes during motion. Use matched A/Bs above; find the first bad change, add failing visual regression controls, fix it, and rerun the same CI artifacts on Quest. No silent resolution reductions. Check Samples stereo, controller input, video cadence and settled performance; repeat the shared portal and Factotum paths on iOS 18 and verify visionOS 27 separately. Keep fork integrations separate from upstreamable Babylon.js, BabylonNative and wgpu changes.
+
+The product is a paid native replacement for the existing Meta Horizon and Pico Store Factotum WebXR TWA. Use browser-shaped WebXR-on-WebGPU with one shared wgpu device, Vulkan 1.1 plus advertised extensions on Quest 1, and ARKit/RealityKit on Apple. Match the browser's behavior with the same application code; do not invent device capabilities. Qualify Pico and visionOS on their own hardware. After visual stability, profile nested JS/GC, N-API, native, GPU and compositor costs and preserve composable platform-specific gains. Before claiming shippability, verify GitHub login/return to XR, release signing, entitlements, clean install/upgrade and actionable crash reports.

@@ -1,5 +1,7 @@
 # Quest 1 Vulkan handoff
 
+For the December 4 installed APK hashes, visual release blockers, and matched resolution and attachment comparisons, start with the [release qualification handoff](QuestReleaseHandoff.md).
+
 Start with this file, not the historical timing logs. The renderer is wgpu/Vulkan. Do not enable GLES, a
 second graphics device, driver tracing, or camera diagnostics that restart the compositor.
 
