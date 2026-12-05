@@ -1,7 +1,8 @@
 // Non-AR validation only. Load after the AO workload prelude and before the demo.
 globalThis.__nativeArPortalForceNonXrStress = true;
 globalThis.__nativeArPortalSSAOUsePrePass = true;
-globalThis.__nativeArPortalExitDelayMs = (globalThis.__nativeArPortalBenchmarkDurationMs || 45000) + 45000;
+// External profiling can run on GPUs that take over a minute to render the 480 warm-up frames.
+globalThis.__nativeArPortalExitDelayMs = globalThis.__nativeArPortalBenchmarkExternalCapture === true ? 600000 : (globalThis.__nativeArPortalBenchmarkDurationMs || 45000) + 45000;
 globalThis.__nativeArPortalLogMeshDiagnostics = false;
 globalThis.__nativePlaygroundStatus = function (message) { console.log(message); };
 if (typeof __nativeValidationSetFrameTimerEnabled === "function") {
@@ -36,6 +37,11 @@ if (typeof __nativeValidationSetFrameTimerEnabled === "function") {
         var frame = 0;
         var pending = false;
         var capture = 0;
+        var externalCapture = globalThis.__nativeArPortalBenchmarkExternalCapture === true;
+        var externalHoldUntil = 0;
+        if (externalCapture && globalThis.__nativeArPortalBenchmarkCaptureOnly) {
+            throw new Error("Capture-only qualification requires framebuffer PNG output.");
+        }
         var started = 0;
         var previous = 0;
         var times = [];
@@ -74,6 +80,13 @@ if (typeof __nativeValidationSetFrameTimerEnabled === "function") {
             if (pending || done) return;
             var now = performance.now();
             if (capture < poses.length) {
+                if (externalHoldUntil) {
+                    if (now >= externalHoldUntil) {
+                        capture++;
+                        externalHoldUntil = 0;
+                    }
+                    return;
+                }
                 if (frame < 180 + capture * 60 || !scene.isReady()) return;
                 var expectedSize = globalThis.__nativeArPortalBenchmarkExpectedSize;
                 if (expectedSize) {
@@ -82,6 +95,12 @@ if (typeof __nativeValidationSetFrameTimerEnabled === "function") {
                         throw new Error("Moving-camera canvas texture does not match the requested render size.");
                     }
                     status("moving-benchmark:backing=" + JSON.stringify({ width: texture.width, height: texture.height }));
+                }
+                if (externalCapture) {
+                    // Host display capture is asynchronous and may span multiple rendered frames.
+                    status("moving-benchmark:external-capture-pose=" + capture);
+                    externalHoldUntil = now + 2000;
+                    return;
                 }
                 pending = true;
                 var path = TestUtils.getOutputDirectory() + "/moving-" + variant + "-" + capture + ".png";

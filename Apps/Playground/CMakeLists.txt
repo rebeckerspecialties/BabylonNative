@@ -52,6 +52,8 @@ set(SCRIPTS
     "Scripts/validation_webgpu_native.js"
     "Scripts/validation_dawn_webgpu.js"
     "Scripts/native_xr_babylon_portal_demo.js"
+    "Scripts/native_xr_portal_external_capture.js"
+    "Scripts/native_xr_portal_no_ao_validation.js"
     "Scripts/native_xr_portal_moving_benchmark.js"
     "Scripts/native_xr_portal_jsc_sampling.js"
     "Scripts/native_xr_portal_ao_ign_validation.js"
