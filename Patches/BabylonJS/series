@@ -33,3 +33,4 @@
 0029-async-recurring-mesh-pipelines.patch
 0030-prewarm-requested-blend-state.patch
 0031-prepare-projection-view-draw-contexts.patch
+0032-frame-only-gpu-timing.patch

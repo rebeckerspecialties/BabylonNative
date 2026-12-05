@@ -55,7 +55,16 @@ public class PlaygroundActivity extends Activity {
         // Parsed before the Runtime is created so options such as --headless and
         // --debug-trace apply to it, as on the desktop hosts.
         String arguments = getIntent().hasExtra("args") ? getIntent().getStringExtra("args") : BuildConfig.DEFAULT_PLAYGROUND_ARGS;
-        if (parseCommandLine(splitArguments(arguments)) >= 0) {
+        String[] scriptArgs = splitArguments(arguments);
+        boolean questPortal = "monterey".equals(android.os.Build.DEVICE)
+                && java.util.Arrays.asList(scriptArgs).contains("app:///Scripts/native_xr_portal_contact_strength.js");
+        try {
+            if (questPortal) android.system.Os.setenv("BABYLON_QUEST_PORTAL", "1", true);
+            else android.system.Os.unsetenv("BABYLON_QUEST_PORTAL");
+        } catch (android.system.ErrnoException error) {
+            throw new IllegalStateException("Unable to configure the Quest portal renderer", error);
+        }
+        if (parseCommandLine(scriptArgs) >= 0) {
             finish();
             return;
         }
@@ -65,6 +74,7 @@ public class PlaygroundActivity extends Activity {
         runtimeOptions.enableDebugger = enableDebugger();
         runtimeOptions.enableDebugTrace = enableDebugTrace();
         mRuntimeHandle = BabylonNative.runtimeCreate(runtimeOptions);
+        if (questPortal) BabylonNative.runtimeEval(mRuntimeHandle, "globalThis.__questPortalNative2x=true", "quest-portal-config.js");
 
         // A staged Factotum bundle is self-contained and opts into the
         // lightweight DOM/WebGPU host. Without it, retain the normal

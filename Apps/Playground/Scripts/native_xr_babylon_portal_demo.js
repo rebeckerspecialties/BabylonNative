@@ -8,11 +8,34 @@ function setNativeArPortalDefault(name, value) {
     }
 }
 
-function portalGpuParticleDefinition(definition, engine) {
-    if (!engine.isWebGPU || !engine.getCaps().astc || definition.texture?.name !== "native_xr_portal_particle_flare.png") {
-        return definition;
+const PortalParticleLimit = 64;
+function portalParticleDefinition(definition, engine, standardBlend) {
+    if (definition.texture?.name !== "native_xr_portal_particle_flare.png") return definition;
+    const ext = engine.isWebGPU && engine.getCaps().astc ? "ktx" : "png";
+    // Camera composition needs alpha coverage. Additive blending preserved zero destination alpha.
+    const live = Math.min(definition.capacity, definition.emitRate * definition.maxLifeTime);
+    // Halfway in optical density between the faint low-count effect and full compensation.
+    const density = (1 + Math.max(1, live / PortalParticleLimit)) / 2;
+    const coverage = ([r, g, b, a]) => [r, g, b, 1 - (1 - a) ** density];
+    const stops = definition.colorGradients.map(stop => ({ ...stop, color1: coverage(stop.color1),
+        ...(stop.color2 ? { color2: coverage(stop.color2) } : {}) }));
+    // The authored gradients ended at full opacity and maximum size. Keep their
+    // color trajectory, but fade the last third in the existing gradient LUT.
+    const last = stops.pop(), prior = stops[stops.length - 1], t = 2 / 3;
+    const shoulder = { gradient: prior.gradient + t * (last.gradient - prior.gradient) };
+    for (const key of ["color1", "color2"]) {
+        if (!last[key]) continue;
+        const from = prior[key] || prior.color1;
+        shoulder[key] = from.map((v, i) => v + (last[key][i] - v) * t);
+        last[key][3] = 0;
     }
-    return { ...definition, texture: { ...definition.texture, name: "native_xr_portal_particle_flare.ktx" } };
+    stops.push(shoulder, last);
+    return { ...definition, texture: { ...definition.texture, name: "native_xr_portal_particle_coverage." + ext, hasAlpha: true },
+        // The lintel also serves as the tracked marker; keep live particles with its pose.
+        isLocal: definition.emitterId === "pilar3" || definition.isLocal,
+        colorGradients: stops,
+        sizeGradients: [...definition.sizeGradients, { gradient: 1, factor1: 0, factor2: 0 }],
+        blendMode: standardBlend, minEmitPower: 0.12, maxEmitPower: 0.35 };
 }
 
 setNativeArPortalDefault("__nativeArPortalDebugDisableOccluders", false);
@@ -284,7 +307,7 @@ function preparePortalDrawBindings(scene, root, meshes, eye) {
 
 // Prepare emitters stopped. With no dedicated loading phase, spread the parses across frames.
 function createPortalEmitterQueue(scene, load, reportError) {
-    var pending = [], loads = [], previews = [], emitters, next = 0, scheduled;
+    var pending = [], loads = [], previews = [], emitters, markerSystem, markerSettings, next = 0, scheduled;
     function activate(index) {
         var system = pending[index];
         if (system && emitters && !scene.isDisposed) {
@@ -359,8 +382,42 @@ function createPortalEmitterQueue(scene, load, reportError) {
         place: function (origins) {
             if (emitters || scene.isDisposed) return;
             emitters = origins;
+            if (markerSystem) {
+                if (markerSettings) {
+                    Object.assign(markerSystem.particleEmitterType, markerSettings.cylinder);
+                    Object.assign(markerSystem, markerSettings.sprite);
+                }
+                markerSystem.emitter = origins[0];
+            }
             for (var i = 0; i < pending.length; i++) activate(i);
             prepare();
+        },
+        aim: function (marker) {
+            if (emitters || scene.isDisposed) return;
+            if (markerSystem) {
+                if (markerSettings && markerSettings.visible !== !!marker) {
+                    markerSettings.visible = !!marker;
+                    markerSystem.layerMask = marker ? markerSettings.sprite.layerMask : 0;
+                }
+                return;
+            }
+            if (!marker || !pending[0]) return;
+            markerSystem = pending[0];
+            pending[0] = null;
+            var cylinder = markerSystem.particleEmitterType;
+            if (cylinder) {
+                var {radius, height, radiusRange} = cylinder;
+                var {minScaleX, maxScaleX, minScaleY, maxScaleY, minEmitPower, maxEmitPower, layerMask} = markerSystem;
+                markerSettings = { visible: true, cylinder: {radius, height, radiusRange},
+                    sprite: {minScaleX, maxScaleX, minScaleY, maxScaleY, minEmitPower, maxEmitPower, layerMask} };
+                // The reticle's centerline is a 75 mm radius ring, not a 1 m lintel.
+                Object.assign(cylinder, {radius: 0.075, height: 0.012, radiusRange: 0.16});
+                markerSystem.minScaleX = markerSystem.maxScaleX = markerSystem.minScaleY = markerSystem.maxScaleY = 0.08;
+                markerSystem.minEmitPower = 0.012;
+                markerSystem.maxEmitPower = 0.035;
+            }
+            markerSystem.emitter = marker;
+            markerSystem.start();
         }
     };
 }
@@ -445,7 +502,7 @@ function preparePortalGlowWinding(engine, glow) {
 
 // Only called by the dedicated stereo launcher, before a session or render loop exists.
 // The render targets are private; the runtime supplies both projections and outputs after entry.
-async function preparePortalStereoPasses(scene, camera, prepare, draw, manager) {
+async function preparePortalStereoPasses(scene, camera, prepare, draw, manager, viewCount = 2) {
     var engine = scene.getEngine();
     if (!engine.isWebGPU || engine.activeRenderLoops.length || typeof camera._updateNumberOfRigCameras !== "function" ||
         camera.rigCameras.some(eye => eye.outputRenderTarget)) return false;
@@ -467,9 +524,9 @@ async function preparePortalStereoPasses(scene, camera, prepare, draw, manager) 
         for (var renderer of renderers.splice(0)) renderer.dispose();
     }
     try {
-        camera._updateNumberOfRigCameras(2);
-        for (var i = 0; i < 2; ++i) {
-            var name = i === 0 ? "left" : "right";
+        camera._updateNumberOfRigCameras(viewCount);
+        for (var i = 0; i < viewCount; ++i) {
+            var name = viewCount === 1 ? "none" : i === 0 ? "left" : "right";
             // Material draw wrappers belong to an object renderer, not its texture.
             var renderer = manager && !manager._takePreparedProjectionRenderer
                 ? new BABYLON.ObjectRenderer("portal-" + name, scene) : undefined;
@@ -498,10 +555,10 @@ async function preparePortalStereoPasses(scene, camera, prepare, draw, manager) 
             engine.beginFrame();
             var effectsReady;
             try { effectsReady = draw() !== false; } finally { engine.endFrame(); }
-            completed = effectsReady && eyes === 3 ? completed + 1 : 0;
+            completed = effectsReady && eyes === (1 << viewCount) - 1 ? completed + 1 : 0;
         }
         await engine._device.queue.onSubmittedWorkDone();
-        if (completed === 2 && renderers.length === 2 && !scene.isDisposed) {
+        if (completed === 2 && renderers.length === viewCount && !scene.isDisposed) {
             cleanup.push(scene.onDisposeObservable.addOnce(release), manager.onXRSessionEnded.addOnce(release));
             manager._takePreparedProjectionRenderer = take;
             published = true;
@@ -1040,27 +1097,30 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
     async function loadLocalParticleSystemAsync(url, scene) {
         var responseText = await loadTextAsync(url);
         if (scene.isDisposed) return null;
-        var serializationObject = JSON.parse(responseText);
+        var serializationObject = portalParticleDefinition(JSON.parse(responseText), scene.getEngine(), BABYLON.ParticleSystem.BLENDMODE_STANDARD);
         var rootUrl = url.slice(0, url.lastIndexOf("/") + 1);
         var capacity = Math.max(256, Number(globalThis.__nativeArPortalParticleCapacity || serializationObject.capacity || 2048));
         var system = null;
         if (globalThis.__nativeArPortalUseGpuParticles !== false && BABYLON.GPUParticleSystem && BABYLON.GPUParticleSystem.IsSupported) {
             try {
                 serializationObject.emitRateControl = true;
-                system = BABYLON.GPUParticleSystem.Parse(portalGpuParticleDefinition(serializationObject, scene.getEngine()), scene, rootUrl, true, capacity);
+                system = BABYLON.GPUParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
+                system.activeParticleCount = Math.min(capacity, PortalParticleLimit);
                 // Dispatch compute before drawing so particle updates do not split the eye color pass.
                 system.updateInAnimate = true;
-                reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + String(capacity));
+                reportStatus("native-xr-portal:particle-mode:gpu:capacity=" + capacity + ":activeLimit=" + system.activeParticleCount);
             } catch (error) {
                 reportStatus("native-xr-portal:particle-gpu-fallback:" + String(error && error.message ? error.message : error));
                 system = null;
             }
         }
         if (!system) {
-            system = BABYLON.ParticleSystem.Parse(serializationObject, scene, rootUrl, true, capacity);
-            reportStatus("native-xr-portal:particle-mode:cpu:capacity=" + String(capacity));
+            var cpuCapacity = Math.min(capacity, PortalParticleLimit);
+            system = BABYLON.ParticleSystem.Parse(serializationObject, scene, rootUrl, true, cpuCapacity);
+            reportStatus("native-xr-portal:particle-mode:cpu:capacity=" + String(cpuCapacity));
         }
         reportStatus("native-xr-portal:particle-loaded:" + url);
+        system.renderingGroupId = 1;
         return system;
     }
 
@@ -2055,7 +2115,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             return BABYLON.SceneLoader.LoadAssetContainerAsync(ASSET_ROOT_URL, HILL_VALLEY_FILE, scene);
         }
         var preloadTown = globalThis.__nativeArPortalPreloadTown;
-        var dedicatedLaunch = globalThis._playgroundOptions && globalThis._playgroundOptions.xrOnly === true;
+        var dedicatedLaunch = globalThis.__nativeArPortalDedicatedLaunch === true || !!globalThis._playgroundOptions?.xrOnly;
         var townTicket = (preloadTown === true || (preloadTown !== false && dedicatedLaunch && engine.isWebGPU)) ? preloadPortalTown(scene, loadTownContainer) : null;
         var xr;
         try {
@@ -2072,6 +2132,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             throw error;
         }
 
+        globalThis.__nativeArPortalAttachControllerTiming?.(scene, xr);
         var fm = xr.baseExperience.featuresManager;
         if (engine.isWebGPU && BABYLON.WebXRLayers) {
             fm.enableFeature(BABYLON.WebXRLayers.Name, "latest");
@@ -2533,6 +2594,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var nativeInvertOccluderSide = globalThis.__nativeArPortalInvertOccluderSide !== false;
 
         function applyMarkerVisibility(visible) {
+            emitters.aim(visible ? marker : null);
             gl.isEnabled = (visible && !(referenceFloor && floorHalo)) || portalAppearded;
             if (floorHalo) floorHalo.isVisible = !!referenceFloor && visible;
             if (nativeMarkerVisible === visible) {
@@ -2975,7 +3037,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 if (!scene.isDisposed) return preparePortalDepthVariants(engine, world.meshes, dedicatedLaunch);
             }), emitters.prepareBeforeSession()]);
             if (scene.isDisposed) return scene;
-            if (dedicatedLaunch && globalThis.__nativeArPortalPrepareStereoPasses === true) {
+            if (dedicatedLaunch && (globalThis.__nativeArPortalPrepareStereoPasses === true || globalThis.__nativeArPortalDedicatedLaunch === true)) {
                 var previousGlow = gl.isEnabled;
                 var glowWinding = preparePortalGlowWinding(engine, gl);
                 try {
@@ -2993,7 +3055,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                         var ready = emitters.prepareEffects([doorway.top, doorway.left, doorway.right]);
                         scene.render(false);
                         return ready;
-                    }, sessionManager);
+                    }, sessionManager, globalThis.__nativeArPortalDedicatedLaunch === true ? 1 : 2);
                     await glowWinding.finish();
                     reportStatus("native-xr-portal:private-stereo-prepared=" + warm);
                 } finally {

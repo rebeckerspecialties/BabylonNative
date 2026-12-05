@@ -101,10 +101,12 @@ test("never changes the depth convention of a running engine, flat launch, or al
     }
 });
 
-for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "queue rejects", "running loop", "live target"]) {
+for (const mode of ["ready", "handheld", "single eye", "draw throws", "prepare rejects", "queue rejects", "running loop", "live target"]) {
     test("pre-session stereo passes: " + mode, async () => {
         const eyes = [{ outputRenderTarget: mode === "live target" ? {} : null }, { outputRenderTarget: null }];
-        const camera = { rigCameras: eyes, _updateNumberOfRigCameras: n => assert.equal(n, 2) };
+        const viewCount = mode === "handheld" ? 1 : 2;
+        eyes.length = viewCount;
+        const camera = { rigCameras: eyes, _updateNumberOfRigCameras: n => assert.equal(n, viewCount) };
         const engine = { isWebGPU: true, activeRenderLoops: mode === "running loop" ? [() => {}] : [],
             useReverseDepthBuffer: false, getDepthFunction: () => 515, depthCullingState: { depthFunc: 515 },
             beginFrame: () => ++begins, endFrame: () => ++ends,
@@ -122,7 +124,8 @@ for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "qu
         vm.runInContext(source, ctx);
         const result = ctx.preparePortalStereoPasses(scene, camera, async () => {
             assert.equal(scene.activeCamera, camera);
-            assert.notEqual(eyes[0].outputRenderTarget, eyes[1].outputRenderTarget);
+            assert.ok(eyes[0].outputRenderTarget);
+            if (viewCount === 2) assert.notEqual(eyes[0].outputRenderTarget, eyes[1].outputRenderTarget);
             assert.ok(scene.skipFrustumClipping && engine.useReverseDepthBuffer);
             if (mode === "prepare rejects") throw error;
             return { onAfterRenderObservable: { add(fn) { callback = fn; return { remove() { callback = undefined; } }; } } };
@@ -134,9 +137,9 @@ for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "qu
                 callback();
             }
             scene.activeCamera = camera;
-        }, manager);
+        }, manager, viewCount);
         if (mode.includes("throws") || mode.includes("rejects")) await assert.rejects(result, e => e === error);
-        else assert.equal(await result, mode === "ready");
+        else assert.equal(await result, mode === "ready" || mode === "handheld");
         assert.equal(begins, ends);
         assert.equal(creates, disposals);
         if (mode === "ready") {
@@ -149,6 +152,10 @@ for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "qu
             assert.equal(manager._takePreparedProjectionRenderer("left"), contexts[0]);
             assert.notEqual(contexts[0], contexts[1]);
         }
+        if (mode === "handheld") {
+            assert.equal(manager._takePreparedProjectionRenderer("none"), contexts[0]);
+            assert.equal(manager._takePreparedProjectionRenderer("left"), undefined);
+        }
         manager.onXRSessionEnded.tick();
         scene.onDisposeObservable.tick();
         assert.equal(manager._takePreparedProjectionRenderer, undefined);
@@ -160,7 +167,7 @@ for (const mode of ["ready", "single eye", "draw throws", "prepare rejects", "qu
         assert.equal(scene.skipFrustumClipping, false);
         assert.equal(engine.useReverseDepthBuffer, false);
         assert.equal(eyes[0].outputRenderTarget, originalTarget);
-        assert.equal(eyes[1].outputRenderTarget, null);
+        if (viewCount === 2) assert.equal(eyes[1].outputRenderTarget, null);
     });
 }
 
@@ -224,6 +231,29 @@ for (const mode of ["success", "failed draw", "placed", "snapshot", "visible glo
         assert.deepEqual(errors, mode === "failed draw" ? [error] : []);
     });
 }
+
+test("the tracked marker transfers its live emitter to the lintel without restarting", async () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(source, ctx);
+    const starts = [], systems = [0, 1, 2].map(i => ({start() { starts.push([i, this.emitter]); }}));
+    const queue = ctx.createPortalEmitterQueue({onAfterRenderObservable:observable()}, i => systems[i], assert.fail);
+    const cylinder = systems[0].particleEmitterType = {radius:0.2,height:1,radiusRange:1};
+    Object.assign(systems[0], {minScaleX:1,maxScaleX:1,minScaleY:1,maxScaleY:1,minEmitPower:.12,maxEmitPower:.35,layerMask:15});
+    await queue.prepareBeforeSession();
+    queue.aim("torus"); queue.aim("torus");
+    assert.deepEqual(cylinder, {radius:.075,height:.012,radiusRange:.16});
+    assert.equal(systems[0].maxScaleX * .5, .04);
+    queue.aim(null); assert.equal(systems[0].layerMask,0);
+    queue.aim("torus"); assert.equal(systems[0].layerMask,15);
+    queue.aim(null);
+    queue.place(["top", "left", "right"]); queue.aim("retired torus");
+    assert.deepEqual(starts, [[0,"torus"],[1,"left"],[2,"right"]]);
+    assert.deepEqual(systems.map(system => system.emitter), ["top","left","right"]);
+    assert.deepEqual(cylinder,{radius:.2,height:1,radiusRange:1});
+    assert.equal(systems[0].maxScaleX,1);
+    assert.equal(systems[0].maxEmitPower,.35);
+    assert.equal(systems[0].layerMask,15);
+});
 
 for (const placedAt of [0, 1, 3]) {
     test("start each prepared particle system once when placed after " + placedAt + " loads", async () => {

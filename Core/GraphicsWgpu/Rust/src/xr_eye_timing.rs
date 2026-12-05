@@ -21,6 +21,9 @@ fn report(message: &str) {
 
 // Only the process explicitly launched for the native sample-count comparison.
 pub(super) fn qualify_native_samples() -> bool {
+    if std::env::var_os("BABYLON_QUEST_PORTAL").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return true;
+    }
     let mut value = [0; 92];
     unsafe { __system_property_get(c"debug.babylon.msaa2".as_ptr(), value.as_mut_ptr()) == 1 && value[0] == b'1' as c_char }
 }

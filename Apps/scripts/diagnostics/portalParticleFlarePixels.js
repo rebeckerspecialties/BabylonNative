@@ -54,20 +54,18 @@
             const bytes = new Uint8Array(mapped.getMappedRange());
             const levels = [];
             for (let mip = 0; mip < 10; ++mip) {
-                let sum = 0, peak = 0, brightness = 0, opaque = true;
+                let sum = 0, peak = 0, brightness = 0, white = true;
                 for (let i = mip * 16384 * 8; i < (mip + 1) * 16384 * 8; i += 8) {
                     brightness += bytes[i];
-                    opaque &&= bytes[i + 3] === 255 && bytes[i + 7] === 255;
-                    for (let c = 0; c < 3; ++c) {
-                        const delta = bytes[i + c] - bytes[i + c + 4];
-                        sum += delta * delta;
-                        peak = Math.max(peak, Math.abs(delta));
-                    }
+                    white &&= bytes[i + 4] >= 253 && bytes[i + 5] >= 253 && bytes[i + 6] >= 253;
+                    const delta = bytes[i] - bytes[i + 7];
+                    sum += delta * delta;
+                    peak = Math.max(peak, Math.abs(delta));
                 }
-                levels.push({ rms: Math.sqrt(sum / (3 * 16384)), peak, opaque, mean: brightness / 16384 });
+                levels.push({ rms: Math.sqrt(sum / 16384), peak, white, mean: brightness / 16384 });
             }
             mapped.unmap();
-            return { pass: levels.every(x => x.opaque && x.mean > 10 && x.rms <= 1.5 && x.peak <= 10), levels };
+            return { pass: levels.every(x => x.white && x.mean > 10 && x.rms <= 1.5 && x.peak <= 10), levels };
         } finally {
             reference?.dispose(); output?.destroy(); mapped?.destroy();
         }

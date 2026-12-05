@@ -59,7 +59,9 @@ test("opaque AO prepares each rig eye independently and never rebinds or clears 
         _scissorCached: { x:0, y:0, z:-1, w:0 }, enableScissor(...args) { scissors.push(args); }, disableScissor() { scissors.push("restore"); },
         getDepthBuffer: () => state[0], getDepthWrite: () => state[1], getAlphaMode: () => state[2],
         setDepthBuffer: d => state[0] = d, setDepthWrite: w => state[1] = w, setAlphaMode: a => state[2] = a };
-    const preps = [];
+    const preps = [], discards = [];
+    c.__questPortalNative2x = true;
+    engine._renderEncoder = { _discardResolvedMSAA(...textures) { discards.push(textures); } };
     let frame = 1;
     const projection = B.Matrix.Identity();
     projection.m[11] = 1;
@@ -85,6 +87,22 @@ test("opaque AO prepares each rig eye independently and never rebinds or clears 
         onAfterRenderTargetsRenderObservable: new B.Observable(), onDisposeObservable: new B.Observable() };
     c.__nativeArPortalStartProfile(scene, () => {});
     assert.deepEqual(camera._postProcesses,[color]);
+    // Only the resolved XR copy ends the lifetime of these private attachments.
+    const t = color.inputTexture, resolve = {}, ms = {}, z = {};
+    t.samples = 4;
+    t.texture = { _hardwareTexture: { underlyingResource: resolve, getMSAATexture: () => ms } };
+    t._depthStencilTexture = { _hardwareTexture: { getMSAATexture: () => z } };
+    color.autoClear = scene._allowPostProcessClearColor = true;
+    color.alphaMode = B.Constants.ALPHA_DISABLE;
+    scene.activeCamera = eyes[0];
+    color.onBeforeRenderObservable.notifyObservers();
+    engine._currentRenderTarget = eyes[0].outputRenderTarget.renderTarget;
+    color.onBeforeRenderObservable.notifyObservers();
+    scene._allowPostProcessClearColor = false;
+    color.onBeforeRenderObservable.notifyObservers();
+    assert.deepEqual(discards, [[ms, z, resolve]]);
+    delete t.texture;
+    engine._currentRenderTarget = t;
     assert.equal(combine.alphaMode, B.Constants.ALPHA_MULTIPLY);
     const store = c.BABYLON.ShaderStore.ShadersStoreWGSL;
     assert.doesNotMatch(store.portalOpaqueAoPixelShader, /originalColor/);
@@ -308,7 +326,7 @@ test("half precision, the default, evaluates the same slab and slice distributio
     assert.doesNotMatch(shader, /portalClipSlab\(delta, ray|enable f16/);
     const full = sliceCdf(install().BABYLON.ShaderStore.ShadersStoreWGSL.ssao2PixelShader).cdf;
     const body = functionBody(shader, "portalSliceCdfHalf").replace(/(\d)h\b/g, "$1").replace(/\blet\b/g, "const")
-        .replace("point * select(", "scale(point, select(").replace("0.015625);", "0.015625));");
+        .replace("point * 64.0", "scale(point, 64.0)");
     const half = new Function("point", "slice", "const abs = Math.abs, sqrt = Math.sqrt, max = Math.max; const inverseSqrt = (x) => 1 / Math.sqrt(x);" +
         "const clamp = (x, a, b) => Math.min(Math.max(x, a), b); const select = (f, t, c) => (c ? t : f);" +
         "const dot = (a, b) => a.x * b.x + a.y * b.y; const scale = (a, k) => ({ x: a.x * k, y: a.y * k });" + body);
@@ -318,7 +336,7 @@ test("half precision, the default, evaluates the same slab and slice distributio
         const total = cosGamma + gamma * sinGamma;
         const lower = 0.25 * cosGamma + 0.5 * (gamma - Math.PI / 2) * sinGamma;
         // From contact distance to the full radius, in units of the radius.
-        for (const length of [0.0004, 0.01, 0.3, 1]) {
+        for (const length of [0.00024, 0.0004, 0.01, 1 / 64, 0.3, 1]) {
             for (let theta = -3; theta <= 3; theta += 0.05) {
                 const x = length * Math.cos(theta);
                 const y = length * Math.sin(theta);
@@ -608,7 +626,7 @@ for (const mode of ["stereo", "opt-out", "unsupported", "supersampled", "downstr
         const pipeline = { name: "native-xr-portal-ssao2", _thinSSAORenderingPipeline: thin, _originalColorPostProcess: color,
             _ssaoPostProcess: ao, _blurHPostProcess: h, _blurVPostProcess: v, _ssaoCombinePostProcess: combine,
             [mode === "shared-mrt" ? "_prePassRenderer" : "_geometryBufferRenderer"]: {} };
-        const scene = { activeCamera: camera, materials: [], getEngine: () => ({ getCaps: () => ({ maxMSAASamples: mode === "unsupported" ? 1 : 4 }) }),
+        const scene = { activeCamera: camera, materials: [], onBeforeCameraRenderObservable: new B.Observable(), getEngine: () => ({ getCaps: () => ({ maxMSAASamples: mode === "unsupported" ? 1 : 4 }) }),
             postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
             onBeforeRenderObservable: { addOnce: cb => cb() }, onDisposeObservable: new B.Observable() };
         c.__nativeArPortalStartProfile(scene, () => {});
@@ -616,6 +634,16 @@ for (const mode of ["stereo", "opt-out", "unsupported", "supersampled", "downstr
         assert.equal(color.samples, ["stereo", "supersampled", "multisample"].includes(mode) ? 4 : 1);
         for (const pass of [ao, h, v, combine]) assert.equal(pass.samples, undefined);
         assert.equal(color._options, mode === "supersampled" ? 1.25 : 1);
+        if (mode === "supersampled") {
+            const eye = camera.rigCameras[0];
+            for (const [width, expected] of [[1216, 1.25], [1800, 2032 / 1800], [2032, 1], [2300, 1], [1216, 1.25]]) {
+                eye.outputRenderTarget = { getRenderWidth: () => width };
+                scene.onBeforeCameraRenderObservable.notifyObservers(eye);
+                assert.equal(color._options, expected);
+            }
+            scene.onBeforeCameraRenderObservable.notifyObservers({ outputRenderTarget: {getRenderWidth: () => 4096} });
+            assert.equal(color._options, 1.25);
+        }
         assert.equal(ao._options, 0.5);
         if (!nativeGrid && !["supersampled", "downstream-pass", "scaled-viewport"].includes(mode)) {
             assert.equal(fragment, undefined);

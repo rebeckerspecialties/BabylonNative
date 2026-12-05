@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const assets = fileURLToPath(new URL("../Playground/Scripts/native_xr_portal_assets/", import.meta.url));
 const png = path.join(assets, "native_xr_portal_particle_flare.png");
 const dest = process.argv[2] || path.join(assets, "native_xr_portal_particle_flare.ktx");
+const coverage = process.argv.includes("--coverage");
 const temp = mkdtempSync(path.join(tmpdir(), "portal-flare-"));
 
 // Match a full-screen bilinear blit to the next mip, including odd extents
@@ -36,11 +37,17 @@ try {
         src[i] = r;
     }
     const chunks = [];
+    function mask(intensity) {
+        const pixels = Buffer.alloc(4 * intensity.length, 255);
+        for (let i = 0; i < intensity.length; ++i) pixels[4 * i + 3] = intensity[i];
+        return pixels;
+    }
+    if (coverage) execFileSync("magick", ["-size", w + "x" + h, "-depth", "8", "rgba:-", "-flip", "PNG32:" + dest.replace(/\.ktx$/, ".png")], {input: mask(src)});
     let header;
     for (let level = 0;; ++level) {
         const name = "level" + level;
         const input = dw === w && dh === h ? src : blit(src, w, h, dw, dh);
-        execFileSync("magick", ["-size", dw + "x" + dh, "-depth", "8", "gray:-", name + ".png"], { cwd: temp, input });
+        execFileSync("magick", ["-size", dw + "x" + dh, "-depth", "8", coverage ? "rgba:-" : "gray:-", name + ".png"], { cwd: temp, input: coverage ? mask(input) : input });
         const run = args => execFileSync(process.env.BASISU || "basisu", args, { cwd: temp, stdio: ["ignore", "ignore", "inherit"] });
         run(["-ktx2", "-ktx2_no_zstandard", "-astc_ldr_4x4", "-linear", "-effort", "4", "-file", name + ".png"]);
         run(["-unpack", name + ".ktx2", "-ktx_only"]);

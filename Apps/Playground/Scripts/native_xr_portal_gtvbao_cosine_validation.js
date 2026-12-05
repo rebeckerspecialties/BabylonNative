@@ -88,9 +88,9 @@
 // portalSliceCdf for a point given by its view and tangent components, in
 // 16-bit floats. slice is (sinGamma, cosGamma, lower, inverseTotal).
 fn portalSliceCdfHalf(point: vec2h, slice: vec4h) -> f16 {
-    // Only the direction matters. Contact samples are a few thousandths of the
-    // radius away, and their squares would fall below the smallest normal half.
-    let p = point * select(1.0h, 64.0h, max(abs(point.x), abs(point.y)) < 0.015625h);
+    // Slab endpoints are clipped to the unit radius. A uniform power-of-two
+    // scale keeps contact distances normal without overflowing the squared length.
+    let p = point * 64.0h;
     if (p.x * slice.y + p.y * slice.x <= 0.0h) {
         return select(0.0h, 1.0h, p.y >= 0.0h);
     }
@@ -673,6 +673,13 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                 if (globalThis.__nativeArPortalSupersampleTownColor === true) {
                     original._options = 1.25;
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_BILINEAR_SAMPLINGMODE;
+                    // Small eyes benefit from a filtered town image; a supersampled projection
+                    // already supplies that image. Use the real eye, including after a resize.
+                    scene.onBeforeCameraRenderObservable.add(function (eye) {
+                        if (camera.rigCameras.indexOf(eye) < 0) return;
+                        var width = eye.outputRenderTarget?.getRenderWidth();
+                        if (width > 0) original._options = Math.min(1.25, Math.max(1, 2032 / width));
+                    });
                 } else {
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE;
                 }
@@ -800,6 +807,20 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
     function installPortalOpaqueAo(scene, camera, original, chain, receiverBounds) {
         var manager = scene.postProcessManager;
         var engine = scene.getEngine();
+        if (globalThis.__questPortalNative2x && typeof engine._renderEncoder?._discardResolvedMSAA === "function") {
+            original.onBeforeRenderObservable.add(function () {
+                var eye = scene.activeCamera, target = original.inputTexture;
+                if (!eye || camera.rigCameras.indexOf(eye) < 0 || !eye.outputRenderTarget ||
+                    engine._currentRenderTarget !== eye.outputRenderTarget.renderTarget || !target || target.samples <= 1 ||
+                    !original.autoClear || !scene._allowPostProcessClearColor ||
+                    (original.alphaMode !== BABYLON.Constants.ALPHA_DISABLE && !original.forceAutoClearInAlphaMode)) return;
+                // The eye now samples only the resolve. The next eye clears these private
+                // attachments. An earlier pass interrupted by an upload must keep its stores.
+                var color = target.texture?._hardwareTexture, depth = target._depthStencilTexture?._hardwareTexture;
+                var msaa = color?.getMSAATexture(target.samples), z = depth?.getMSAATexture(target.samples);
+                if (msaa && z) engine._renderEncoder._discardResolvedMSAA(msaa, z, color.underlyingResource);
+            });
+        }
         var group = scene._renderingManager.getRenderingGroup(1);
         var before = group.onBeforeTransparentRendering;
         var composite = [chain[chain.length - 1]];
