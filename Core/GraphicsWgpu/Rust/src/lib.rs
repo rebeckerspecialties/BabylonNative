@@ -2666,6 +2666,11 @@ mod upstream_wgpu_native {
         buffer: wgpu::Buffer,
         size: u64,
         mapped: bool,
+        mapped_for_write: bool,
+        // MAP_WRITE buffers cannot be written by GPU commands (their only
+        // companion usage is COPY_SRC). Keep bytes from previous host writes;
+        // never read out of wgpu's write-only, possibly write-combined view.
+        write_map_shadow: Vec<u8>,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3662,6 +3667,17 @@ mod upstream_wgpu_native {
         Ok((Cow::Owned(upload), upload_stride as u32))
     }
 
+    fn depth_stencil_write_usage(format: wgpu::TextureFormat) -> wgpu::TextureUses {
+        let mut usage = wgpu::TextureUses::empty();
+        if format.has_depth_aspect() {
+            usage |= wgpu::TextureUses::DEPTH_WRITE;
+        }
+        if format.has_stencil_aspect() {
+            usage |= wgpu::TextureUses::STENCIL_WRITE;
+        }
+        usage
+    }
+
     fn compatible_view_formats(format: wgpu::TextureFormat) -> Vec<wgpu::TextureFormat> {
         match format {
             wgpu::TextureFormat::Bgra8Unorm => vec![wgpu::TextureFormat::Bgra8UnormSrgb],
@@ -4271,6 +4287,7 @@ mod upstream_wgpu_native {
                             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                                 | wgpu::TextureUsages::COPY_SRC,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         });
                         encode_canvas_presentation(
                             &self.runtime.device,
@@ -4415,6 +4432,8 @@ mod upstream_wgpu_native {
                     buffer,
                     size: effective_size,
                     mapped: mapped_at_creation,
+                    mapped_for_write: mapped_at_creation,
+                    write_map_shadow: Vec::new(),
                 },
             );
             add_estimated_gpu_memory_bytes(effective_size);
@@ -4472,6 +4491,18 @@ mod upstream_wgpu_native {
                 }
             }
 
+            let resource = self.resources.buffers.get_mut(&buffer_id).unwrap();
+            let shadow = &mut resource.write_map_shadow;
+            if buffer.usage().contains(wgpu::BufferUsages::MAP_WRITE) {
+                let written_end = ranges.iter().filter(|range| range.data_len != 0)
+                    .map(|range| range.offset + range.data_len as u64).max().unwrap_or(0);
+                let written_end = usize::try_from(written_end).map_err(|error| error.to_string())?;
+                if written_end > shadow.len() {
+                    shadow.try_reserve_exact(written_end - shadow.len()).map_err(|error| error.to_string())?;
+                    shadow.resize(written_end, 0);
+                }
+            }
+
             if !was_mapped && mapped_size > 0 {
                 let slice = buffer.slice(mapped_offset..mapped_end);
                 let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -4509,6 +4540,9 @@ mod upstream_wgpu_native {
                     .get_mapped_range_mut()
                     .map_err(|error| format!("mapped range unavailable: {error}"))?;
                 mapped.copy_from_slice(source);
+                if !shadow.is_empty() {
+                    shadow[range.offset as usize..range_end as usize].copy_from_slice(source);
+                }
             }
 
             if was_mapped || mapped_size > 0 {
@@ -4516,6 +4550,7 @@ mod upstream_wgpu_native {
             }
             if let Some(resource) = self.resources.buffers.get_mut(&buffer_id) {
                 resource.mapped = false;
+                resource.mapped_for_write = false;
             }
             Ok(())
         }
@@ -4558,6 +4593,7 @@ mod upstream_wgpu_native {
                     }
                     buffer.buffer.unmap();
                     buffer.mapped = false;
+                    buffer.mapped_for_write = false;
                     return Ok(());
                 }
             };
@@ -4620,6 +4656,7 @@ mod upstream_wgpu_native {
                 2 => wgpu::MapMode::Write,
                 _ => return Err("Invalid GPUMapMode".into()),
             };
+            resource.mapped_for_write = mode == wgpu::MapMode::Write;
             resource.buffer.map_async(mode, offset..offset + size, move |result| {
                 completed(context, result.is_ok());
             });
@@ -4638,6 +4675,7 @@ mod upstream_wgpu_native {
             if let Some(resource) = self.resources.buffers.get_mut(&id) {
                 resource.buffer.unmap();
                 resource.mapped = false;
+                resource.mapped_for_write = false;
             }
         }
 
@@ -4666,6 +4704,15 @@ mod upstream_wgpu_native {
             let end = start + copy_len as u64;
             let slice = buffer_resource.buffer.slice(start..end);
             if buffer_resource.mapped {
+                if buffer_resource.mapped_for_write {
+                    let shadow = &buffer_resource.write_map_shadow;
+                    let len = copy_len.min(shadow.len().saturating_sub(start as usize));
+                    if len > 0 {
+                        output[..len].copy_from_slice(&shadow[start as usize..start as usize + len]);
+                    }
+                    output[len..copy_len].fill(0);
+                    return Ok(());
+                }
                 let mapped = slice.get_mapped_range().map_err(|error| error.to_string())?;
                 output[..copy_len].copy_from_slice(&mapped[..copy_len]);
                 return Ok(());
@@ -4765,6 +4812,7 @@ mod upstream_wgpu_native {
                     format,
                     usage,
                     view_formats: &view_formats,
+                    texture_binding_view_dimension: None,
                 });
             let id = self.resources.next();
             if label
@@ -4885,7 +4933,7 @@ mod upstream_wgpu_native {
             // transitions, so this only seeds wgpu's usage tracker; describe the
             // texture as what it is rather than as uninitialized.
             let initial_state = if format.is_depth_stencil_format() {
-                wgpu::TextureUses::DEPTH_STENCIL_WRITE
+                depth_stencil_write_usage(format)
             } else {
                 wgpu::TextureUses::COLOR_TARGET
             };
@@ -4903,8 +4951,10 @@ mod upstream_wgpu_native {
                             format,
                             usage,
                             view_formats: &view_formats,
+                            texture_binding_view_dimension: None,
                         },
                         initial_state,
+                        true,
                     )
             };
 
@@ -5046,7 +5096,7 @@ mod upstream_wgpu_native {
             }
             if usage.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
                 hal_usage |= if format.is_depth_stencil_format() {
-                    wgpu::TextureUses::DEPTH_STENCIL_WRITE
+                    depth_stencil_write_usage(format)
                 } else {
                     wgpu::TextureUses::COLOR_TARGET
                 };
@@ -5062,6 +5112,7 @@ mod upstream_wgpu_native {
                 usage: hal_usage,
                 memory_flags: wgpu::hal::MemoryFlags::empty(),
                 view_formats: view_formats.clone(),
+                texture_binding_view_dimension: None,
             };
             let output_format = match i32::try_from(vk_format).ok().map(ash::vk::Format::from_raw) {
                 Some(ash::vk::Format::R8G8B8A8_SRGB) => wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -5087,12 +5138,13 @@ mod upstream_wgpu_native {
             {
                 return Err("OpenXR motion/depth images require a matching extent, format and supported usage; color conversion is not valid for data".into());
             }
-            let resolve = !data_attachment && (size != extent || !output_format.is_srgb() || !external_usage.contains(usage));
+            let resolve = !data_attachment && (size != extent || !output_format.has_srgb_suffix() || !external_usage.contains(usage));
             self.eye_timer.report_target(size, extent, format, output_format, resolve);
             let wrapped_format = if resolve { output_format } else { format };
             let import_formats = if resolve { &[][..] } else { &view_formats };
             let hal_descriptor = wgpu::hal::TextureDescriptor {
                 size: extent, format: wrapped_format, view_formats: import_formats.to_vec(),
+                texture_binding_view_dimension: None,
                 usage: if resolve { wgpu::TextureUses::COLOR_TARGET | wgpu::TextureUses::RESOURCE } else { hal_descriptor.usage },
                 ..hal_descriptor
             };
@@ -5117,10 +5169,12 @@ mod upstream_wgpu_native {
                             format: wrapped_format,
                             usage: if resolve { external_usage } else { usage },
                             view_formats: import_formats,
+                            texture_binding_view_dimension: None,
                         },
                         // The swapchain image is fully rendered every frame; nothing
                         // written before the import needs preserving.
                         wgpu::TextureUses::UNINITIALIZED,
+                        false,
                     )
             };
             let texture = import(native_image);
@@ -5130,6 +5184,7 @@ mod upstream_wgpu_native {
                 let source = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("NativeXR application eye"), size, mip_level_count, sample_count,
                     dimension, format, usage: usage | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let resolver = self.eye_resolvers.entry(output_format)
                     .or_insert_with(|| crate::xr_eye_resolve::Pipeline::new(device, output_format));
@@ -5316,6 +5371,7 @@ mod upstream_wgpu_native {
                     .get("arrayLayerCount")
                     .and_then(Value::as_u64)
                     .map(|raw| raw.min(u64::from(u32::MAX)) as u32),
+                swizzle: wgpu::TextureComponentSwizzle::default(),
             });
             let view_format = format.unwrap_or(texture.format);
             let id = self.resources.next();
@@ -7472,7 +7528,7 @@ mod upstream_wgpu_native {
                         texture,
                         selector: None,
                         state: if resource.format.is_depth_stencil_format() {
-                            wgpu::TextureUses::DEPTH_STENCIL_WRITE
+                            depth_stencil_write_usage(resource.format)
                         } else {
                             wgpu::TextureUses::COLOR_TARGET
                         },
@@ -7977,6 +8033,7 @@ mod upstream_wgpu_native {
                         | wgpu::TextureUsages::COPY_SRC
                         | wgpu::TextureUsages::COPY_DST,
                     view_formats: &view_formats,
+                    texture_binding_view_dimension: None,
                 });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -8265,6 +8322,8 @@ mod upstream_wgpu_native {
                         self.pending_buffer_writes.retain(|write| write.buffer != resource.buffer);
                         resource.buffer.destroy();
                         resource.mapped = false;
+                        resource.mapped_for_write = false;
+                        resource.write_map_shadow = Vec::new();
                     }
                 }
                 2 => {
@@ -8970,6 +9029,7 @@ mod upstream_wgpu_native {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("babylon-native-webgpu.canvas-texture-view"),
@@ -9698,6 +9758,7 @@ mod upstream_wgpu_native {
                 format: self.render_target_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
 
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -9726,6 +9787,7 @@ mod upstream_wgpu_native {
                 format: wgpu::TextureFormat::Depth32Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
 
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -9979,7 +10041,9 @@ mod upstream_wgpu_native {
         command_buffer: wgpu::CommandBuffer,
         surface_frame: Option<wgpu::SurfaceTexture>,
     ) {
-        let submission = queue.submit(Some(command_buffer));
+        let Some(submission) = queue.submit(Some(command_buffer)) else {
+            return;
+        };
         let oldest = retirement.submit(submission);
         if let Some(frame) = surface_frame {
             trace_surface_texture(&frame.texture);
@@ -10335,6 +10399,7 @@ mod upstream_wgpu_native {
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: device_memory_hints(&selected_adapter.get_info()),
                 trace: wgpu::Trace::default(),
+                default_queue: wgpu::QueueDescriptor::default(),
             };
 
             #[cfg(target_os = "android")]
@@ -10467,6 +10532,38 @@ mod upstream_wgpu_native {
     #[cfg(test)]
     mod tests {
         use super::map_texture_format;
+
+        #[test]
+        #[ignore = "requires a native GPU adapter; run explicitly on device"]
+        fn write_mapped_buffers_read_initial_and_previous_host_bytes() {
+            let mut context = super::InteropBackendContext::create(super::LocalBootstrapConfig {
+                width: 1, height: 1, surface_layer: std::ptr::null_mut(), prefer_low_power: false, hdr10: false,
+            }).unwrap();
+            // Babylon's vertex initialization does not request MAP_READ or MAP_WRITE.
+            let vertex = context.create_buffer(16, 0x20, true).unwrap();
+            let mut bytes = [99; 16];
+            context.read_buffer(vertex, 0, &mut bytes).unwrap();
+            assert_eq!(bytes, [0; 16]);
+            context.unmap_buffer(vertex);
+
+            let staging = context.create_buffer(16, 0x02 | 0x04, true).unwrap();
+            let update = [1u8, 3, 5, 7];
+            context.write_mapped_ranges(staging, 0, 16, &[crate::BabylonWgpuMappedRangeWrite {
+                offset: 8, data: update.as_ptr(), data_len: update.len(),
+            }]).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel::<bool>();
+            extern "C" fn completed(context: usize, success: bool) {
+                let tx = unsafe { Box::from_raw(context as *mut std::sync::mpsc::Sender<bool>) };
+                let _ = tx.send(success);
+            }
+            context.begin_map(staging, 2, 8, 8, completed, Box::into_raw(Box::new(tx)) as usize).unwrap();
+            assert!(rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap());
+            context.finish_map(staging).unwrap();
+            let mut remapped = [99; 8];
+            context.read_buffer(staging, 8, &mut remapped).unwrap();
+            assert_eq!(remapped, [1, 3, 5, 7, 0, 0, 0, 0]);
+            context.unmap_buffer(staging);
+        }
 
         #[test]
         #[ignore = "requires a native GPU adapter; run explicitly on device"]
@@ -10895,6 +10992,7 @@ mod upstream_wgpu_native {
                             | wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                 let mut encoder = context
                     .runtime

@@ -110,6 +110,7 @@ impl CanvasSnapshots {
                         dimension: wgpu::TextureDimension::D2,
                         usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     }));
                 }
                 let tex = self.source_region.as_ref().unwrap();
@@ -210,7 +211,7 @@ impl CanvasSnapshots {
             // One triangle, no parameter-buffer allocation or upload per snapshot.
             let flags = u32::from(flip)
                 | (u32::from(!premultiplied) << 1)
-                | (u32::from(format.is_srgb()) << 2);
+                | (u32::from(format.has_srgb_suffix()) << 2);
             pass.draw(0..3, flags..flags + 1);
         }
         queue.submit([encoder.finish()]);
