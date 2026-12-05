@@ -43,10 +43,13 @@ namespace Babylon
                         return state.transform || (state.transform = snapshot(data, offset));
                     }
                     Object.defineProperties(XRView.prototype, {
-                        eye: attribute(function () { return names[eye(this).index]; }),
+                        eye: attribute(function () {
+                            var e = eye(this);
+                            return (e.pose.data[e.offset + 23] & 2) ? "none" : names[e.index];
+                        }),
                         isFirstPersonObserver: attribute(function () {
                             var e = eye(this);
-                            return e.pose.data[e.offset + 23] !== 0;
+                            return (e.pose.data[e.offset + 23] & 1) !== 0;
                         }),
                         transform: attribute(function () {
                             var e = eye(this);
@@ -124,7 +127,7 @@ namespace Babylon
             if (sourceViews.size() > 3)
                 throw std::runtime_error{"Unsupported eye index"};
             // Script owns this snapshot, never a pointer into a recycled native frame. Each eye
-            // contributes projection[16], pose[7] and an observer flag. No per-eye finalizers.
+            // contributes projection[16], pose[7] and view flags. No per-eye finalizers.
             auto data = Napi::Float32Array::New(env, 7 + 24 * sourceViews.size());
             auto* out = data.Data();
             auto writePose = [](float* dest, const xr::Pose& pose) {
@@ -141,7 +144,7 @@ namespace Babylon
             {
                 std::copy(source.ProjectionMatrix.begin(), source.ProjectionMatrix.end(), out);
                 writePose(out + 16, adjust(source.Space).Pose);
-                out[23] = source.IsFirstPersonObserver ? 1.f : 0.f;
+                out[23] = static_cast<float>((source.IsFirstPersonObserver ? 1 : 0) | (source.IsMonoscopic ? 2 : 0));
                 out += 24;
             }
             return create.Call({data, Napi::Boolean::New(env, !isTracking), session.IsEmpty() ? env.Undefined() : session, Napi::Number::New(env, serial)}).As<Napi::Object>();

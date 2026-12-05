@@ -989,6 +989,7 @@ namespace xr {
             if (metalDevice == nil || this->commandQueue == nil) {
                 throw std::runtime_error{"ARKit XR requires a valid Metal device and command queue."};
             }
+            ActiveFrameViews.front().IsMonoscopic = true;
 
             if (traceEnabled || cameraOnlyMode || debugSolidColorMode) {
                 NSLog(@"[NativeXR] ARKit session init trace=%d cameraOnly=%d debugSolid=%d", traceEnabled ? 1 : 0, cameraOnlyMode ? 1 : 0, debugSolidColorMode ? 1 : 0);
