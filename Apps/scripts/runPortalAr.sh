@@ -2,7 +2,7 @@
 # Use the packaged assets so this also tests the signing/build resource list.
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "usage: sh runPortalAr.sh IOS_DEVICE|adb:ANDROID_SERIAL|print:quest1 [gt-vbao|gt-vbao-geometry|gt-vbao-temporal|ssao2|ssao2-geometry]" >&2
+    echo "usage: sh runPortalAr.sh IOS_DEVICE|adb:ANDROID_SERIAL|print:quest1|print:ios [gt-vbao|gt-vbao-geometry|gt-vbao-temporal|ssao2|ssao2-geometry]" >&2
     exit 2
 fi
 device=$1
@@ -48,7 +48,7 @@ if [ "$temporal" = true ]; then set -- "$@" "$base/native_xr_portal_temporal_ao.
 set -- "$@" "$base/native_xr_babylon_portal_demo.js"
 case $device in print:quest1|adb:*) set -- --xr-only "$@" ;; esac
 case $device in
-    print:quest1) printf '%s\n' "$*" ;;
+    print:quest1|print:ios) printf '%s\n' "$*" ;;
     adb:*) exec adb -s "${device#adb:}" shell am start -S -W -n com.android.babylonnative.playground/.PlaygroundActivity --es args "'$*'" ;;
     *) exec xcrun devicectl device process launch --device "$device" --terminate-existing --console \
         com.rebeckerspecialties.BabylonNative.Playground "$@" ;;
