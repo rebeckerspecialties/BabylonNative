@@ -9,6 +9,7 @@ build = "build.rs"
 crate-type = ["staticlib"]
 
 [features]
+profile-context-lock = []
 wgpu-native-rlib = ["dep:wgpu-native"]
 
 [dependencies]

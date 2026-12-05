@@ -4472,6 +4472,13 @@ namespace Babylon::Plugins::NativeWebGPU
                 stats.Set("debugTextureWidth", Napi::Number::From(env, static_cast<double>(babylon_wgpu_get_canvas_texture_width())));
                 stats.Set("debugTextureHeight", Napi::Number::From(env, static_cast<double>(babylon_wgpu_get_canvas_texture_height())));
                 stats.Set("estimatedGpuMemoryBytes", Napi::Number::From(env, static_cast<double>(babylon_wgpu_get_estimated_gpu_memory_bytes())));
+                uint64_t lockCount{}, lockWaitNs{}, lockMaxNs{};
+                if (babylon_wgpu_context_lock_stats(&lockCount, &lockWaitNs, &lockMaxNs))
+                {
+                    stats.Set("contextLockContended", Napi::Number::From(env, static_cast<double>(lockCount)));
+                    stats.Set("contextLockWaitMs", Napi::Number::From(env, static_cast<double>(lockWaitNs) / 1e6));
+                    stats.Set("contextLockMaxWaitMs", Napi::Number::From(env, static_cast<double>(lockMaxNs) / 1e6));
+                }
                 stats.Set("canvasTextureImportSkipCount", Napi::Number::From(env, static_cast<double>(babylon_wgpu_get_canvas_texture_import_skip_count())));
                 stats.Set("debugTextureImportSkipCount", Napi::Number::From(env, static_cast<double>(babylon_wgpu_get_canvas_texture_import_skip_count())));
                 stats.Set("externalImageUploadBorrowedCount", Napi::Number::From(env, static_cast<double>(babylon_wgpu_native_get_external_image_upload_borrowed_count())));

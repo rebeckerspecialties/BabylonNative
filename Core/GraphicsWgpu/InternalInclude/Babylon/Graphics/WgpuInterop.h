@@ -115,6 +115,7 @@ extern "C"
     uint32_t babylon_wgpu_get_debug_texture_width();
     uint32_t babylon_wgpu_get_debug_texture_height();
     uint64_t babylon_wgpu_get_estimated_gpu_memory_bytes();
+    bool babylon_wgpu_context_lock_stats(uint64_t* contended, uint64_t* waitNs, uint64_t* maxNs);
     uint64_t babylon_wgpu_refresh_estimated_gpu_memory_bytes();
     uint64_t babylon_wgpu_get_canvas_texture_import_skip_count();
     // TODO(bgfx-removal): Remove this legacy alias.

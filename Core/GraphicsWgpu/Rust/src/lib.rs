@@ -9,6 +9,8 @@
 extern crate wgpu_native;
 
 mod error_bridge;
+#[cfg(any(feature = "profile-context-lock", test))]
+mod context_contention;
 mod pipeline_compiler;
 mod presentation_damage;
 #[cfg(target_os = "android")]
@@ -55,7 +57,25 @@ static ACTIVE_CONTEXT: AtomicPtr<BackendContext> = AtomicPtr::new(ptr::null_mut(
 static CONTEXT_ACCESS: Mutex<()> = Mutex::new(());
 
 fn lock_context() -> std::sync::MutexGuard<'static, ()> {
+    #[cfg(feature = "profile-context-lock")]
+    return context_contention::STATS.acquire(&CONTEXT_ACCESS);
+    #[cfg(not(feature = "profile-context-lock"))]
     CONTEXT_ACCESS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Snapshot only when requested by the validation harness, never once per draw.
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_context_lock_stats(contended: &mut u64, wait_ns: &mut u64, max_ns: &mut u64) -> bool {
+    #[cfg(feature = "profile-context-lock")]
+    {
+        (*contended, *wait_ns, *max_ns) = context_contention::STATS.snapshot();
+        true
+    }
+    #[cfg(not(feature = "profile-context-lock"))]
+    {
+        let _ = (contended, wait_ns, max_ns);
+        false
+    }
 }
 
 #[no_mangle]

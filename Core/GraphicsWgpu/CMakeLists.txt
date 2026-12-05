@@ -20,6 +20,10 @@ set(SOURCES
 set(RUST_CRATE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Rust")
 set(WGPU_NATIVE_CARGO_ARGS)
 set(WGPU_NATIVE_CARGO_ENV)
+option(BABYLON_NATIVE_PROFILE_WGPU_CONTEXT_LOCK "Measure contention on GraphicsWgpu's active-context lock" OFF)
+if(BABYLON_NATIVE_PROFILE_WGPU_CONTEXT_LOCK)
+    list(APPEND WGPU_NATIVE_CARGO_ARGS "--features" "profile-context-lock")
+endif()
 
 if(BABYLON_NATIVE_WGPU_USE_UPSTREAM_NATIVE)
     if(NOT DEFINED wgpu_native_SOURCE_DIR OR wgpu_native_SOURCE_DIR STREQUAL "")
@@ -43,6 +47,7 @@ babylon_add_rust_static_crate(babylon_graphics_backend
     SOURCES
         "${RUST_CRATE_DIR}/build.rs"
         "${RUST_CRATE_DIR}/src/lib.rs"
+        "${RUST_CRATE_DIR}/src/context_contention.rs"
         "${RUST_CRATE_DIR}/src/error_bridge.rs"
         "${RUST_CRATE_DIR}/src/canvas_snapshot.rs"
         "${RUST_CRATE_DIR}/src/canvas_snapshot.wgsl"
