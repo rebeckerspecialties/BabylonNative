@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../Playground/Scripts/native_xr_portal_moving_benchmark.js", import.meta.url), "utf8");
 
-function setup(optimized = false, duration) {
+function setup(optimized = false, duration, options = {}) {
     let now = 0;
     let before;
     let after;
@@ -33,6 +33,7 @@ function setup(optimized = false, duration) {
     const context = vm.createContext({
         console: { log() {} }, performance: { now: () => now },
         __nativeArPortalBenchmarkDurationMs: duration,
+        ...options,
         __nativeValidationSetFrameTimerEnabled(value) { timerEnabled = value; },
         navigator: { gpu: { _backendStats() { statsCalls++; return { estimatedGpuMemoryBytes: 123 }; } } },
         BABYLON: {
@@ -125,6 +126,36 @@ for (const optimized of [false, true]) {
 test("benchmark does not install per-call probes or freeze scene/material visibility", () => {
     assert.doesNotMatch(source, /freezeActiveMeshes|\.freeze\(|profile_calls|profileCalls|Object\.defineProperty/);
     assert.match(source, /camera\.unfreezeProjectionMatrix\(\)/);
+});
+
+test("external display capture keeps ready poses and timing without requiring PNG support", () => {
+    const options = { __nativeArPortalBenchmarkExternalCapture: true };
+    const run = setup(false, 1000, options);
+    assert.equal(run.context.__nativeArPortalExitDelayMs, 600000);
+    run.ready(false);
+    for (let i = 0; i < 200; i++) run.tick();
+    assert.equal(run.messages.some(m => m.includes("external-capture-pose")), false);
+    run.ready(true);
+    for (let pose = 0; pose < 4; pose++) {
+        for (let i = 0; i < 180 && !run.messages.includes("moving-benchmark:external-capture-pose=" + pose); i++) run.tick();
+        assert.ok(run.messages.includes("moving-benchmark:external-capture-pose=" + pose));
+        const orientation = [run.camera.alpha, run.camera.beta, run.camera.radius];
+        for (let i = 0; i < 39; i++) {
+            run.tick(50);
+            assert.deepEqual([run.camera.alpha, run.camera.beta, run.camera.radius], orientation);
+        }
+        assert.equal(run.statsCalls, 0);
+        run.tick(50);
+    }
+    for (let i = 0; i < 480 && !run.statsCalls; i++) run.tick();
+    assert.deepEqual(run.messages.filter(m => m.includes("external-capture-pose")),
+        [0, 1, 2, 3].map(i => "moving-benchmark:external-capture-pose=" + i));
+    assert.equal(run.pending, false);
+    assert.equal(run.statsCalls, 1);
+    run.tick(1000);
+    assert.ok(run.messages.some(m => m.startsWith("moving-benchmark:result=")));
+    assert.equal(run.images.length, 0);
+    assert.throws(() => setup(false, 1000, { ...options, __nativeArPortalBenchmarkCaptureOnly: true }), /requires framebuffer PNG/);
 });
 
 test("unsupported and absent CPU timers do not turn frame waits into CPU measurements", () => {
