@@ -19,6 +19,12 @@ fn report(message: &str) {
     }
 }
 
+// Only the process explicitly launched for the native sample-count comparison.
+pub(super) fn qualify_native_samples() -> bool {
+    let mut value = [0; 92];
+    unsafe { __system_property_get(c"debug.babylon.msaa2".as_ptr(), value.as_mut_ptr()) == 1 && value[0] == b'1' as c_char }
+}
+
 const PAIRS: u32 = 16;
 struct Sample {
     set: wgpu::QuerySet,

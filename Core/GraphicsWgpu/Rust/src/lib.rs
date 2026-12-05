@@ -10241,6 +10241,10 @@ mod upstream_wgpu_native {
             let supported_features = selected_adapter.features();
             let mut required_features = wgpu::Features::empty();
             required_features |= supported_features & wgpu::Features::TIMESTAMP_QUERY;
+            #[cfg(target_os = "android")]
+            if crate::xr_eye_timing::qualify_native_samples() {
+                required_features |= supported_features & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+            }
             if cfg!(feature = "vulkan-pipeline-cache") && selected_adapter.get_info().backend == wgpu::Backend::Vulkan {
                 required_features |= supported_features & wgpu::Features::PIPELINE_CACHE;
             }
