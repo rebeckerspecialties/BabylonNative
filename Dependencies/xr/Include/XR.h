@@ -314,6 +314,7 @@ namespace xr
 
                     bool IsFirstPersonObserver{ false };
                     bool RequiresAppClear{ false };
+                    bool IsMonoscopic{ false };
                 };
 
                 struct InputSource
