@@ -26,13 +26,18 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   shared-engine candidate. [Samples #12](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/pull/12)
   builds ESM from `760ed4de58` without the 9.37.1 text rewrites and verifies the
   APK's engine receipt. [Hosted Samples candidate](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/actions/runs/47709375073).
+  That run passed. The exact APK (SHA-256 `18dfdc52106065a058cdb4044a3695482b861b8747ce1f168c855967401968cd`)
+  ran offline on Quest 1: two-pass stereo with and without depth and the quad
+  image passed. The quad ran at 71.58 FPS with four missed refreshes in 23.0 s
+  steady. A direct intent completed the 32-frame stereo fixture and returned
+  to the menu; the first log-stream round-trip attempt timed out.
   Portal's verified UMD built from the same revision with
   `BABYLONJS_SOURCE_REVISION` and `BABYLONJS_SOURCE_VERSION`; keep these in the
   environment for packaging and receipt verification. Factotum's 9.38.0
   packaged overlay still needs a semantic rebase, especially first-use
   pipeline yielding and XR depth/clear behavior. Verify the SHA in all three
-  CI APKs before replacing the offline controls. No device timing below uses
-  the integration branch.
+  CI APKs before replacing the remaining offline controls. The Factotum
+  device timing below does not use the integration branch.
 - Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
   simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
   Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
@@ -52,15 +57,25 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   event. A separate 1 kHz DWARF sample recorded 4,141 CPU samples, zero lost;
   the same three LoadIC builtins were 12.64% of self samples. A played/swept
   arm at that exact checkpoint and JS function attribution are still needed.
+- Quest 1 installed baseline, PID 7772: focused stereo reached education.
+  A separate 1 kHz DWARF capture recorded 4,686 samples, zero lost;
+  megamorphic property loads were the leading self hotspot (8.96% for
+  `Builtins_LoadIC_Megamorphic`). Render-pass encoding was 10.88% inclusive,
+  and queue submission stacks also reached Adreno `vkBeginCommandBuffer`
+  and jemalloc's allocation slow path. This is an education control, not a
+  matched react-native sweep or evidence for a specific mutex wait.
 - Android `cmd gpu vkjson` reports dynamic-rendering and imageless-framebuffer
   extensions on Pico Adreno 740, neither on Quest 1 Adreno 540. Check Vulkan
   feature bits too. Test dynamic rendering against the classic path on Pico
   before promoting it; retain Vulkan 1.1 fallback on Quest. The smaller
   framebuffer key in [wgpu fork #19](https://github.com/rebeckerspecialties/wgpu/pull/19)
   passes Vulkan HAL and Android compile tests; it has no device A/B yet.
-  Do not keep concrete
-  framebuffers beyond their image views or reuse an acquired XR image before
-  its release fence. Start Pico at the runtime-recommended eye extent; 2560x2560
+  [wgpu fork #20](https://github.com/rebeckerspecialties/wgpu/pull/20) avoids
+  allocations and COPY_DST transitions for already initialized buffer ranges;
+  48 Metal correctness cases passed. A/B both changes independently and stacked
+  on Android. Do not keep concrete framebuffers beyond their image views or reuse
+  an acquired XR image before its release fence. Start Pico at the
+  runtime-recommended eye extent; 2560x2560
   is a tested extent ceiling, not a proven performance target.
 - For AO, reuse scene depth and eligible normals instead of rerendering opaque
   geometry just for AO. Sample visibility on the GPU as the existing GT-VBAO
