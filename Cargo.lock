@@ -679,7 +679,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -704,7 +704,7 @@ dependencies = [
 [[package]]
 name = "naga-types"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "bytemuck",
  "hashbrown 0.17.1",
@@ -1483,7 +1483,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "wgpu"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1511,7 +1511,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -1544,7 +1544,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-apple"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "wgpu-hal",
 ]
@@ -1552,7 +1552,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-linux-android-bsd"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "wgpu-hal",
 ]
@@ -1560,7 +1560,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-windows"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "wgpu-hal",
 ]
@@ -1568,7 +1568,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -1610,7 +1610,7 @@ dependencies = [
 [[package]]
 name = "wgpu-naga-bridge"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "naga",
  "wgpu-types",
@@ -1637,7 +1637,7 @@ dependencies = [
 [[package]]
 name = "wgpu-sync"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "cfg-if",
  "lock_api",
@@ -1650,7 +1650,7 @@ dependencies = [
 [[package]]
 name = "wgpu-types"
 version = "31.0.0"
-source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=c235225f961ac033bc8c2a6f44f5ab4c047b0424#c235225f961ac033bc8c2a6f44f5ab4c047b0424"
+source = "git+https://github.com/rebeckerspecialties/wgpu.git?rev=56f2c8b06126ec736dc1e9d98297d27b99a75a7d#56f2c8b06126ec736dc1e9d98297d27b99a75a7d"
 dependencies = [
  "bitflags",
  "bytemuck",
