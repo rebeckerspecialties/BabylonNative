@@ -76,8 +76,8 @@ namespace xr
             std::optional<XrPosef> PreviousHead;
             std::optional<double> HeadOrientationDot;
             double HeadDistanceSquared{};
-            XrTime DisplayTime{};
-            unsigned Frames{}, Logged{};
+            XrTime DisplayTime{}, LastGapLogTime{};
+            unsigned Frames{};
 
             static std::optional<FrameTimingProbe> Create()
             {
@@ -114,8 +114,10 @@ namespace xr
             {
                 const auto now = Clock::now();
                 const auto delta = frame.predictedDisplayTime - DisplayTime;
+                constexpr XrDuration gapLogInterval{1'000'000'000};
                 if (++Frames > 150 && frame.predictedDisplayPeriod > 0 && delta > frame.predictedDisplayPeriod * 3 / 2 &&
-                    EndReturned >= EndStarted && EndStarted >= Prepared && Prepared >= WaitReturned && Logged < 24)
+                    EndReturned >= EndStarted && EndStarted >= Prepared && Prepared >= WaitReturned &&
+                    (LastGapLogTime == 0 || frame.predictedDisplayTime - LastGapLogTime >= gapLogInterval))
                 {
                     auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
                     __android_log_print(ANDROID_LOG_INFO, "BabylonNative",
@@ -130,7 +132,7 @@ namespace xr
                         Callback.ProjectionRelease ? ms(*Callback.ProjectionRelease) : -1.,
                         HeadOrientationDot ? std::acos(std::min(*HeadOrientationDot, 1.0)) * (360.0 / std::numbers::pi) : -1.,
                         HeadOrientationDot ? std::sqrt(HeadDistanceSquared) * 1000.0 : -1.);
-                    ++Logged;
+                    LastGapLogTime = frame.predictedDisplayTime;
                 }
                 DisplayTime = frame.predictedDisplayTime;
                 WaitReturned = now;
