@@ -5,6 +5,23 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
 
 ## Pico and Quest shared-engine retest
 
+- The integrated Vulkan extent policy selects 2560x2560 only when neither
+  dimension of the OpenXR recommendation exceeds it, the runtime and wgpu limits
+  permit it, and both the Vulkan instance and physical device support 1.3.
+  The direct-width diagnostic still overrides it; Quest 1 keeps its existing
+  preset. Six host extent tests passed. Check the actual extent in the OpenXR
+  log. Babylon's standard WebGPU sample-count normalization is 1 or 4; the
+  adapter-specific feature switch alone does not establish 2x AA.
+- Pico GPU capture: run `adb -s PA92Y0MGJ8170280G shell gprobe -e` before
+  launching the target, then `gprobe -s PACKAGE` after its process starts.
+  Keep this separate from the uninstrumented paused/playing head sweeps and
+  finish with `gprobe -d`. Do not publish a spill result if the probe drops.
+- For the Portal depth/normals comparison use `runPortalAr.sh adb:SERIAL gt-vbao`
+  (per-eye prepass input) vs. `gt-vbao-geometry` (separate geometry), at the same
+  extent and post-placement view. Verify the AO source in the run log and check
+  both eyes in motion. The standalone shared-prepass option is not yet a
+  qualified Android default.
+
 - The shared Babylon.js integration starts at upstream `c4deb73979` (9.38.1
   release plus newer master fixes). [Babylon.js fork #18](https://github.com/rebeckerspecialties/Babylon.js/pull/18)
   contains the rebased shared PBR UBO (`27359f019f`) and retained bundle, render

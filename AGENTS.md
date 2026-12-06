@@ -9,6 +9,11 @@ For Quest projection changes, verify a fixed-pose stereo recording with
 `Apps/scripts/checkQuestPortalEyes.mjs`. A single good screenshot or a
 COPY_SRC readback can hide intermittent loss; see the Quest runtime handoff.
 
+Use one committed Babylon.js source revision for Portal UMD and Factotum/Samples
+ESM. Verify the three APK receipts before replacing an offline control. On Pico,
+enable detailed gprobe before launching the app, select its package afterward,
+and disable it before collecting uninstrumented frame times.
+
 Android frame-owner experiment: start Playground with `--ez xrFrameThread true` and
 `--es args app:///Scripts/native_xr_wgpu_smoke.js`; omit the boolean for the
 ordinary pre-armed callback. Check for a focused stereo submission in the same PID
