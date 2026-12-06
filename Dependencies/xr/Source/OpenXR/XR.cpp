@@ -16,6 +16,7 @@
 #include <android/log.h>
 #include <sys/system_properties.h>
 #include "CompositionLayers.h"
+#include "ControllerProfiles.h"
 #include "PassthroughLayer.h"
 #include "SpaceWarpSwapchains.h"
 
@@ -265,6 +266,8 @@ namespace xr
             AndroidSurface = enable(XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME);
             const bool querySpaceWarp = enable(XR_FB_SPACE_WARP_EXTENSION_NAME);
             const bool queryPassthrough = enable(XR_FB_PASSTHROUGH_EXTENSION_NAME);
+            PicoController = enable(XR_BD_CONTROLLER_INTERACTION_EXTENSION_NAME);
+            PicoUltraController = enable(XR_BD_ULTRA_CONTROLLER_INTERACTION_EXTENSION_NAME);
             constexpr const char* densityExtensions[] = {XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME,
                 XR_FB_FOVEATION_EXTENSION_NAME, XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME, XR_FB_FOVEATION_VULKAN_EXTENSION_NAME};
             Foveation = std::all_of(std::begin(densityExtensions), std::end(densityExtensions),
@@ -296,6 +299,7 @@ namespace xr
                 instanceResult = xrCreateInstance(&createInfo, &Instance);
             }
             CheckXr(instanceResult, "xrCreateInstance");
+            SupportsCoreControllerProfiles = createInfo.applicationInfo.apiVersion >= XR_MAKE_VERSION(1, 1, 0);
 
             auto systemInfo = MakeXr<XrSystemGetInfo>(XR_TYPE_SYSTEM_GET_INFO);
             systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -400,6 +404,7 @@ namespace xr
         PFN_xrGetVulkanGraphicsDeviceKHR GetAppVulkanGraphicsDevice{};
         bool AppOwnedVulkan{};
         bool DisplayRefreshRateSupported{};
+        bool SupportsCoreControllerProfiles{}, PicoController{}, PicoUltraController{};
         PFN_xrConvertTimeToTimespecTimeKHR ToMonotonicTime{};
         bool Cylinder{}, Cube{}, Equirect{}, Equirect2{}, AndroidSurface{};
         uint32_t MaxLayers{};
@@ -752,7 +757,6 @@ namespace xr
             StickClick = action(XR_ACTION_TYPE_BOOLEAN_INPUT, "thumbstick_click");
             Primary = action(XR_ACTION_TYPE_BOOLEAN_INPUT, "primary");
             Secondary = action(XR_ACTION_TYPE_BOOLEAN_INPUT, "secondary");
-            TouchProfile = Path("/interaction_profiles/oculus/touch_controller");
             std::vector<XrActionSuggestedBinding> bindings;
             for (size_t i = 0; i < hands.size(); ++i)
             {
@@ -767,12 +771,19 @@ namespace xr
                 bind(Secondary, i ? "b/click" : "y/click");
             }
             auto suggestions = MakeXr<XrInteractionProfileSuggestedBinding>(XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING);
-            suggestions.interactionProfile = TouchProfile;
             suggestions.countSuggestedBindings = static_cast<uint32_t>(bindings.size());
             suggestions.suggestedBindings = bindings.data();
-            auto result = xrSuggestInteractionProfileBindings(System.Instance, &suggestions);
-            if (result == XR_ERROR_PATH_UNSUPPORTED) return;
-            CheckXr(result, "xrSuggestInteractionProfileBindings");
+            for (const auto& profile : GetControllerProfiles(System.SupportsCoreControllerProfiles,
+                         System.PicoController, System.PicoUltraController))
+            {
+                if (!profile.Enabled) continue;
+                suggestions.interactionProfile = Path(profile.Path);
+                const auto result = xrSuggestInteractionProfileBindings(System.Instance, &suggestions);
+                if (result == XR_ERROR_PATH_UNSUPPORTED) continue;
+                CheckXr(result, "xrSuggestInteractionProfileBindings");
+                ControllerProfiles.emplace_back(suggestions.interactionProfile, profile.WebXrId);
+            }
+            if (ControllerProfiles.empty()) return;
             auto attach = MakeXr<XrSessionActionSetsAttachInfo>(XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO);
             attach.countActionSets = 1;
             attach.actionSets = &ControllerActions;
@@ -833,7 +844,10 @@ namespace xr
                 if (src.InteractionProfileName.empty()) {
                     auto profile = MakeXr<XrInteractionProfileState>(XR_TYPE_INTERACTION_PROFILE_STATE);
                     CheckXr(xrGetCurrentInteractionProfile(Session, HandPaths[i], &profile), "xrGetCurrentInteractionProfile");
-                    if (profile.interactionProfile == TouchProfile) src.InteractionProfileName = "oculus-touch-v2";
+                    const auto match = std::find_if(ControllerProfiles.begin(), ControllerProfiles.end(), [&](const auto& entry) {
+                        return entry.first == profile.interactionProfile;
+                    });
+                    if (match != ControllerProfiles.end()) src.InteractionProfileName = match->second;
                 }
                 const auto axis = [&](XrAction action) {
                     get.action = action;
@@ -1271,7 +1285,7 @@ namespace xr
         std::vector<Session::Frame::InputSource> InputSources{};
         XrActionSet ControllerActions{};
         XrAction Grip{}, Aim{}, Trigger{}, Squeeze{}, Stick{}, StickClick{}, Primary{}, Secondary{};
-        XrPath TouchProfile{};
+        std::vector<std::pair<XrPath, const char*>> ControllerProfiles{};
         std::array<XrPath, 2> HandPaths{};
         std::array<XrSpace, 2> GripSpaces{}, AimSpaces{};
         std::vector<FeaturePoint> FeaturePointCloud{};
