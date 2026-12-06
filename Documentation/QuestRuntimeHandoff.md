@@ -9,8 +9,12 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   release plus newer master fixes). [Babylon.js fork #18](https://github.com/rebeckerspecialties/Babylon.js/pull/18)
   contains the rebased shared PBR UBO (`27359f019f`) and retained bundle, render
   and per-eye geometry changes (`f1de75ae99`), plus the spectator-safe projection
-  clear on top of upstream lazy clears (`760ed4de58`). Keep bit-exact integer staging,
-  same-frame A/B/A isolation and recorded-draw buffer protection.
+  clear on top of upstream lazy clears (`760ed4de58`). The follow-up
+  `9d241226dd` retains one-shot prepared draw contexts for the first primary
+  projection targets. Its 265 focused source tests and 16 Portal UMD checks
+  passed; the headset receipt below is for `760ed4de58`, not that follow-up.
+  Keep bit-exact integer staging, same-frame A/B/A isolation and recorded-draw
+  buffer protection.
 - Upstream already contains the fast snapshot clear (#19196), first post-process
   extent (#19269), on-demand video pipeline (#19233), scissor (#19273), utility
   picking (#19275), compute binding reuse (#19276), texture upload (#19277),
@@ -31,7 +35,7 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   image passed. The quad ran at 71.58 FPS with four missed refreshes in 23.0 s
   steady. A direct intent completed the 32-frame stereo fixture and returned
   to the menu; the first log-stream round-trip attempt timed out.
-  Portal's verified UMD built from the same revision with
+  Portal's verified UMD built from both revisions with
   `BABYLONJS_SOURCE_REVISION` and `BABYLONJS_SOURCE_VERSION`; keep these in the
   environment for packaging and receipt verification. Factotum's 9.38.0
   packaged overlay still needs a semantic rebase, especially first-use
