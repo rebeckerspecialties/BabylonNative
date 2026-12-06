@@ -93,7 +93,7 @@ FetchContent_Declare(webgpu_headers
 # Published Arc API bridge, pinned to the same wgpu revision as the renderer.
 FetchContent_Declare(wgpu_native
     GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu-native.git
-    GIT_TAG bd691c5b78629be1a0ebf7491e2a1a3278fac003
+    GIT_TAG a435a83815347a73a4e390b07bd582c2b47d1b03
     EXCLUDE_FROM_ALL)
 set(BABYLON_NATIVE_CANVAS_REV dde7023118892974f14d4c7dd2c44efba7ccb1d0) # upstream v0.28.0
 set(BABYLON_NATIVE_CANVAS_PATCH "${CMAKE_CURRENT_LIST_DIR}/Patches/femtovg/0002-share-device-pipelines-0.28.patch")
