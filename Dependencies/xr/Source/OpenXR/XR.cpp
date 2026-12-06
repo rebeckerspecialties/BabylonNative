@@ -652,10 +652,12 @@ namespace xr
                 }
                 viewSwapchain.Width = std::min(viewSwapchain.Width, viewSwapchain.MaxApplicationExtent.Width);
                 viewSwapchain.Height = std::min(viewSwapchain.Height, viewSwapchain.MaxApplicationExtent.Height);
+                const bool vulkan13 = graphicsBinding.ApiVersion >= VK_API_VERSION_1_3;
+                const ProjectionExtent recommended{viewSwapchain.Width, viewSwapchain.Height};
                 // Diagnostic only, and read once per session, here: the swapchain keeps this extent.
                 char directWidth[PROP_VALUE_MAX]{};
                 const char* requestedWidth = __system_property_get("debug.babylon.xr_direct_width", directWidth) > 0 ? directWidth :
-                    (std::getenv("BABYLON_QUEST_PORTAL") ? "2032" : nullptr);
+                    (!vulkan13 && std::getenv("BABYLON_QUEST_PORTAL") ? "2032" : nullptr);
                 if (requestedWidth)
                 {
                     const auto extent = DirectProjectionExtent({viewSwapchain.Width, viewSwapchain.Height},
@@ -666,6 +668,12 @@ namespace xr
                         requestedWidth, applied ? "applied" : "not applied", extent.Width, extent.Height,
                         viewSwapchain.Width, viewSwapchain.Height,
                         viewSwapchain.MaxApplicationExtent.Width, viewSwapchain.MaxApplicationExtent.Height);
+                    viewSwapchain.Width = extent.Width;
+                    viewSwapchain.Height = extent.Height;
+                }
+                else
+                {
+                    const auto extent = PreferredProjectionExtent(recommended, viewSwapchain.MaxApplicationExtent, vulkan13);
                     viewSwapchain.Width = extent.Width;
                     viewSwapchain.Height = extent.Height;
                 }
