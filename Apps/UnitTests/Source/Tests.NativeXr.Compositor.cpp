@@ -1,10 +1,20 @@
 #include "../../../Dependencies/xr/Source/ARKit/CompositorCoordinates.h"
+#include "../../../Dependencies/xr/Source/OpenXR/MediaSurfaceLayout.h"
 #include "../../../Plugins/NativeXr/Source/SingleProjectionOrder.h"
 #include "../../../Plugins/NativeXr/Source/InFlightFrameReferences.h"
 
 #include <gtest/gtest.h>
 #include <stdexcept>
 #include <vector>
+
+TEST(NativeXrCompositor, LimitsAndroidSurfaceInversionToConfirmedRuntime)
+{
+    EXPECT_TRUE(xr::NeedsMediaSurfaceVerticalFlip("Pico XRRuntime()", "sparrow", "1786140970"));
+    EXPECT_FALSE(xr::NeedsMediaSurfaceVerticalFlip("Pico XRRuntime()", "sparrow", ""));
+    EXPECT_FALSE(xr::NeedsMediaSurfaceVerticalFlip("Pico XRRuntime()", "sparrow", "1786140971"));
+    EXPECT_FALSE(xr::NeedsMediaSurfaceVerticalFlip("Oculus", "sparrow", "1786140970"));
+    EXPECT_FALSE(xr::NeedsMediaSurfaceVerticalFlip("Pico XRRuntime()", "other", "1786140970"));
+}
 
 TEST(NativeXrCompositor, RecursiveRequestsReuseReferencesOnlyWhileInFlight)
 {

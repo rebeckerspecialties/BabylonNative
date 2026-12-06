@@ -16,6 +16,7 @@
 #include <android/log.h>
 #include <sys/system_properties.h>
 #include "CompositionLayers.h"
+#include "MediaSurfaceLayout.h"
 #include "ControllerProfiles.h"
 #include "PassthroughLayer.h"
 #include "SpaceWarpSwapchains.h"
@@ -264,6 +265,7 @@ namespace xr
             Cylinder = enable(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
             const bool convertTime = enable(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
             AndroidSurface = enable(XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME);
+            const bool imageLayout = AndroidSurface && enable(XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME);
             const bool querySpaceWarp = enable(XR_FB_SPACE_WARP_EXTENSION_NAME);
             const bool queryPassthrough = enable(XR_FB_PASSTHROUGH_EXTENSION_NAME);
             PicoController = enable(XR_BD_CONTROLLER_INTERACTION_EXTENSION_NAME);
@@ -300,6 +302,16 @@ namespace xr
             }
             CheckXr(instanceResult, "xrCreateInstance");
             SupportsCoreControllerProfiles = createInfo.applicationInfo.apiVersion >= XR_MAKE_VERSION(1, 1, 0);
+            if (imageLayout)
+            {
+                auto runtime = MakeXr<XrInstanceProperties>(XR_TYPE_INSTANCE_PROPERTIES);
+                CheckXr(xrGetInstanceProperties(Instance, &runtime), "xrGetInstanceProperties");
+                // Pico's instance runtimeVersion is not stable across application launches.
+                char device[PROP_VALUE_MAX]{}, build[PROP_VALUE_MAX]{};
+                __system_property_get("ro.product.device", device);
+                __system_property_get("ro.build.version.incremental", build);
+                FlipMediaSurface = NeedsMediaSurfaceVerticalFlip(runtime.runtimeName, device, build);
+            }
 
             auto systemInfo = MakeXr<XrSystemGetInfo>(XR_TYPE_SYSTEM_GET_INFO);
             systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -406,7 +418,7 @@ namespace xr
         bool DisplayRefreshRateSupported{};
         bool SupportsCoreControllerProfiles{}, PicoController{}, PicoUltraController{};
         PFN_xrConvertTimeToTimespecTimeKHR ToMonotonicTime{};
-        bool Cylinder{}, Cube{}, Equirect{}, Equirect2{}, AndroidSurface{};
+        bool Cylinder{}, Cube{}, Equirect{}, Equirect2{}, AndroidSurface{}, FlipMediaSurface{};
         uint32_t MaxLayers{};
         uint32_t MotionWidth{}, MotionHeight{};
         bool Foveation{};
@@ -1510,7 +1522,7 @@ namespace xr
     {
         PFN_xrCreateSwapchainAndroidSurfaceKHR create{};
         CheckXr(xrGetInstanceProcAddr(m_impl->System.Instance, "xrCreateSwapchainAndroidSurfaceKHR", reinterpret_cast<PFN_xrVoidFunction*>(&create)), "get Android surface swapchain function");
-        return m_impl->Layers.CreateMedia(m_impl->Session, create, shape, width, height, layout, std::move(source));
+        return m_impl->Layers.CreateMedia(m_impl->Session, create, shape, width, height, layout, std::move(source), m_impl->System.FlipMediaSurface);
     }
     uint64_t System::Session::CreateLayer(LayerShape shape, uint32_t width, uint32_t height, LayerLayout layout)
     {

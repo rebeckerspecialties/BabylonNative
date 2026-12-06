@@ -29,7 +29,7 @@ namespace xr
             std::optional<SwapchainImages> RightCube;
             std::shared_ptr<MediaSurfaceProducer> Media;
             jobject Surface{};
-            bool Attached{};
+            bool Attached{}, FlipMediaSurface{};
             bool Rendered{}, Retiring{};
         };
         using Header = std::variant<XrCompositionLayerQuad, XrCompositionLayerCylinderKHR,
@@ -45,7 +45,7 @@ namespace xr
     public:
         bool (*WaitForSubmittedWork)(){};
         uint64_t CreateMedia(XrSession session, PFN_xrCreateSwapchainAndroidSurfaceKHR create, LayerShape shape,
-            uint32_t width, uint32_t height, LayerLayout layout, std::shared_ptr<MediaSurfaceProducer> source)
+            uint32_t width, uint32_t height, LayerLayout layout, std::shared_ptr<MediaSurfaceProducer> source, bool flipMediaSurface)
         {
             std::scoped_lock lock{m_mutex};
             if (!create || !source || shape == LayerShape::Cube || layout == LayerLayout::Array)
@@ -55,6 +55,7 @@ namespace xr
             ImageChain chain{};
             chain.Shape = shape; chain.Layout = layout; chain.Eyes = layout == LayerLayout::Mono ? 1 : 2;
             chain.Width = width; chain.Height = height; chain.Media = std::move(source);
+            chain.FlipMediaSurface = flipMediaSurface;
             auto ci = MakeXr<XrSwapchainCreateInfo>(XR_TYPE_SWAPCHAIN_CREATE_INFO);
             ci.width = width * (layout == LayerLayout::LeftRight ? 2 : 1);
             ci.height = height * (layout == LayerLayout::TopBottom ? 2 : 1);
@@ -179,6 +180,8 @@ namespace xr
             m_storage.clear();
             m_storage.reserve(m_order.size() * 2);
             bool submittedProjection{};
+            auto mediaLayout = MakeXr<XrCompositionLayerImageLayoutFB>(XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB);
+            mediaLayout.flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
             auto background = MakeXr<XrCompositionLayerPassthroughFB>(XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB);
             if (render && passthrough)
             {
@@ -218,6 +221,7 @@ namespace xr
                         {static_cast<int32_t>(c.Width),static_cast<int32_t>(c.Height)}},
                         c.Layout == LayerLayout::Array ? eye : 0};
                     auto append = [&](auto h) {
+                        if (c.FlipMediaSurface) h.next = &mediaLayout;
                         h.space = p.ViewerRelative ? viewerSpace : space;
                         h.layerFlags = p.BlendAlpha ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
                         h.eyeVisibility = c.Eyes == 1 ? XR_EYE_VISIBILITY_BOTH : eye == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT;
