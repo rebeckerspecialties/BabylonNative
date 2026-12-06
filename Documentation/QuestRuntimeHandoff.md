@@ -3,6 +3,77 @@
 Start with this file, not the historical timing logs. The renderer is wgpu/Vulkan. Do not enable GLES, a
 second graphics device, driver tracing, or camera diagnostics that restart the compositor.
 
+## Pico and Quest shared-engine retest
+
+- The shared Babylon.js integration starts at upstream `c4deb73979` (9.38.1
+  release plus newer master fixes). [Babylon.js fork #18](https://github.com/rebeckerspecialties/Babylon.js/pull/18)
+  contains the rebased shared PBR UBO (`27359f019f`) and retained bundle, render
+  and per-eye geometry changes (`f1de75ae99`), plus the spectator-safe projection
+  clear on top of upstream lazy clears (`760ed4de58`). Keep bit-exact integer staging,
+  same-frame A/B/A isolation and recorded-draw buffer protection.
+- Upstream already contains the fast snapshot clear (#19196), first post-process
+  extent (#19269), on-demand video pipeline (#19233), scissor (#19273), utility
+  picking (#19275), compute binding reuse (#19276), texture upload (#19277),
+  frame timing (#19279), glow depth (#19281), MRT count (#19282), effect-layer
+  filtering (#19293), single-buffer groups (#19298) and async pipelines (#19090).
+  Retire those backports when switching the consumers, not from the older pinned
+  release. Keep the per-eye prepass extent, geometry gathering, and prepared XR
+  draw-context work until equivalent behavior is verified. Check reprojection,
+  transparent depth and spectator output separately before dropping any clear
+  or output-target hunk.
+- The [last hosted three-APK build](https://github.com/rebeckerspecialties/webapp/actions/runs/47699628270)
+  used separate JS source pins. It is the qualified Pico media control, not the
+  shared-engine candidate. [Samples #12](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/pull/12)
+  builds ESM from `760ed4de58` without the 9.37.1 text rewrites and verifies the
+  APK's engine receipt. [Hosted Samples candidate](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/actions/runs/47709375073).
+  Portal's verified UMD built from the same revision with
+  `BABYLONJS_SOURCE_REVISION` and `BABYLONJS_SOURCE_VERSION`; keep these in the
+  environment for packaging and receipt verification. Factotum's 9.38.0
+  packaged overlay still needs a semantic rebase, especially first-use
+  pipeline yielding and XR depth/clear behavior. Verify the SHA in all three
+  CI APKs before replacing the offline controls. No device timing below uses
+  the integration branch.
+- Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
+  simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
+  Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
+  11.6% of self samples combined. The native stacks include encoder finish ->
+  render-pass encoding -> Adreno `vkCreateFramebuffer`. Frame-pointer unwinding
+  failed on most stacks; do not name the originating JS call sites from this.
+  Separate 5 s Perfetto scheduler capture on JS TID 27491: 2,686 ms running,
+  2,242 ms sleeping, 21.6 ms runnable and a longest runnable delay of 1.18 ms.
+  The longest continuous running interval was 33.24 ms. This points to work
+  on the render thread in this capture, not proof of a contended mutex or a
+  causal explanation for the react-native checkpoint. The package-scoped
+  Pico `gprobe` attempt returned a connection reset, so no spill or GPU PMU
+  claims follow from this run.
+- Early March 2015 react-native, same Pico PID, paused: the user's wide sweep
+  dips when distant rings enter view at the sides; playback isn't required.
+  The logged window stayed at 68-72 FPS and did not capture the reported sub-60
+  event. A separate 1 kHz DWARF sample recorded 4,141 CPU samples, zero lost;
+  the same three LoadIC builtins were 12.64% of self samples. A played/swept
+  arm at that exact checkpoint and JS function attribution are still needed.
+- Android `cmd gpu vkjson` reports dynamic-rendering and imageless-framebuffer
+  extensions on Pico Adreno 740, neither on Quest 1 Adreno 540. Check Vulkan
+  feature bits too. Test dynamic rendering against the classic path on Pico
+  before promoting it; retain Vulkan 1.1 fallback on Quest. The smaller
+  framebuffer key in [wgpu fork #19](https://github.com/rebeckerspecialties/wgpu/pull/19)
+  passes Vulkan HAL and Android compile tests; it has no device A/B yet.
+  Do not keep concrete
+  framebuffers beyond their image views or reuse an acquired XR image before
+  its release fence. Start Pico at the runtime-recommended eye extent; 2560x2560
+  is a tested extent ceiling, not a proven performance target.
+- For AO, reuse scene depth and eligible normals instead of rerendering opaque
+  geometry just for AO. Sample visibility on the GPU as the existing GT-VBAO
+  shader does. Qualify two-eye depth/normal reprojection and portal stencil
+  pixels first, then measure pass count, GPU timestamps and bandwidth. A
+  screen-space neighborhood can cross tile boundaries; do not make a sampled
+  attachment memoryless or assume compute removes external bandwidth.
+- Head-motion gap logging is opt-in (`debug.babylon.xr_timing=1` before
+  launch). It reuses the already located head pose. Match the repo, date, eye
+  extent, FFR, visibility and head sweep before comparing pause/play. Collect
+  V8 CPU/heap, native sampling and scheduler/GPU traces separately, then
+  repeat without probes. Turn the property off and relaunch after diagnostics.
+
 ## Known-good inputs
 
 - **Hill Valley ordering controls (Quest 1):** the built-in front-to-back comparator

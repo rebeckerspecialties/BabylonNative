@@ -25,6 +25,11 @@ For physical Quest acceptance, use the [runtime handoff](Documentation/QuestRunt
 verify both eyes and education playback separately from timed layer runs. Importing
 a decoder buffer is not a sampling test. Keep hosted simulator screenshots opt-in.
 
+For Pico and Quest A/B runs, start with the
+[shared-engine and device receipts](Documentation/QuestRuntimeHandoff.md#pico-and-quest-shared-engine-retest).
+Compare the same paused and playing react-native checkpoint under the same head
+sweep; do not mix education, menu or unpinned timing captures into that result.
+
 This branch is a durable WebGPU/wgpu-native fork, not an upstream bgfx replacement. Keep changes mergeable with upstream BabylonNative and Babylon.js 9.x, and avoid adding JS-visible nonstandard hooks unless they are hidden behind browser-shaped APIs or validation-only internals.
 
 ## Local Workspace
