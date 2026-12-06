@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 
-const B = createRequire(new URL("../package.json", import.meta.url))("babylonjs");
+const B = createRequire(new URL("../package.json", import.meta.url))(process.env.BABYLONJS_BUNDLE || "babylonjs");
 
 test("ending a projection-only frame unbinds without opening the canvas; spectator frames still render", () => {
     const engine = new B.NullEngine();

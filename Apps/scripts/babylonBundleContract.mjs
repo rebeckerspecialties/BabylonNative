@@ -12,10 +12,22 @@ export const sha256 = data => createHash("sha256").update(data).digest("hex");
 export const fileHash = path => sha256(readFileSync(path));
 export const readJson = path => JSON.parse(readFileSync(path, "utf8"));
 
-export function inputs() {
+export function inputs({ revision, version } = {
+    revision: process.env.BABYLONJS_SOURCE_REVISION,
+    version: process.env.BABYLONJS_SOURCE_VERSION,
+}) {
     const profile = readJson(join(patchRoot, "bundle-profile.json"));
-    const patches = readFileSync(join(patchRoot, "series"), "utf8").split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith("#"));
-    if (!patches.includes("0002-accessor-inlining.patch")) throw new Error("Accessor patch is missing from the maintained series.");
+    let patches = [];
+    if (revision || version) {
+        if (!/^[a-f0-9]{40}$/.test(revision ?? "") || !/^\d+\.\d+\.\d+$/.test(version ?? "")) {
+            throw new Error("A shared Babylon.js source build requires a full revision and a version.");
+        }
+        // In source-pin mode, all adaptations must be committed in the archived revision.
+        Object.assign(profile, { revision, version });
+    } else {
+        patches = readFileSync(join(patchRoot, "series"), "utf8").split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith("#"));
+        if (!patches.includes("0002-accessor-inlining.patch")) throw new Error("Accessor patch is missing from the maintained series.");
+    }
     const hashes = Object.fromEntries(patches.map(name => [name, fileHash(join(patchRoot, name))]));
     return { profile, patches, hashes, fingerprint: sha256(JSON.stringify({ profile, hashes })) };
 }

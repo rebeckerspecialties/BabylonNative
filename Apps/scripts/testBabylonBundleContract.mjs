@@ -64,6 +64,17 @@ test("changed patch fingerprint, source revision and compression options fail", 
     }
 });
 
+test("shared source requires an exact revision and version and applies no release patches", () => {
+    const revision = "a".repeat(40);
+    const source = inputs({ revision, version: "9.38.1" });
+    assert.equal(source.profile.revision, revision);
+    assert.equal(source.profile.version, "9.38.1");
+    assert.deepEqual(source.patches, []);
+    assert.notEqual(source.fingerprint, inputs({}).fingerprint);
+    assert.throws(() => inputs({ revision }), /full revision and a version/);
+    assert.throws(() => inputs({ revision: "master", version: "9.38.1" }), /full revision and a version/);
+});
+
 test("no-op transformer, missing required sites or missing override audit fail", t => {
     for (const change of [report => { report.total = 0; }, report => { delete report.perProp["Vector3.x"]; }, report => { delete report.perProp["UniformBuffer.isSync"]; }, report => { report.includeStatic = !report.includeStatic; }, report => { report.externalPackages.filesScanned = 0; }]) {
         const f = fixture(t);
