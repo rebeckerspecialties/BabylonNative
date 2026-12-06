@@ -2124,6 +2124,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 // Placement uses a target ray or floor hit; the scene has no touch/grab targets.
                 disableNearInteraction: true,
                 disableTeleportation: true,
+                inputOptions: globalThis.__babylonNativeControllerProfileRoot
+                    ? { customControllersRepositoryURL: globalThis.__babylonNativeControllerProfileRoot }
+                    : undefined,
                 optionalFeatures: true
             });
             if (townTicket) await townTicket.ready;

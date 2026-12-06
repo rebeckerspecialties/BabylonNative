@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 const assets = new URL("../Playground/Android/quest-assets/Scripts/", import.meta.url);
 const script = readFileSync(new URL("quest-touch-v2.js", assets), "utf8");
 const base = "https://immersive-web.github.io/webxr-input-profiles/packages/viewer/dist/profiles/oculus-touch-v2/";
+const packaged = "app:///Scripts/xr-input-profiles/profiles/oculus-touch-v2/";
 for (const umd of [true, false]) {
     test("substitutes only the two official model URLs: " + (umd ? "UMD" : "module"), () => {
         const options = { PreprocessUrl(url) { assert.equal(this, options); return url.replace("alias:", base); } };
@@ -15,8 +16,9 @@ for (const umd of [true, false]) {
         if (!umd) context.__installQuestTouchAssets(options);
         for (const hand of ["left", "right"]) {
             assert.equal(options.PreprocessUrl("alias:" + hand + ".glb"), "app:///Scripts/quest-touch-v2/" + hand + ".glb");
+            assert.equal(options.PreprocessUrl(packaged + hand + ".glb"), "app:///Scripts/quest-touch-v2/" + hand + ".glb");
         }
-        for (const other of [base + "profile.json", base + "right.glb?v=2", base.replace("v2", "v3") + "left.glb", "https://custom.test/right.glb"]) {
+        for (const other of [base + "profile.json", packaged + "profile.json", base + "right.glb?v=2", base.replace("v2", "v3") + "left.glb", "https://custom.test/right.glb"]) {
             assert.equal(options.PreprocessUrl(other), other);
         }
     });

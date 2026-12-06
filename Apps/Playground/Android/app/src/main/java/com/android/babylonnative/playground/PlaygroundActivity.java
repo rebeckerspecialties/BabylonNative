@@ -75,6 +75,11 @@ public class PlaygroundActivity extends Activity {
         runtimeOptions.enableDebugTrace = enableDebugTrace();
         mRuntimeHandle = BabylonNative.runtimeCreate(runtimeOptions);
         if (questPortal) BabylonNative.runtimeEval(mRuntimeHandle, "globalThis.__questPortalNative2x=true", "quest-portal-config.js");
+        if (hasAsset("Scripts/xr-input-profiles/profiles/profilesList.json")) {
+            BabylonNative.runtimeEval(mRuntimeHandle,
+                    "globalThis.__babylonNativeControllerProfileRoot='app:///Scripts/xr-input-profiles';",
+                    "packaged-input-profiles.js");
+        }
 
         // A staged Factotum bundle is self-contained and opts into the
         // lightweight DOM/WebGPU host. Without it, retain the normal

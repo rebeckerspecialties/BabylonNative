@@ -4,6 +4,7 @@ plugins {
 
 def defaultArgs = providers.gradleProperty("playgroundDefaultArgs").getOrElse("")
 def portalPackage = defaultArgs.tokenize().contains("app:///Scripts/native_xr_babylon_portal_demo.js")
+def packagedInputProfiles = providers.gradleProperty("playgroundInputProfilesDir")
 
 def jsEngine = "V8"
 if (project.hasProperty("jsEngine")) {
@@ -58,6 +59,13 @@ android {
     sourceSets {
         main {
             assets.srcDir("../quest-assets")
+            if (packagedInputProfiles.isPresent()) {
+                def directory = file(packagedInputProfiles.get())
+                if (!new File(directory, "Scripts/xr-input-profiles/profiles/profilesList.json").isFile()) {
+                    throw new GradleException("Missing staged WebXR input profile index in " + directory)
+                }
+                assets.srcDir(directory)
+            }
             jniLibs.srcDirs += ["${buildDir}/sanitizer-jniLibs"]
             resources.srcDirs += [sanitizerWrapResourcesDir]
         }
