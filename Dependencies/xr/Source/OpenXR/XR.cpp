@@ -306,8 +306,11 @@ namespace xr
             {
                 auto runtime = MakeXr<XrInstanceProperties>(XR_TYPE_INSTANCE_PROPERTIES);
                 CheckXr(xrGetInstanceProperties(Instance, &runtime), "xrGetInstanceProperties");
-                FlipMediaSurface = NeedsMediaSurfaceVerticalFlip(runtime.runtimeName, XR_VERSION_MAJOR(runtime.runtimeVersion),
-                    XR_VERSION_MINOR(runtime.runtimeVersion), XR_VERSION_PATCH(runtime.runtimeVersion));
+                // Pico's instance runtimeVersion is not stable across application launches.
+                char device[PROP_VALUE_MAX]{}, build[PROP_VALUE_MAX]{};
+                __system_property_get("ro.product.device", device);
+                __system_property_get("ro.build.version.incremental", build);
+                FlipMediaSurface = NeedsMediaSurfaceVerticalFlip(runtime.runtimeName, device, build);
             }
 
             auto systemInfo = MakeXr<XrSystemGetInfo>(XR_TYPE_SYSTEM_GET_INFO);
