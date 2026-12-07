@@ -78,15 +78,32 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   browser WebGL image fallback let its 256x256 PNG decode and RGBD conversion
   finish. Babylon.js `87f5512e36` guards that fallback when WebGL is absent;
   its regression fails without the guard and all 70 image tests pass with it.
-  [Rebuild](https://github.com/rebeckerspecialties/webapp/actions/runs/47726799695).
+  The [corrected shared-engine build](https://github.com/rebeckerspecialties/webapp/actions/runs/47726799695)
+  passed, and the three unchanged APKs were installed on both headsets with
+  Wi-Fi off (Factotum `565d70ac`, Samples `646e1c7e`, Portal `c99c965b`).
+  Quest Factotum reached education, played packaged narration, and showed
+  advancing geometry in both eyes. The recorder handled 2,248 streams in a
+  playback window that averaged 59.5 FPS at 60 Hz with 30 stale counts in 20 s.
+  Stop the previous XR app before starting a timed Samples run: with Factotum
+  still running, the first 72 Hz request timed out; the exclusive replay switched.
   With Guardian clear, the diagnostic restored the car, street and sky in
   both Quest eyes for both AO paths. Separate geometry allocated 2x RGBA8
   color and 2x D24S8 depth, resolving to a single-sample projection image.
   The shared prepass added four passes per stereo frame and did not establish
-  a speed win. Its sample count differs: match actual attachments before
-  attributing a performance delta to reuse. Keep it opt-in. Recheck Quest
-  opening and scene color on the unmodified artifact. A doorway score does
-  not detect missing scene color; discard frames with Guardian over the scene.
+  a speed win. The corrected APK repeated the fixed-pose check at 2032x2245
+  using packaged placement fixtures: the car, street and sky were present
+  in both eyes, with no missing doorway eye in 126 separate-geometry and
+  96 shared-prepass display frames. Before recording, separate geometry
+  was about 9 FPS (24 passes/frame); prepass was about 6 FPS (28 passes).
+  Attachment sample counts differ, so this is not a matched MSAA comparison.
+  Keep reuse opt-in. A doorway score does not detect missing scene color;
+  inspect that separately and discard frames with Guardian over the scene.
+- The corrected Quest Samples APK passed cases `3-8,10-13,25-28`. In 23 s
+  steady windows at 60 Hz, compositor media equirect/cylinder/quad each
+  missed zero predicted refreshes; the 30 FPS video-on-texture path missed
+  eight and averaged 58.77 FPS. This is the 14-case high-risk replay, not
+  full visual qualification of every sample. Pico's boundary UI prevented
+  launch of the corrected Samples APK; its prior run is a separate control.
 - Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
   simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
   Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
@@ -104,8 +121,11 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   dips when distant rings enter view at the sides; playback isn't required.
   The logged window stayed at 68-72 FPS and did not capture the reported sub-60
   event. A separate 1 kHz DWARF sample recorded 4,141 CPU samples, zero lost;
-  the same three LoadIC builtins were 12.64% of self samples. A played/swept
-  arm at that exact checkpoint and JS function attribution are still needed.
+  the same three LoadIC builtins were 12.64% of self samples. The user later
+  pinpointed February 28, 2015 as the first dip into the 40s. Use that date
+  for both arms of the wide head sweep. The boundary screen blocked the
+  corrected build's replay; do not substitute the earlier paused profile
+  for a matched paused/playing comparison. JS function attribution is open.
 - Quest 1 installed baseline, PID 7772: focused stereo reached education.
   A separate 1 kHz DWARF capture recorded 4,686 samples, zero lost;
   megamorphic property loads were the leading self hotspot (8.96% for

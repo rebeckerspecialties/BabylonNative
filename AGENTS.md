@@ -36,6 +36,8 @@ the uninstrumented control. Zero trace contexts is a failed capture.
 
 For Pico and Quest A/B runs, start with the
 [shared-engine and device receipts](Documentation/QuestRuntimeHandoff.md#pico-and-quest-shared-engine-retest).
+Stop the previous XR app before measuring a refresh-rate switch. Use February
+28, 2015 for the matched Pico react-native sweeps and keep the boundary enabled.
 Compare the same paused and playing react-native checkpoint under the same head
 sweep; do not mix education, menu or unpinned timing captures into that result.
 
