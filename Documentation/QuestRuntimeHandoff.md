@@ -65,6 +65,24 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   and Naga revisions in locked Cargo metadata. Check every packaged source
   receipt and installed APK hash before timing. The older Factotum timing below
   does not use this integration. The `f82823a769` CI run is a control only.
+- The `30fa6cc3bb` run installed all three exact APKs on both devices with
+  Wi-Fi off (Factotum `9a8aaf19`, Samples `8143ed1f`, Portal `c5065342`). Both
+  devices completed Samples cases `3-8,10-13,25-28`. Pico Factotum advanced
+  through three education dates, with visible changes in each eye and active
+  Android MediaPlayer audio. Quest Factotum stayed at 36 pending opening assets
+  on two cold launches. Pico used a 2560x2560 projection; Quest retained its
+  presets. Enabling `gprobe` before the current Pico launch and selecting the
+  focused Factotum PID by package still returned zero trace contexts.
+- Quest Portal left `data:EnvironmentBRDFTexture0` pending even with the 2x
+  override off. A diagnostic on the same APK showed that bypassing the
+  browser WebGL image fallback let its 256x256 PNG decode and RGBD conversion
+  finish. Babylon.js `87f5512e36` guards that fallback when WebGL is absent;
+  its regression fails without the guard and all 70 image tests pass with it.
+  [Rebuild](https://github.com/rebeckerspecialties/webapp/actions/runs/47726799695).
+  Recheck Quest opening and scene color on the unmodified artifact. A doorway
+  score does not detect missing scene color. Discard frames with Guardian over
+  the scene. The shared prepass reduced draws but added four passes per stereo
+  frame and did not establish an FPS or visual-parity win; keep it opt-in.
 - Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
   simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
   Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
