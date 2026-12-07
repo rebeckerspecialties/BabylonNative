@@ -51,15 +51,20 @@ test("no AO does not install a correction, with and without an earlier prelude",
 test("validation bounds the sample array while retaining depth rejection and normal conversion", () => {
     const shader = fixture().store.ssao2PixelShader;
     assert.match(shader, /uniforms\.sampleSphere\[\(i \+ i32\(random.y \* f32\(SAMPLES\)\)\) % SAMPLES\]/);
-    assert.match(shader, /projection\[2\]\.x \* depthSign/);
-    assert.match(shader, /projection\[2\]\.y \* depthSign/);
+    if (publishedShader.includes("uniform inverseProjection: mat4x4f")) {
+        assert.match(shader, /uniforms\.inverseProjection\s*\*\s*vec4f\(input\.vUV/);
+        assert.doesNotMatch(shader, /uniforms\.xViewport|uniforms\.yViewport/);
+    } else {
+        assert.match(shader, /projection\[2\]\.x \* depthSign/);
+        assert.match(shader, /projection\[2\]\.y \* depthSign/);
+    }
     assert.match(shader, /if \(depth==0.0\)/);
     assert.match(shader, /normal=normalize\(uniforms.normalWorldToView\*normal\)/);
     assert.match(shader, /scales\[\(i\+ i32\(random.x\*16.0\)\) % 16\]/);
 });
 
 test("shader drift fails instead of silently leaving half a correction applied", () => {
-    const store = { ssao2PixelShader: publishedShader.replace("uniforms.xViewport", "changedViewport") };
+    const store = { ssao2PixelShader: publishedShader.replace(/uniforms\.(xViewport|inverseProjection)/, "changedProjection") };
     assert.throws(() => vm.runInNewContext(source, { BABYLON: { ShaderStore: { ShadersStoreWGSL: store } } }), /no longer matches/);
     assert.equal(store.ssao2PixelShader.includes("% SAMPLES"), false);
 });

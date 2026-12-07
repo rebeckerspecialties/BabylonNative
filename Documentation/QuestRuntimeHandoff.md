@@ -11,16 +11,19 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   The direct-width diagnostic still overrides it; Quest 1 keeps its existing
   preset. Six host extent tests passed. Check the actual extent in the OpenXR
   log. Babylon's standard WebGPU sample-count normalization is 1 or 4; the
-  adapter-specific feature switch alone does not establish 2x AA.
+  Portal's native descriptor override is the only path translating 4 to 2.
+  Set `XR_PORTAL_NATIVE_MSAA2=true` (or `false` for the control) before
+  `runPortalAr.sh` to compare it on Android. Leave it opt-in on newer GPUs
+  until matching color and depth targets are confirmed on-device.
 - Pico GPU capture: run `adb -s PA92Y0MGJ8170280G shell gprobe -e` before
   launching the target, then `gprobe -s PACKAGE` after its process starts.
   Keep this separate from the uninstrumented paused/playing head sweeps and
   finish with `gprobe -d`. Do not publish a spill result if the probe drops.
-- For the Portal depth/normals comparison use `runPortalAr.sh adb:SERIAL gt-vbao`
-  (per-eye prepass input) vs. `gt-vbao-geometry` (separate geometry), at the same
-  extent and post-placement view. Verify the AO source in the run log and check
-  both eyes in motion. The standalone shared-prepass option is not yet a
-  qualified Android default.
+- Compare `runPortalAr.sh adb:SERIAL gt-vbao` (reuse the active eye's scene
+  prepass depth/normals) with `gt-vbao-geometry` (separate submission). Both
+  presets keep the same Android AO strength and timing HUD; the test asserts
+  that only the geometry source prelude changes. Verify both eyes in motion
+  before making shared prepass the Android default.
 
 - The shared Babylon.js integration starts at upstream `c4deb73979` (9.38.1
   release plus newer master fixes). [Babylon.js fork #18](https://github.com/rebeckerspecialties/Babylon.js/pull/18)

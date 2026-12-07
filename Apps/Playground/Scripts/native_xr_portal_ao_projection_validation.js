@@ -10,10 +10,15 @@
         }
         shader = shader.replace(pattern, replacement);
     }
-    replaceOnce(/\(input\.vUV\.x\s*\*\s*2\.0\s*-\s*1\.0\)\s*\*\s*uniforms\.xViewport/,
-        "(input.vUV.x * 2.0 - 1.0 - uniforms.projection[2].x * depthSign) * uniforms.xViewport");
-    replaceOnce(/\(input\.vUV\.y\s*\*\s*2\.0\s*-\s*1\.0\)\s*\*\s*uniforms\.yViewport/,
-        "(input.vUV.y * 2.0 - 1.0 - uniforms.projection[2].y * depthSign) * uniforms.yViewport");
+    if (shader.includes("uniform inverseProjection: mat4x4f")) {
+        // Newer Babylon.js already handles off-axis projections and reversed depth here.
+        replaceOnce(/uniforms\.inverseProjection\s*\*\s*vec4f\(input\.vUV\s*\*\s*2\.0\s*-\s*1\.0,\s*0\.5,\s*1\.0\)/, "$&");
+    } else {
+        replaceOnce(/\(input\.vUV\.x\s*\*\s*2\.0\s*-\s*1\.0\)\s*\*\s*uniforms\.xViewport/,
+            "(input.vUV.x * 2.0 - 1.0 - uniforms.projection[2].x * depthSign) * uniforms.xViewport");
+        replaceOnce(/\(input\.vUV\.y\s*\*\s*2\.0\s*-\s*1\.0\)\s*\*\s*uniforms\.yViewport/,
+            "(input.vUV.y * 2.0 - 1.0 - uniforms.projection[2].y * depthSign) * uniforms.yViewport");
+    }
     replaceOnce(/uniforms\.sampleSphere\[\(i\s*\+\s*i32\(random\.y\s*\*\s*16\.0\)\)\s*%\s*16\]/,
         "uniforms.sampleSphere[(i + i32(random.y * f32(SAMPLES))) % SAMPLES]");
     store.ssao2PixelShader = shader;
