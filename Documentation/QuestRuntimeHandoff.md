@@ -79,10 +79,14 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   finish. Babylon.js `87f5512e36` guards that fallback when WebGL is absent;
   its regression fails without the guard and all 70 image tests pass with it.
   [Rebuild](https://github.com/rebeckerspecialties/webapp/actions/runs/47726799695).
-  Recheck Quest opening and scene color on the unmodified artifact. A doorway
-  score does not detect missing scene color. Discard frames with Guardian over
-  the scene. The shared prepass reduced draws but added four passes per stereo
-  frame and did not establish an FPS or visual-parity win; keep it opt-in.
+  With Guardian clear, the diagnostic restored the car, street and sky in
+  both Quest eyes for both AO paths. Separate geometry allocated 2x RGBA8
+  color and 2x D24S8 depth, resolving to a single-sample projection image.
+  The shared prepass added four passes per stereo frame and did not establish
+  a speed win. Its sample count differs: match actual attachments before
+  attributing a performance delta to reuse. Keep it opt-in. Recheck Quest
+  opening and scene color on the unmodified artifact. A doorway score does
+  not detect missing scene color; discard frames with Guardian over the scene.
 - Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
   simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
   Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
