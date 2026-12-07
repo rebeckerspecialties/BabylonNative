@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <numbers>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -72,8 +73,11 @@ namespace xr
             using Clock = std::chrono::steady_clock;
             Clock::time_point WaitReturned{}, Prepared{}, EndStarted{}, EndReturned{};
             System::Session::Frame::CallbackTiming Callback{};
-            XrTime DisplayTime{};
-            unsigned Frames{}, Logged{};
+            std::optional<XrPosef> PreviousHead;
+            std::optional<double> HeadOrientationDot;
+            double HeadDistanceSquared{};
+            XrTime DisplayTime{}, LastGapLogTime{};
+            unsigned Frames{};
 
             static std::optional<FrameTimingProbe> Create()
             {
@@ -83,16 +87,41 @@ namespace xr
                 return std::nullopt;
             }
 
+            void RecordHeadMotion(const XrSpaceLocation& head)
+            {
+                HeadOrientationDot.reset();
+                constexpr auto tracked = XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+                if ((head.locationFlags & tracked) != tracked)
+                {
+                    PreviousHead.reset();
+                    return;
+                }
+                if (PreviousHead)
+                {
+                    const auto& a = PreviousHead->orientation;
+                    const auto& b = head.pose.orientation;
+                    HeadOrientationDot = std::abs(static_cast<double>(a.x) * b.x + static_cast<double>(a.y) * b.y +
+                        static_cast<double>(a.z) * b.z + static_cast<double>(a.w) * b.w);
+                    const auto& from = PreviousHead->position;
+                    const auto& to = head.pose.position;
+                    const double x = to.x - from.x, y = to.y - from.y, z = to.z - from.z;
+                    HeadDistanceSquared = x * x + y * y + z * z;
+                }
+                PreviousHead = head.pose;
+            }
+
             void AfterWait(Clock::time_point entered, const XrFrameState& frame)
             {
                 const auto now = Clock::now();
                 const auto delta = frame.predictedDisplayTime - DisplayTime;
+                constexpr XrDuration gapLogInterval{1'000'000'000};
                 if (++Frames > 150 && frame.predictedDisplayPeriod > 0 && delta > frame.predictedDisplayPeriod * 3 / 2 &&
-                    EndReturned >= EndStarted && EndStarted >= Prepared && Prepared >= WaitReturned && Logged < 24)
+                    EndReturned >= EndStarted && EndStarted >= Prepared && Prepared >= WaitReturned &&
+                    (LastGapLogTime == 0 || frame.predictedDisplayTime - LastGapLogTime >= gapLogInterval))
                 {
                     auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
                     __android_log_print(ANDROID_LOG_INFO, "BabylonNative",
-                        "XR predicted gap frame=%u delta=%.2fms prevPrepare=%.2f prevApp=%.2f prevEnd=%.2f hostGap=%.2f wait=%.2f jsQueue=%.2f jsWork=%.2f afterJs=%.2f dispatch=%.2f threadCPU=%.2f projectionRelease=%.2f",
+                        "XR predicted gap frame=%u delta=%.2fms prevPrepare=%.2f prevApp=%.2f prevEnd=%.2f hostGap=%.2f wait=%.2f jsQueue=%.2f jsWork=%.2f afterJs=%.2f dispatch=%.2f threadCPU=%.2f projectionRelease=%.2f headDeltaDeg=%.3f headDeltaMm=%.2f",
                         Frames, static_cast<double>(delta) / 1e6, ms(Prepared-WaitReturned), ms(EndStarted-Prepared),
                         ms(EndReturned - EndStarted), ms(entered - EndReturned), ms(now - entered),
                         Callback.Started >= Prepared ? ms(Callback.Started - Prepared) : -1.,
@@ -100,12 +129,15 @@ namespace xr
                         Callback.Finished >= Prepared ? ms(EndStarted - Callback.Finished) : -1.,
                         Callback.DispatchStarted >= Prepared ? ms(Callback.DispatchFinished - Callback.DispatchStarted) : -1.,
                         Callback.Finished >= Prepared ? ms(Callback.ThreadCPU) : -1.,
-                        Callback.ProjectionRelease ? ms(*Callback.ProjectionRelease) : -1.);
-                    ++Logged;
+                        Callback.ProjectionRelease ? ms(*Callback.ProjectionRelease) : -1.,
+                        HeadOrientationDot ? std::acos(std::min(*HeadOrientationDot, 1.0)) * (360.0 / std::numbers::pi) : -1.,
+                        HeadOrientationDot ? std::sqrt(HeadDistanceSquared) * 1000.0 : -1.);
+                    LastGapLogTime = frame.predictedDisplayTime;
                 }
                 DisplayTime = frame.predictedDisplayTime;
                 WaitReturned = now;
                 Callback = {};
+                HeadOrientationDot.reset();
             }
         };
 
@@ -620,10 +652,12 @@ namespace xr
                 }
                 viewSwapchain.Width = std::min(viewSwapchain.Width, viewSwapchain.MaxApplicationExtent.Width);
                 viewSwapchain.Height = std::min(viewSwapchain.Height, viewSwapchain.MaxApplicationExtent.Height);
+                const bool vulkan13 = graphicsBinding.ApiVersion >= VK_API_VERSION_1_3;
+                const ProjectionExtent recommended{viewSwapchain.Width, viewSwapchain.Height};
                 // Diagnostic only, and read once per session, here: the swapchain keeps this extent.
                 char directWidth[PROP_VALUE_MAX]{};
                 const char* requestedWidth = __system_property_get("debug.babylon.xr_direct_width", directWidth) > 0 ? directWidth :
-                    (std::getenv("BABYLON_QUEST_PORTAL") ? "2032" : nullptr);
+                    (!vulkan13 && std::getenv("BABYLON_QUEST_PORTAL") ? "2032" : nullptr);
                 if (requestedWidth)
                 {
                     const auto extent = DirectProjectionExtent({viewSwapchain.Width, viewSwapchain.Height},
@@ -634,6 +668,12 @@ namespace xr
                         requestedWidth, applied ? "applied" : "not applied", extent.Width, extent.Height,
                         viewSwapchain.Width, viewSwapchain.Height,
                         viewSwapchain.MaxApplicationExtent.Width, viewSwapchain.MaxApplicationExtent.Height);
+                    viewSwapchain.Width = extent.Width;
+                    viewSwapchain.Height = extent.Height;
+                }
+                else
+                {
+                    const auto extent = PreferredProjectionExtent(recommended, viewSwapchain.MaxApplicationExtent, vulkan13);
                     viewSwapchain.Width = extent.Width;
                     viewSwapchain.Height = extent.Height;
                 }
@@ -1104,6 +1144,7 @@ namespace xr
             HeadPose.reset();
             auto head = MakeXr<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
             CheckXr(xrLocateSpace(HeadSpace,AppSpace,FrameState.predictedDisplayTime,&head),"locate viewer reference space");
+            if (Timing) Timing->RecordHeadMotion(head);
             constexpr auto valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
             if ((head.locationFlags & valid) == valid) HeadPose = Space{ToPose(head.pose)};
             if (FloorSpace != XR_NULL_HANDLE)

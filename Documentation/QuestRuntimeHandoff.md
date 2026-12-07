@@ -3,6 +3,168 @@
 Start with this file, not the historical timing logs. The renderer is wgpu/Vulkan. Do not enable GLES, a
 second graphics device, driver tracing, or camera diagnostics that restart the compositor.
 
+## Pico and Quest shared-engine retest
+
+- The integrated Vulkan extent policy selects 2560x2560 only when neither
+  dimension of the OpenXR recommendation exceeds it, the runtime and wgpu limits
+  permit it, and both the Vulkan instance and physical device support 1.3.
+  The direct-width diagnostic still overrides it; Quest 1 keeps its existing
+  preset. Six host extent tests passed. Check the actual extent in the OpenXR
+  log. Babylon's standard WebGPU sample-count normalization is 1 or 4; the
+  Portal's native descriptor override is the only path translating 4 to 2.
+  Set `XR_PORTAL_NATIVE_MSAA2=true` (or `false` for the control) before
+  `runPortalAr.sh` to compare it on Android. Leave it opt-in on newer GPUs
+  until matching color and depth targets are confirmed on-device.
+- Pico GPU capture: run `adb -s PA92Y0MGJ8170280G shell gprobe -e` before
+  launching the target, then `gprobe -s PACKAGE` after its process starts.
+  Keep this separate from the uninstrumented paused/playing head sweeps and
+  finish with `gprobe -d`. Do not publish a spill result if the probe drops.
+- Compare `runPortalAr.sh adb:SERIAL gt-vbao` (reuse the active eye's scene
+  prepass depth/normals) with `gt-vbao-geometry` (separate submission). Both
+  presets keep the same Android AO strength and timing HUD; the test asserts
+  that only the geometry source prelude changes. Verify both eyes in motion
+  before making shared prepass the Android default.
+
+- The shared Babylon.js integration starts at upstream `c4deb73979` (9.38.1
+  release plus newer master fixes). [Babylon.js fork #18](https://github.com/rebeckerspecialties/Babylon.js/pull/18)
+  contains the rebased shared PBR UBO (`27359f019f`) and retained bundle, render
+  and per-eye geometry changes (`f1de75ae99`), plus the spectator-safe projection
+  clear on top of upstream lazy clears (`760ed4de58`). The follow-up
+  `9d241226dd` retains one-shot prepared draw contexts for the first primary
+  projection targets. Its 265 focused source tests and 16 Portal UMD checks
+  passed; the headset receipt below is for `760ed4de58`, not that follow-up.
+  Keep bit-exact integer staging, same-frame A/B/A isolation and recorded-draw
+  buffer protection.
+- Upstream already contains the fast snapshot clear (#19196), first post-process
+  extent (#19269), on-demand video pipeline (#19233), scissor (#19273), utility
+  picking (#19275), compute binding reuse (#19276), texture upload (#19277),
+  frame timing (#19279), glow depth (#19281), MRT count (#19282), effect-layer
+  filtering (#19293), single-buffer groups (#19298) and async pipelines (#19090).
+  Retire those backports when switching the consumers, not from the older pinned
+  release. Keep the per-eye prepass extent, geometry gathering, and prepared XR
+  draw-context work until equivalent behavior is verified. Check reprojection,
+  transparent depth and spectator output separately before dropping any clear
+  or output-target hunk.
+- The [last hosted three-APK build](https://github.com/rebeckerspecialties/webapp/actions/runs/47699628270)
+  used separate JS source pins. It is the qualified Pico media control, not the
+  shared-engine candidate. [Samples #12](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/pull/12)
+  builds ESM from `760ed4de58` without the 9.37.1 text rewrites and verifies the
+  APK's engine receipt. [Hosted Samples candidate](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/actions/runs/47709375073).
+  That run passed. The exact APK (SHA-256 `18dfdc52106065a058cdb4044a3695482b861b8747ce1f168c855967401968cd`)
+  ran offline on Quest 1: two-pass stereo with and without depth and the quad
+  image passed. The quad ran at 71.58 FPS with four missed refreshes in 23.0 s
+  steady. A direct intent completed the 32-frame stereo fixture and returned
+  to the menu; the first log-stream round-trip attempt timed out.
+  Portal's verified UMD built from both revisions with
+  `BABYLONJS_SOURCE_REVISION` and `BABYLONJS_SOURCE_VERSION`; keep these in the
+  environment for packaging and receipt verification. The [unified CI run](https://github.com/rebeckerspecialties/webapp/actions/runs/47723069952)
+  builds Babylon.js `30fa6cc3bb` with the rebased Factotum overlays, the current
+  retained-queue and hover PR heads, and the tested integration fixes. It pins
+  BabylonNative `eab54eb4`, Samples `71fa34b7`, and wgpu `05363cae`. The
+  staged wgpu-native bridge and renderer now resolve the same wgpu, wgpu-core,
+  and Naga revisions in locked Cargo metadata. Check every packaged source
+  receipt and installed APK hash before timing. The older Factotum timing below
+  does not use this integration. The `f82823a769` CI run is a control only.
+- The `30fa6cc3bb` run installed all three exact APKs on both devices with
+  Wi-Fi off (Factotum `9a8aaf19`, Samples `8143ed1f`, Portal `c5065342`). Both
+  devices completed Samples cases `3-8,10-13,25-28`. Pico Factotum advanced
+  through three education dates, with visible changes in each eye and active
+  Android MediaPlayer audio. Quest Factotum stayed at 36 pending opening assets
+  on two cold launches. Pico used a 2560x2560 projection; Quest retained its
+  presets. Enabling `gprobe` before the current Pico launch and selecting the
+  focused Factotum PID by package still returned zero trace contexts.
+- Quest Portal left `data:EnvironmentBRDFTexture0` pending even with the 2x
+  override off. A diagnostic on the same APK showed that bypassing the
+  browser WebGL image fallback let its 256x256 PNG decode and RGBD conversion
+  finish. Babylon.js `87f5512e36` guards that fallback when WebGL is absent;
+  its regression fails without the guard and all 70 image tests pass with it.
+  The [corrected shared-engine build](https://github.com/rebeckerspecialties/webapp/actions/runs/47726799695)
+  passed, and the three unchanged APKs were installed on both headsets with
+  Wi-Fi off (Factotum `565d70ac`, Samples `646e1c7e`, Portal `c99c965b`).
+  Quest Factotum reached education, played packaged narration, and showed
+  advancing geometry in both eyes. The recorder handled 2,248 streams in a
+  playback window that averaged 59.5 FPS at 60 Hz with 30 stale counts in 20 s.
+  Stop the previous XR app before starting a timed Samples run: with Factotum
+  still running, the first 72 Hz request timed out; the exclusive replay switched.
+  With Guardian clear, the diagnostic restored the car, street and sky in
+  both Quest eyes for both AO paths. Separate geometry allocated 2x RGBA8
+  color and 2x D24S8 depth, resolving to a single-sample projection image.
+  The shared prepass added four passes per stereo frame and did not establish
+  a speed win. The corrected APK repeated the fixed-pose check at 2032x2245
+  using packaged placement fixtures: the car, street and sky were present
+  in both eyes, with no missing doorway eye in 126 separate-geometry and
+  96 shared-prepass display frames. Before recording, separate geometry
+  was about 9 FPS (24 passes/frame); prepass was about 6 FPS (28 passes).
+  Attachment sample counts differ, so this is not a matched MSAA comparison.
+  Keep reuse opt-in. A doorway score does not detect missing scene color;
+  inspect that separately and discard frames with Guardian over the scene.
+- The corrected Quest Samples APK passed cases `3-8,10-13,25-28`. In 23 s
+  steady windows at 60 Hz, compositor media equirect/cylinder/quad each
+  missed zero predicted refreshes; the 30 FPS video-on-texture path missed
+  eight and averaged 58.77 FPS. This is the 14-case high-risk replay, not
+  full visual qualification of every sample. Pico's boundary UI prevented
+  launch of the corrected Samples APK; its prior run is a separate control.
+- Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
+  simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
+  Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
+  11.6% of self samples combined. The native stacks include encoder finish ->
+  render-pass encoding -> Adreno `vkCreateFramebuffer`. Frame-pointer unwinding
+  failed on most stacks; do not name the originating JS call sites from this.
+  Separate 5 s Perfetto scheduler capture on JS TID 27491: 2,686 ms running,
+  2,242 ms sleeping, 21.6 ms runnable and a longest runnable delay of 1.18 ms.
+  The longest continuous running interval was 33.24 ms. This points to work
+  on the render thread in this capture, not proof of a contended mutex or a
+  causal explanation for the react-native checkpoint. The package-scoped
+  Pico `gprobe` attempt returned a connection reset, so no spill or GPU PMU
+  claims follow from this run.
+- Early March 2015 react-native, same Pico PID, paused: the user's wide sweep
+  dips when distant rings enter view at the sides; playback isn't required.
+  The logged window stayed at 68-72 FPS and did not capture the reported sub-60
+  event. A separate 1 kHz DWARF sample recorded 4,141 CPU samples, zero lost;
+  the same three LoadIC builtins were 12.64% of self samples. The user later
+  pinpointed February 28, 2015 as the first dip into the 40s. Use that date
+  for both arms of the wide head sweep. The boundary screen blocked the
+  corrected build's replay; do not substitute the earlier paused profile
+  for a matched paused/playing comparison. JS function attribution is open.
+- Quest 1 installed baseline, PID 7772: focused stereo reached education.
+  A separate 1 kHz DWARF capture recorded 4,686 samples, zero lost;
+  megamorphic property loads were the leading self hotspot (8.96% for
+  `Builtins_LoadIC_Megamorphic`). Render-pass encoding was 10.88% inclusive,
+  and queue submission stacks also reached Adreno `vkBeginCommandBuffer`
+  and jemalloc's allocation slow path. This is an education control, not a
+  matched react-native sweep or evidence for a specific mutex wait.
+- Android `cmd gpu vkjson` reports dynamic-rendering and imageless-framebuffer
+  extensions on Pico Adreno 740, neither on Quest 1 Adreno 540. Check Vulkan
+  feature bits too. Test dynamic rendering against the classic path on Pico
+  before promoting it; retain Vulkan 1.1 fallback on Quest. The smaller
+  framebuffer key in [wgpu fork #19](https://github.com/rebeckerspecialties/wgpu/pull/19)
+  passes Vulkan HAL and Android compile tests; it has no device A/B yet.
+  [wgpu fork #20](https://github.com/rebeckerspecialties/wgpu/pull/20) avoids
+  allocations and COPY_DST transitions for already initialized buffer ranges;
+  48 Metal correctness cases passed. A/B both changes independently and stacked
+  on Android. Do not keep concrete framebuffers beyond their image views or reuse
+  an acquired XR image before its release fence. Start Pico at the
+  runtime-recommended eye extent; 2560x2560
+  is a tested extent ceiling, not a proven performance target.
+- [wgpu fork #21](https://github.com/rebeckerspecialties/wgpu/pull/21) makes
+  the internal queue-submit transit encoder lazy. Pausing playback does not
+  remove the actual per-frame Vulkan recording, but an empty transit encoder
+  need not be opened. In two matched on-device Vulkan batches on Quest 1, the
+  eight-empty-encoder submission median fell from 141-144 to 53-54 us; the
+  real-color-transition control showed no repeatable win across both devices.
+  This candidate is separate from the unified CI baseline, with app A/B pending.
+- For AO, reuse scene depth and eligible normals instead of rerendering opaque
+  geometry just for AO. Sample visibility on the GPU as the existing GT-VBAO
+  shader does. Qualify two-eye depth/normal reprojection and portal stencil
+  pixels first, then measure pass count, GPU timestamps and bandwidth. A
+  screen-space neighborhood can cross tile boundaries; do not make a sampled
+  attachment memoryless or assume compute removes external bandwidth.
+- Head-motion gap logging is opt-in (`debug.babylon.xr_timing=1` before
+  launch). It reuses the already located head pose. Match the repo, date, eye
+  extent, FFR, visibility and head sweep before comparing pause/play. Collect
+  V8 CPU/heap, native sampling and scheduler/GPU traces separately, then
+  repeat without probes. Turn the property off and relaunch after diagnostics.
+
 ## Known-good inputs
 
 - **Hill Valley ordering controls (Quest 1):** the built-in front-to-back comparator

@@ -34,9 +34,11 @@ fi
 set -- "$base/native_xr_portal_manual_validation.js"
 case $device in adb:*|print:quest1) ;; *) set -- "$@" "$base/native_xr_portal_handheld_prep.js" ;; esac
 if [ "$quest1" = true ]; then set -- "$@" "$base/quest-touch-v2.js"; fi
-if [ "$quest1:$mode" = true:gt-vbao-geometry ]; then
-    set -- "$@" "$base/native_xr_portal_contact_strength.js"
-fi
+# Keep timing, contact strength and sample-count policy fixed when comparing Android AO inputs.
+case $device:$mode in
+    adb:*:gt-vbao|adb:*:gt-vbao-geometry|print:quest1:gt-vbao|print:quest1:gt-vbao-geometry)
+        set -- "$@" "$base/native_xr_portal_contact_strength.js" ;;
+esac
 case $mode in
     gt-vbao|gt-vbao-geometry)
         if [ "$mode" = gt-vbao ]; then set -- "$@" "$base/native_xr_portal_profile_prepass.js"; fi
@@ -50,7 +52,14 @@ set -- "$@" "$base/native_xr_babylon_portal_demo.js"
 case $device in print:quest1|adb:*) set -- --xr-only "$@" ;; esac
 case $device in
     print:quest1|print:ios) printf '%s\n' "$*" ;;
-    adb:*) exec adb -s "${device#adb:}" shell am start -S -W -n com.android.babylonnative.playground/.PlaygroundActivity --es args "'$*'" ;;
+    adb:*)
+        args=$*
+        case ${XR_PORTAL_NATIVE_MSAA2:-} in
+            true|false) set -- --ez portalNative2x "$XR_PORTAL_NATIVE_MSAA2" ;;
+            '') set -- ;;
+            *) echo "XR_PORTAL_NATIVE_MSAA2 must be true or false" >&2; exit 2 ;;
+        esac
+        exec adb -s "${device#adb:}" shell am start -S -W -n com.android.babylonnative.playground/.PlaygroundActivity --es args "'$args'" "$@" ;;
     *) exec xcrun devicectl device process launch --device "$device" --terminate-existing --console \
         com.rebeckerspecialties.BabylonNative.Playground "$@" ;;
 esac

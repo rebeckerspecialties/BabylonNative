@@ -9,6 +9,11 @@ For Quest projection changes, verify a fixed-pose stereo recording with
 `Apps/scripts/checkQuestPortalEyes.mjs`. A single good screenshot or a
 COPY_SRC readback can hide intermittent loss; see the Quest runtime handoff.
 
+Use one committed Babylon.js source revision for Portal UMD and Factotum/Samples
+ESM. Verify the three APK receipts before replacing an offline control. On Pico,
+enable detailed gprobe before launching the app, select its package afterward,
+and disable it before collecting uninstrumented frame times.
+
 Android frame-owner experiment: start Playground with `--ez xrFrameThread true` and
 `--es args app:///Scripts/native_xr_wgpu_smoke.js`; omit the boolean for the
 ordinary pre-armed callback. Check for a focused stereo submission in the same PID
@@ -24,6 +29,17 @@ condition variable is not time spent waiting for the compositor-order mutex.
 For physical Quest acceptance, use the [runtime handoff](Documentation/QuestRuntimeHandoff.md):
 verify both eyes and education playback separately from timed layer runs. Importing
 a decoder buffer is not a sampling test. Keep hosted simulator screenshots opt-in.
+For Pico and Quest shared-engine runs, check the Babylon.js source receipt and
+installed APK hash for each app before timing. On Pico enable `gprobe` before
+app launch, select the package once its process exists, and disable it before
+the uninstrumented control. Zero trace contexts is a failed capture.
+
+For Pico and Quest A/B runs, start with the
+[shared-engine and device receipts](Documentation/QuestRuntimeHandoff.md#pico-and-quest-shared-engine-retest).
+Stop the previous XR app before measuring a refresh-rate switch. Use February
+28, 2015 for the matched Pico react-native sweeps and keep the boundary enabled.
+Compare the same paused and playing react-native checkpoint under the same head
+sweep; do not mix education, menu or unpinned timing captures into that result.
 
 This branch is a durable WebGPU/wgpu-native fork, not an upstream bgfx replacement. Keep changes mergeable with upstream BabylonNative and Babylon.js 9.x, and avoid adding JS-visible nonstandard hooks unless they are hidden behind browser-shaped APIs or validation-only internals.
 

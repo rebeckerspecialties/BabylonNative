@@ -25,9 +25,19 @@ test("the launch preset is explicit, and only first-generation Quest defaults to
         assert.equal(result.status, 0);
         assert.match(result.stdout, /native_xr_portal_gtvbao_cosine_validation/);
         assert.match(result.stdout, /native_xr_portal_profile_prepass/);
-        assert.doesNotMatch(result.stdout, /contact_strength/);
     }
-    assert.doesNotMatch(run("other", "adb:test", "gt-vbao-geometry").stdout, /contact_strength/);
+    for (const model of ["monterey", "sparrow"]) {
+        const prepass = run(model, "adb:test", "gt-vbao").stdout;
+        const geometry = run(model, "adb:test", "gt-vbao-geometry").stdout;
+        assert.match(geometry, /contact_strength/);
+        assert.equal(prepass.replace("app:///Scripts/native_xr_portal_profile_prepass.js ", ""), geometry);
+    }
+    assert.doesNotMatch(run("", "ios-udid").stdout, /contact_strength/);
+    const pico2x = spawnSync("sh", [fileURLToPath(new URL("./runPortalAr.sh", import.meta.url)), "adb:test", "gt-vbao"], {
+        encoding: "utf8", env: { ...process.env, MODEL: "sparrow", PATH: dir + ":" + process.env.PATH, XR_PORTAL_NATIVE_MSAA2: "true" },
+    });
+    assert.equal(pico2x.status, 0);
+    assert.match(pico2x.stdout, /--ez\nportalNative2x\ntrue\n/);
     assert.doesNotMatch(run("monterey", "adb:test", "ssao2-geometry").stdout, /contact_strength/);
     assert.match(run("monterey", "adb:test", "ssao2").stdout, /native_xr_portal_profile_prepass/);
     assert.equal(run("monterey", "adb:test", "invalid").status, 2);

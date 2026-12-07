@@ -56,11 +56,14 @@ public class PlaygroundActivity extends Activity {
         // --debug-trace apply to it, as on the desktop hosts.
         String arguments = getIntent().hasExtra("args") ? getIntent().getStringExtra("args") : BuildConfig.DEFAULT_PLAYGROUND_ARGS;
         String[] scriptArgs = splitArguments(arguments);
-        boolean questPortal = "monterey".equals(android.os.Build.DEVICE)
-                && java.util.Arrays.asList(scriptArgs).contains("app:///Scripts/native_xr_portal_contact_strength.js");
+        boolean portalContact = java.util.Arrays.asList(scriptArgs).contains("app:///Scripts/native_xr_portal_contact_strength.js");
+        boolean questPortal = "monterey".equals(android.os.Build.DEVICE) && portalContact;
+        boolean portalNative2x = portalContact && getIntent().getBooleanExtra("portalNative2x", questPortal);
         try {
             if (questPortal) android.system.Os.setenv("BABYLON_QUEST_PORTAL", "1", true);
             else android.system.Os.unsetenv("BABYLON_QUEST_PORTAL");
+            if (portalNative2x) android.system.Os.setenv("BABYLON_PORTAL_NATIVE_MSAA2", "1", true);
+            else android.system.Os.unsetenv("BABYLON_PORTAL_NATIVE_MSAA2");
         } catch (android.system.ErrnoException error) {
             throw new IllegalStateException("Unable to configure the Quest portal renderer", error);
         }
@@ -74,7 +77,7 @@ public class PlaygroundActivity extends Activity {
         runtimeOptions.enableDebugger = enableDebugger();
         runtimeOptions.enableDebugTrace = enableDebugTrace();
         mRuntimeHandle = BabylonNative.runtimeCreate(runtimeOptions);
-        if (questPortal) BabylonNative.runtimeEval(mRuntimeHandle, "globalThis.__questPortalNative2x=true", "quest-portal-config.js");
+        if (portalNative2x) BabylonNative.runtimeEval(mRuntimeHandle, "globalThis.__questPortalNative2x=true", "portal-msaa-config.js");
         if (hasAsset("Scripts/xr-input-profiles/profiles/profilesList.json")) {
             BabylonNative.runtimeEval(mRuntimeHandle,
                     "globalThis.__babylonNativeControllerProfileRoot='app:///Scripts/xr-input-profiles';",

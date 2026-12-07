@@ -15,6 +15,18 @@ namespace xr
         uint32_t Height;
     };
 
+    inline constexpr ProjectionExtent PreferredProjectionExtent(ProjectionExtent recommended, ProjectionExtent maximum, bool vulkan13)
+    {
+        constexpr ProjectionExtent supersampled{2560, 2560};
+        if (vulkan13 && recommended.Width && recommended.Height &&
+            recommended.Width <= supersampled.Width && recommended.Height <= supersampled.Height &&
+            maximum.Width >= supersampled.Width && maximum.Height >= supersampled.Height)
+        {
+            return supersampled;
+        }
+        return recommended;
+    }
+
     inline ProjectionExtent ScaleProjectionExtent(ProjectionExtent recommended, ProjectionExtent maximum, double requested)
     {
         if (!recommended.Width || !recommended.Height || !maximum.Width || !maximum.Height ||

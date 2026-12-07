@@ -90,7 +90,7 @@ FetchContent_Declare(webgpu_headers
     URL https://github.com/webgpu-native/webgpu-headers/archive/673658bc2bd70ec39fc55ebe6bb0173cf6d0a603.tar.gz
     URL_HASH SHA256=6754c6c2465c79a954f7c04c7890c9f00b7ecce8addbe01b5056e860ba3933e6
     EXCLUDE_FROM_ALL)
-# Published Arc API bridge, pinned to the same wgpu revision as the renderer.
+# Published Arc API bridge. Its staged rlib uses the renderer's wgpu revision.
 FetchContent_Declare(wgpu_native
     GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu-native.git
     GIT_TAG a435a83815347a73a4e390b07bd582c2b47d1b03
@@ -110,7 +110,7 @@ FetchContent_Declare(canvas_femtovg
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
     EXCLUDE_FROM_ALL)
 # Shader and Vulkan driver corrections at the same wgpu revision as Cargo.toml.
-set(BABYLON_NATIVE_WGPU_SHADER_REV 56f2c8b06126ec736dc1e9d98297d27b99a75a7d)
+set(BABYLON_NATIVE_WGPU_SHADER_REV 05363cae4a5808f72fb655145613f1c342394a20)
 FetchContent_Declare(wgpu_shader_codegen
     GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu.git
     GIT_TAG ${BABYLON_NATIVE_WGPU_SHADER_REV}
@@ -536,6 +536,16 @@ hal = { workspace = true, features = ["dx12", "renderdoc"] }
         if(_wgpu_native_cargo_toml_patched STREQUAL _wgpu_native_cargo_toml_after_crate_type)
             message(FATAL_ERROR "Failed to patch wgpu-native Cargo.toml target hal features.")
         endif()
+        set(_wgpu_git_line "git = \"https://github.com/rebeckerspecialties/wgpu.git\"")
+        set(_wgpu_git_pattern "git = \"https://github[.]com/rebeckerspecialties/wgpu[.]git\"")
+        string(REGEX MATCHALL "${_wgpu_git_pattern}\nrev = \"[0-9a-f]+\"" _wgpu_native_refs "${_wgpu_native_cargo_toml_patched}")
+        list(LENGTH _wgpu_native_refs _wgpu_native_ref_count)
+        if(NOT _wgpu_native_ref_count EQUAL 5)
+            message(FATAL_ERROR "Expected all five wgpu-native crates to use the renderer's wgpu repository.")
+        endif()
+        string(REGEX REPLACE "${_wgpu_git_pattern}\nrev = \"[0-9a-f]+\""
+            "${_wgpu_git_line}\nrev = \"${BABYLON_NATIVE_WGPU_SHADER_REV}\""
+            _wgpu_native_cargo_toml_patched "${_wgpu_native_cargo_toml_patched}")
         file(WRITE "${wgpu_native_rlib_SOURCE_DIR}/Cargo.toml" "${_wgpu_native_cargo_toml_patched}")
         unset(_wgpu_native_cargo_toml)
         unset(_wgpu_native_cargo_toml_after_crate_type)

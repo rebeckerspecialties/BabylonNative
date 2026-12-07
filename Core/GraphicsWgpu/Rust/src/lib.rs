@@ -5299,16 +5299,21 @@ mod upstream_wgpu_native {
                 return Err("NativeWebGPU device is not Vulkan-backed".to_string());
             };
 
-            Ok(super::BabylonWgpuVulkanBinding {
-                instance: hal_instance
-                    .shared_instance()
+            let instance = hal_instance.shared_instance();
+            let physical_device = hal_device.raw_physical_device();
+            let physical_properties = unsafe {
+                instance
                     .raw_instance()
-                    .handle()
-                    .as_raw(),
+                    .get_physical_device_properties(physical_device)
+            };
+            Ok(super::BabylonWgpuVulkanBinding {
+                instance: instance.raw_instance().handle().as_raw(),
                 physical_device: hal_device.raw_physical_device().as_raw(),
                 device: hal_device.raw_device().handle().as_raw(),
                 queue: hal_device.raw_queue().as_raw(),
-                api_version: hal_instance.shared_instance().instance_api_version(),
+                api_version: instance
+                    .instance_api_version()
+                    .min(physical_properties.api_version),
                 queue_family_index: hal_device.queue_family_index(),
                 queue_index: hal_device.queue_index(),
                 max_texture_dimension_2d: self.runtime.device.limits().max_texture_dimension_2d,

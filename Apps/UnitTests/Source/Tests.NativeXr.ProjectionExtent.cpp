@@ -28,6 +28,29 @@ TEST(NativeXrProjectionExtent, ClampsBeforeNarrowing)
     EXPECT_THROW(xr::ScaleProjectionExtent({1, 1}, {32, 32}, std::numeric_limits<double>::infinity()), std::invalid_argument);
 }
 
+TEST(NativeXrProjectionExtent, SupersamplesOnlyWhenBothDimensionsAndLimitsPermit)
+{
+    const auto supersampled = xr::PreferredProjectionExtent({2160, 2160}, {4096, 4096}, true);
+    EXPECT_EQ(supersampled.Width, 2560u);
+    EXPECT_EQ(supersampled.Height, 2560u);
+
+    const auto wide = xr::PreferredProjectionExtent({2732, 2200}, {4096, 4096}, true);
+    EXPECT_EQ(wide.Width, 2732u);
+    EXPECT_EQ(wide.Height, 2200u);
+
+    const auto tall = xr::PreferredProjectionExtent({2368, 2700}, {4096, 4096}, true);
+    EXPECT_EQ(tall.Width, 2368u);
+    EXPECT_EQ(tall.Height, 2700u);
+
+    const auto limited = xr::PreferredProjectionExtent({1920, 2160}, {2400, 4096}, true);
+    EXPECT_EQ(limited.Width, 1920u);
+    EXPECT_EQ(limited.Height, 2160u);
+
+    const auto legacy = xr::PreferredProjectionExtent({1216, 1344}, {4096, 4096}, false);
+    EXPECT_EQ(legacy.Width, 1216u);
+    EXPECT_EQ(legacy.Height, 1344u);
+}
+
 namespace
 {
     constexpr xr::ProjectionExtent Recommended{1216, 1344};
