@@ -57,13 +57,14 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   to the menu; the first log-stream round-trip attempt timed out.
   Portal's verified UMD built from both revisions with
   `BABYLONJS_SOURCE_REVISION` and `BABYLONJS_SOURCE_VERSION`; keep these in the
-  environment for packaging and receipt verification. The [unified CI run](https://github.com/rebeckerspecialties/webapp/actions/runs/47721546101)
-  builds Babylon.js `f82823a769` with the rebased Factotum overlays; it pins
+  environment for packaging and receipt verification. The [unified CI run](https://github.com/rebeckerspecialties/webapp/actions/runs/47723069952)
+  builds Babylon.js `30fa6cc3bb` with the rebased Factotum overlays, the current
+  retained-queue and hover PR heads, and the tested integration fixes. It pins
   BabylonNative `eab54eb4`, Samples `71fa34b7`, and wgpu `05363cae`. The
   staged wgpu-native bridge and renderer now resolve the same wgpu, wgpu-core,
   and Naga revisions in locked Cargo metadata. Check every packaged source
   receipt and installed APK hash before timing. The older Factotum timing below
-  does not use this integration.
+  does not use this integration. The `f82823a769` CI run is a control only.
 - Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
   simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
   Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
