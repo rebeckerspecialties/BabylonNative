@@ -57,11 +57,13 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   to the menu; the first log-stream round-trip attempt timed out.
   Portal's verified UMD built from both revisions with
   `BABYLONJS_SOURCE_REVISION` and `BABYLONJS_SOURCE_VERSION`; keep these in the
-  environment for packaging and receipt verification. Factotum's 9.38.0
-  packaged overlay still needs a semantic rebase, especially first-use
-  pipeline yielding and XR depth/clear behavior. Verify the SHA in all three
-  CI APKs before replacing the remaining offline controls. The Factotum
-  device timing below does not use the integration branch.
+  environment for packaging and receipt verification. The [unified CI run](https://github.com/rebeckerspecialties/webapp/actions/runs/47721546101)
+  builds Babylon.js `f82823a769` with the rebased Factotum overlays; it pins
+  BabylonNative `eab54eb4`, Samples `71fa34b7`, and wgpu `05363cae`. The
+  staged wgpu-native bridge and renderer now resolve the same wgpu, wgpu-core,
+  and Naga revisions in locked Cargo metadata. Check every packaged source
+  receipt and installed APK hash before timing. The older Factotum timing below
+  does not use this integration.
 - Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
   simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
   Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
@@ -101,6 +103,13 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   an acquired XR image before its release fence. Start Pico at the
   runtime-recommended eye extent; 2560x2560
   is a tested extent ceiling, not a proven performance target.
+- [wgpu fork #21](https://github.com/rebeckerspecialties/wgpu/pull/21) makes
+  the internal queue-submit transit encoder lazy. Pausing playback does not
+  remove the actual per-frame Vulkan recording, but an empty transit encoder
+  need not be opened. In two matched on-device Vulkan batches on Quest 1, the
+  eight-empty-encoder submission median fell from 141-144 to 53-54 us; the
+  real-color-transition control showed no repeatable win across both devices.
+  This candidate is separate from the unified CI baseline, with app A/B pending.
 - For AO, reuse scene depth and eligible normals instead of rerendering opaque
   geometry just for AO. Sample visibility on the GPU as the existing GT-VBAO
   shader does. Qualify two-eye depth/normal reprojection and portal stencil

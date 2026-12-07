@@ -29,6 +29,10 @@ condition variable is not time spent waiting for the compositor-order mutex.
 For physical Quest acceptance, use the [runtime handoff](Documentation/QuestRuntimeHandoff.md):
 verify both eyes and education playback separately from timed layer runs. Importing
 a decoder buffer is not a sampling test. Keep hosted simulator screenshots opt-in.
+For Pico and Quest shared-engine runs, check the Babylon.js source receipt and
+installed APK hash for each app before timing. On Pico enable `gprobe` before
+app launch, select the package once its process exists, and disable it before
+the uninstrumented control. Zero trace contexts is a failed capture.
 
 For Pico and Quest A/B runs, start with the
 [shared-engine and device receipts](Documentation/QuestRuntimeHandoff.md#pico-and-quest-shared-engine-retest).
