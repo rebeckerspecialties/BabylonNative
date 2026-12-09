@@ -6,20 +6,32 @@
     "UnitTests/JavaScript"
   ],
   "scripts": {
-    "getNightly": "node scripts/getNightly.js"
+    "getNightly": "node scripts/getNightly.js",
+    "test:babylonjs:bundle": "node --test scripts/testBabylonPublishedBundle.mjs scripts/testBabylonPostProcessOutput.mjs",
+    "test:babylonjs:uniforms": "node scripts/testBabylonSharedUniforms.mjs",
+    "test:portal:jsc-sampling": "node --test scripts/testNativeXrPortalJscSampling.mjs",
+    "test:babylonjs:optimizations": "node --test scripts/testBabylonAccessorInlining.mjs scripts/testBabylonBundleContract.mjs scripts/testBabylonConstantFolding.mjs scripts/testBabylonCommandEncoding.mjs scripts/testBabylonUniformLoop.mjs scripts/testLoopInvariantTransformer.mjs scripts/testBabylonPublishedBundle.mjs scripts/testBabylonSnapshotGroupClears.mjs scripts/testNativeXrPortalMovingBenchmark.mjs scripts/testNativeXrPortalSky.mjs",
+    "build:babylonjs:bundle": "node scripts/buildBabylonBundle.mjs --install",
+    "verify:babylonjs:bundle": "node scripts/verifyBabylonBundle.mjs",
+    "patch:babylonjs:check": "node scripts/applyBabylonJsPatchStack.js --check",
+    "patch:babylonjs:apply": "node scripts/applyBabylonJsPatchStack.js --apply"
   },
   "dependencies": {
     "@babylonjs/havok": "1.3.12",
-    "babylonjs": "^9.38.1",
-    "babylonjs-addons": "^9.38.1",
-    "babylonjs-gltf2interface": "^9.38.1",
-    "babylonjs-gui": "^9.38.1",
-    "babylonjs-loaders": "^9.38.1",
-    "babylonjs-materials": "^9.38.1",
-    "babylonjs-procedural-textures": "9.38.1",
-    "babylonjs-serializers": "^9.38.1",
+    "babylonjs": "9.36.0",
+    "babylonjs-addons": "9.36.0",
+    "babylonjs-gltf2interface": "9.36.0",
+    "babylonjs-gui": "9.36.0",
+    "babylonjs-loaders": "9.36.0",
+    "babylonjs-materials": "9.36.0",
+    "babylonjs-procedural-textures": "9.36.0",
+    "babylonjs-serializers": "9.36.0",
     "earcut": "^2.2.4",
     "jsc-android": "^241213.1.0",
     "v8-android": "^7.8.2"
+  },
+  "devDependencies": {
+    "parse5": "^7.3.0",
+    "typescript": "^5.9.3"
   }
 }
