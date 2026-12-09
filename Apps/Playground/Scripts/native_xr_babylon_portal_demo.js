@@ -1,6 +1,6 @@
 globalThis.__babylonUseWebGPU = true;
 // WebGPUEngine filters its requested features against the selected adapter before requesting the device.
-globalThis.__nativePlaygroundRequiredFeatures = Array.from(new Set([...(globalThis.__nativePlaygroundRequiredFeatures || []), "texture-compression-astc"]));
+globalThis.__nativePlaygroundRequiredFeatures = Array.from(new Set([...(globalThis.__nativePlaygroundRequiredFeatures || []), "texture-compression-astc", "view-instancing"]));
 
 function setNativeArPortalDefault(name, value) {
     if (typeof globalThis[name] === "undefined") {

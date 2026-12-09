@@ -8142,6 +8142,10 @@ mod upstream_wgpu_native {
             // Emit an unconditional GPU-side Vulkan color-attachment write-flush barrier for
             // every released OpenXR texture so tiled GPUs (Adreno 540 passthrough compositor)
             // flush GMEM writes to memory on the shared VkQueue with zero CPU wait.
+            let mut command_buffers: Vec<wgpu::CommandBuffer> = Vec::with_capacity(2);
+            command_buffers.push(encoder.finish());
+            // Use a dedicated raw-only HAL CommandEncoder for the Vulkan write-flush barrier:
+            // wgpu-core forbids mixing wgpu encoding API calls with as_hal_mut on the same encoder.
             #[cfg(target_os = "android")]
             {
                 let mut barrier_ids: Vec<u64> = Vec::with_capacity(texture_ids.len());
@@ -8150,36 +8154,49 @@ mod upstream_wgpu_native {
                         barrier_ids.push(id);
                     }
                 }
-                unsafe {
-                    encoder.as_hal_mut::<wgpu::hal::api::Vulkan, _, _>(|hal_enc| {
-                        let Some(hal_enc) = hal_enc else { return };
-                        use wgpu::hal::CommandEncoder as HalCommandEncoder;
-                        for id in &barrier_ids {
-                            let Some(resource) = self.resources.textures.get(id) else { continue };
-                            let Some(hal_tex) = resource.texture.as_hal::<wgpu::hal::api::Vulkan>() else { continue };
-                            let usage = if resource.format.is_depth_stencil_format() {
-                                depth_stencil_write_usage(resource.format)
-                            } else {
-                                wgpu::TextureUses::COLOR_TARGET
-                            };
-                            let barrier = wgpu::hal::TextureBarrier {
-                                texture: &*hal_tex,
-                                range: wgpu::ImageSubresourceRange {
-                                    aspect: wgpu::TextureAspect::All,
-                                    base_mip_level: 0,
-                                    mip_level_count: Some(1),
-                                    base_array_layer: 0,
-                                    array_layer_count: Some(resource.texture.depth_or_array_layers()),
-                                },
-                                usage: wgpu::hal::StateTransition { from: usage, to: usage },
-                                queue_family_ownership_transfer: None,
-                            };
-                            hal_enc.transition_textures(std::iter::once(barrier));
-                        }
-                    });
+                if !barrier_ids.is_empty() {
+                    let mut barrier_encoder =
+                        self.runtime
+                            .device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("NativeXR.vulkanReleaseBarrier"),
+                            });
+                    let mut emitted = false;
+                    unsafe {
+                        barrier_encoder.as_hal_mut::<wgpu::hal::api::Vulkan, _, _>(|hal_enc| {
+                            let Some(hal_enc) = hal_enc else { return };
+                            use wgpu::hal::CommandEncoder as HalCommandEncoder;
+                            for id in &barrier_ids {
+                                let Some(resource) = self.resources.textures.get(id) else { continue };
+                                let Some(hal_tex) = resource.texture.as_hal::<wgpu::hal::api::Vulkan>() else { continue };
+                                let usage = if resource.format.is_depth_stencil_format() {
+                                    depth_stencil_write_usage(resource.format)
+                                } else {
+                                    wgpu::TextureUses::COLOR_TARGET
+                                };
+                                let barrier = wgpu::hal::TextureBarrier {
+                                    texture: &*hal_tex,
+                                    range: wgpu::ImageSubresourceRange {
+                                        aspect: wgpu::TextureAspect::All,
+                                        base_mip_level: 0,
+                                        mip_level_count: Some(1),
+                                        base_array_layer: 0,
+                                        array_layer_count: Some(resource.texture.depth_or_array_layers()),
+                                    },
+                                    usage: wgpu::hal::StateTransition { from: usage, to: usage },
+                                    queue_family_ownership_transfer: None,
+                                };
+                                hal_enc.transition_textures(std::iter::once(barrier));
+                                emitted = true;
+                            }
+                        });
+                    }
+                    if emitted {
+                        command_buffers.push(barrier_encoder.finish());
+                    }
                 }
             }
-            let submission: Option<wgpu::SubmissionIndex> = self.runtime.queue.submit(Some(encoder.finish())).into();
+            let submission: Option<wgpu::SubmissionIndex> = self.runtime.queue.submit(command_buffers).into();
             let submission = submission.ok_or_else(|| "OpenXR image release commands were not submitted".to_owned())?;
             for id in texture_ids {
                 let texture = self.resources.textures.get_mut(id).unwrap();
@@ -10963,7 +10980,6 @@ mod upstream_wgpu_native {
             if cfg!(feature = "vulkan-pipeline-cache") && selected_adapter.get_info().backend == wgpu::Backend::Vulkan {
                 required_features |= supported_features & wgpu::Features::PIPELINE_CACHE;
             }
-            #[cfg(target_os = "android")]
             if limits.max_multiview_view_count >= 2 {
                 required_features |= supported_features & wgpu::Features::MULTIVIEW;
             }
