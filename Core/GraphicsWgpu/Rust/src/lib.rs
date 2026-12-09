@@ -963,6 +963,90 @@ pub extern "C" fn babylon_wgpu_native_get_vulkan_binding(
     })
 }
 
+#[repr(C, align(64))]
+pub struct BabylonWgpuTextureViewDesc {
+    label: *const c_char,
+    format: *const c_char,
+    dimension: u32,
+    aspect: u32,
+    base_mip_level: u32,
+    mip_level_count: u32,
+    base_array_layer: u32,
+    array_layer_count: u32,
+}
+
+#[repr(C, align(64))]
+pub struct BabylonWgpuColorAttachmentDesc {
+    view_id: u64,
+    resolve_target_id: u64,
+    clear_r: f64,
+    clear_g: f64,
+    clear_b: f64,
+    clear_a: f64,
+    load_op: u32,
+    store_op: u32,
+    depth_slice: u32,
+    has_depth_slice: u32,
+}
+
+#[repr(C, align(64))]
+pub struct BabylonWgpuDepthStencilAttachmentDesc {
+    view_id: u64,
+    depth_clear_value: f32,
+    depth_load_op: u32,
+    depth_store_op: u32,
+    stencil_clear_value: u32,
+    stencil_load_op: u32,
+    stencil_store_op: u32,
+    depth_read_only: u32,
+    stencil_read_only: u32,
+}
+
+#[repr(C, align(64))]
+pub struct BabylonWgpuRenderPassDesc {
+    label: *const c_char,
+    color_attachments: *const BabylonWgpuColorAttachmentDesc,
+    depth_stencil_attachment: *const BabylonWgpuDepthStencilAttachmentDesc,
+    timestamp_query_set_id: u64,
+    color_attachment_count: u32,
+    view_count: u32,
+    multiview_mask: u32,
+    timestamp_beginning_index: u32,
+    timestamp_end_index: u32,
+}
+
+#[repr(C, align(64))]
+pub struct BabylonWgpuComputePassDesc {
+    label: *const c_char,
+    timestamp_query_set_id: u64,
+    timestamp_beginning_index: u32,
+    timestamp_end_index: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<BabylonWgpuTextureViewDesc>() == 64);
+const _: () = assert!(std::mem::size_of::<BabylonWgpuColorAttachmentDesc>() == 64);
+const _: () = assert!(std::mem::size_of::<BabylonWgpuDepthStencilAttachmentDesc>() == 64);
+const _: () = assert!(std::mem::size_of::<BabylonWgpuRenderPassDesc>() == 64);
+const _: () = assert!(std::mem::size_of::<BabylonWgpuComputePassDesc>() == 64);
+
+static PRE_SUBMIT_HOOK: std::sync::atomic::AtomicPtr<c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_set_pre_submit_hook(hook: Option<extern "C" fn()>) {
+    let ptr = hook.map_or(std::ptr::null_mut(), |f| f as *mut c_void);
+    PRE_SUBMIT_HOOK.store(ptr, std::sync::atomic::Ordering::Release);
+}
+
+#[inline]
+fn invoke_pre_submit_hook() {
+    let ptr = PRE_SUBMIT_HOOK.load(std::sync::atomic::Ordering::Acquire);
+    if !ptr.is_null() {
+        let f: extern "C" fn() = unsafe { std::mem::transmute(ptr) };
+        f();
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn babylon_wgpu_native_create_texture_view(
     texture_id: u64,
@@ -970,6 +1054,21 @@ pub extern "C" fn babylon_wgpu_native_create_texture_view(
 ) -> u64 {
     run_with_active_backend("GPUTexture.createView", 0, |backend| {
         backend.create_texture_view(texture_id, read_optional_c_string(descriptor_json)?)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_create_texture_view_v2(
+    texture_id: u64,
+    descriptor: *const BabylonWgpuTextureViewDesc,
+) -> u64 {
+    run_with_active_backend("GPUTexture.createView", 0, |backend| {
+        let desc = if descriptor.is_null() {
+            None
+        } else {
+            Some(unsafe { &*descriptor })
+        };
+        backend.create_texture_view_v2(texture_id, desc)
     })
 }
 
@@ -1194,6 +1293,19 @@ pub extern "C" fn babylon_wgpu_native_command_encoder_begin_render_pass(
 }
 
 #[no_mangle]
+pub extern "C" fn babylon_wgpu_native_command_encoder_begin_render_pass_v2(
+    encoder_id: u64,
+    descriptor: *const BabylonWgpuRenderPassDesc,
+) -> u64 {
+    run_with_active_backend("GPUCommandEncoder.beginRenderPass", 0, |backend| {
+        if descriptor.is_null() {
+            return Err("GPURenderPassDescriptor was null".to_string());
+        }
+        backend.command_encoder_begin_render_pass_v2(encoder_id, unsafe { &*descriptor })
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn babylon_wgpu_native_command_encoder_begin_compute_pass(
     encoder_id: u64,
     descriptor_json: *const c_char,
@@ -1203,6 +1315,21 @@ pub extern "C" fn babylon_wgpu_native_command_encoder_begin_compute_pass(
             encoder_id,
             read_c_string(descriptor_json, "GPUComputePassDescriptor")?,
         )
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_command_encoder_begin_compute_pass_v2(
+    encoder_id: u64,
+    descriptor: *const BabylonWgpuComputePassDesc,
+) -> u64 {
+    run_with_active_backend("GPUCommandEncoder.beginComputePass", 0, |backend| {
+        let desc = if descriptor.is_null() {
+            None
+        } else {
+            Some(unsafe { &*descriptor })
+        };
+        backend.command_encoder_begin_compute_pass_v2(encoder_id, desc)
     })
 }
 
@@ -1882,6 +2009,14 @@ pub extern "C" fn babylon_wgpu_native_queue_submit(
             unsafe { std::slice::from_raw_parts(command_buffer_ids, command_buffer_count) }
         };
         backend.queue_submit(ids)?;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_maintain() -> bool {
+    run_with_active_backend("GPUDevice.maintain", false, |backend| {
+        backend.maintain();
         Ok(true)
     })
 }
@@ -2824,13 +2959,53 @@ mod upstream_wgpu_native {
         vertex_buffer_slot_map: Option<Vec<(u32, u32)>>,
     }
 
-    // Private XR renderer specialization. This does not advertise a draft WebGPU feature.
+    fn xr_view_mask_from_counts(
+        view_count: u32,
+        multiview_mask: u32,
+        device: &wgpu::Device,
+    ) -> Result<Option<std::num::NonZeroU32>, String> {
+        let mask = if multiview_mask != 0 {
+            multiview_mask
+        } else if view_count <= 1 {
+            return Ok(None);
+        } else if view_count <= 31 {
+            (1u32 << view_count) - 1
+        } else {
+            return Err(format!("Unsupported multiview viewCount ({view_count})"));
+        };
+        let highest_view = 32 - mask.leading_zeros();
+        if highest_view <= 1 {
+            return Ok(None);
+        }
+        if device.features().contains(wgpu::Features::MULTIVIEW)
+            && device.limits().max_multiview_view_count >= highest_view
+        {
+            Ok(std::num::NonZeroU32::new(mask))
+        } else {
+            Err(format!(
+                "Multiview requires supported view-instancing (requested views={highest_view}, mask=0x{mask:x})"
+            ))
+        }
+    }
+
+    // Supports draft WebGPU view-instancing (`viewCount` / `multiviewMask` / `viewMask`)
+    // as well as legacy `_xrViewCount`.
     fn xr_view_mask(descriptor: &Value, device: &wgpu::Device) -> Result<Option<std::num::NonZeroU32>, String> {
-        match descriptor.get("_xrViewCount").map(Value::as_u64) {
-            None | Some(Some(1)) => Ok(None),
-            Some(Some(2)) if device.features().contains(wgpu::Features::MULTIVIEW)
-                && device.limits().max_multiview_view_count >= 2 => Ok(std::num::NonZeroU32::new(3)),
-            _ => Err("XR render target requires supported view count (1 or 2)".into()),
+        if let Some(raw_mask) = descriptor
+            .get("multiviewMask")
+            .or_else(|| descriptor.get("viewMask"))
+            .and_then(Value::as_u64)
+        {
+            return xr_view_mask_from_counts(0, raw_mask.min(u64::from(u32::MAX)) as u32, device);
+        }
+        match descriptor
+            .get("viewCount")
+            .or_else(|| descriptor.get("_xrViewCount"))
+            .map(Value::as_u64)
+        {
+            None | Some(Some(0)) | Some(Some(1)) => Ok(None),
+            Some(Some(count)) if count <= 31 => xr_view_mask_from_counts(count as u32, 0, device),
+            _ => Err("XR render target requires supported view count (1..=maxViewCount)".into()),
         }
     }
 
@@ -5425,6 +5600,106 @@ mod upstream_wgpu_native {
             Ok(id)
         }
 
+        pub fn create_texture_view_v2(
+            &mut self,
+            texture_id: u64,
+            descriptor: Option<&super::BabylonWgpuTextureViewDesc>,
+        ) -> Result<u64, String> {
+            let texture = self
+                .resources
+                .textures
+                .get(&texture_id)
+                .ok_or_else(|| format!("GPUTexture {texture_id} was not found"))?;
+            let (label, format, dimension, aspect, base_mip_level, mip_level_count, base_array_layer, array_layer_count) =
+                if let Some(desc) = descriptor {
+                    let label = if desc.label.is_null() {
+                        None
+                    } else {
+                        Some(super::read_optional_c_string(desc.label)?)
+                    };
+                    let format = if desc.format.is_null() {
+                        None
+                    } else {
+                        let s = super::read_optional_c_string(desc.format)?;
+                        if s.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                map_texture_format(s)
+                                    .ok_or_else(|| format!("unsupported GPUTextureView format '{s}'"))?,
+                            )
+                        }
+                    };
+                    let dimension = match desc.dimension {
+                        1 => Some(wgpu::TextureViewDimension::D1),
+                        2 => Some(wgpu::TextureViewDimension::D2),
+                        3 => Some(wgpu::TextureViewDimension::D2Array),
+                        4 => Some(wgpu::TextureViewDimension::Cube),
+                        5 => Some(wgpu::TextureViewDimension::CubeArray),
+                        6 => Some(wgpu::TextureViewDimension::D3),
+                        _ => Some(default_texture_view_dimension(texture)),
+                    };
+                    let aspect = match desc.aspect {
+                        1 => wgpu::TextureAspect::StencilOnly,
+                        2 => wgpu::TextureAspect::DepthOnly,
+                        _ => wgpu::TextureAspect::All,
+                    };
+                    (
+                        label.filter(|s| !s.is_empty()),
+                        format,
+                        dimension,
+                        aspect,
+                        desc.base_mip_level,
+                        if desc.mip_level_count == 0 { None } else { Some(desc.mip_level_count) },
+                        desc.base_array_layer,
+                        if desc.array_layer_count == 0 { None } else { Some(desc.array_layer_count) },
+                    )
+                } else {
+                    (
+                        None,
+                        None,
+                        Some(default_texture_view_dimension(texture)),
+                        wgpu::TextureAspect::All,
+                        0,
+                        None,
+                        0,
+                        None,
+                    )
+                };
+            let width = texture.width.checked_shr(base_mip_level).unwrap_or(0).max(1);
+            let height = texture.height.checked_shr(base_mip_level).unwrap_or(0).max(1);
+            let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+                label,
+                format,
+                dimension,
+                usage: None,
+                aspect,
+                base_mip_level,
+                mip_level_count,
+                base_array_layer,
+                array_layer_count,
+                swizzle: wgpu::TextureComponentSwizzle::default(),
+            });
+            let view_format = format.unwrap_or(texture.format);
+            let id = self.resources.next();
+            if crate::xr_depth_textures().lock().unwrap().contains(&texture_id) {
+                crate::xr_depth_views().lock().unwrap().insert(id);
+            }
+            self.resources.texture_views.insert(
+                id,
+                TextureViewResource {
+                    #[cfg(target_os = "android")]
+                    base_array_layer,
+                    format: view_format,
+                    texture_id,
+                    view,
+                    width,
+                    height,
+                },
+            );
+            Ok(id)
+        }
+
         pub fn create_sampler(&mut self, descriptor_json: &str) -> Result<u64, String> {
             let descriptor = parse_json(descriptor_json)?;
             let sampler = self
@@ -6345,6 +6620,259 @@ mod upstream_wgpu_native {
             Ok(id)
         }
 
+        pub fn command_encoder_begin_render_pass_v2(
+            &mut self,
+            encoder_id: u64,
+            desc: &super::BabylonWgpuRenderPassDesc,
+        ) -> Result<u64, String> {
+            if !self.resources.command_encoders.contains_key(&encoder_id) {
+                return Err(format!("GPUCommandEncoder {encoder_id} was not found"));
+            }
+            let count = desc.color_attachment_count as usize;
+            let raw_colors = if count == 0 {
+                &[]
+            } else {
+                if desc.color_attachments.is_null() {
+                    return Err("GPURenderPassDescriptor color_attachments was null".to_string());
+                }
+                unsafe { std::slice::from_raw_parts(desc.color_attachments, count) }
+            };
+            let mut color_attachments = Vec::with_capacity(count);
+            for att in raw_colors {
+                if att.view_id == 0 {
+                    color_attachments.push(None);
+                    continue;
+                }
+                let view = self
+                    .resources
+                    .texture_views
+                    .get(&att.view_id)
+                    .ok_or_else(|| format!("GPUTextureView {} was not found", att.view_id))?;
+                let resolve_view_entry = if att.resolve_target_id != 0 {
+                    Some(
+                        self.resources
+                            .texture_views
+                            .get(&att.resolve_target_id)
+                            .ok_or_else(|| format!("GPUTextureView {} was not found", att.resolve_target_id))?,
+                    )
+                } else {
+                    None
+                };
+                let resolve_target = resolve_view_entry.map(|v| v.view.clone());
+                let load = if att.load_op == 2 {
+                    wgpu::LoadOp::Clear(wgpu::Color {
+                        r: att.clear_r,
+                        g: att.clear_g,
+                        b: att.clear_b,
+                        a: att.clear_a,
+                    })
+                } else {
+                    wgpu::LoadOp::Load
+                };
+                let store = if att.store_op == 2 {
+                    wgpu::StoreOp::Discard
+                } else {
+                    wgpu::StoreOp::Store
+                };
+                let view_texture_id = view.texture_id;
+                let view_format = view.format;
+                let view_width = view.width;
+                let view_height = view.height;
+                let view_handle = view.view.clone();
+                #[cfg(target_os = "android")]
+                let (output_layer, output_texture_id) = {
+                    let out = resolve_view_entry.unwrap_or(view);
+                    (out.base_array_layer, out.texture_id)
+                };
+                if store == wgpu::StoreOp::Discard {
+                    if let Some(texture) = self.resources.textures.get_mut(&view_texture_id) {
+                        texture.xr_release = XrReleaseState::MayDiscard;
+                    }
+                }
+                color_attachments.push(Some(ColorAttachmentCommand {
+                    #[cfg(target_os = "android")]
+                    output_layer,
+                    format: view_format,
+                    #[cfg(target_os = "android")]
+                    output_texture_id,
+                    view: view_handle,
+                    depth_slice: if att.has_depth_slice != 0 { Some(att.depth_slice) } else { None },
+                    resolve_target,
+                    load,
+                    store,
+                    width: view_width,
+                    height: view_height,
+                }));
+            }
+
+            let depth_stencil_attachment = if desc.depth_stencil_attachment.is_null() {
+                None
+            } else {
+                let d = unsafe { &*desc.depth_stencil_attachment };
+                if d.view_id == 0 {
+                    None
+                } else {
+                    let view = self
+                        .resources
+                        .texture_views
+                        .get(&d.view_id)
+                        .ok_or_else(|| format!("GPUTextureView {} was not found", d.view_id))?;
+                    let depth_ops = if d.depth_load_op != 0 {
+                        Some(wgpu::Operations {
+                            load: if d.depth_load_op == 2 {
+                                wgpu::LoadOp::Clear(d.depth_clear_value)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: if d.depth_store_op == 2 {
+                                wgpu::StoreOp::Discard
+                            } else {
+                                wgpu::StoreOp::Store
+                            },
+                        })
+                    } else {
+                        None
+                    };
+                    let stencil_ops = if d.stencil_load_op != 0 {
+                        Some(wgpu::Operations {
+                            load: if d.stencil_load_op == 2 {
+                                wgpu::LoadOp::Clear(d.stencil_clear_value)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: if d.stencil_store_op == 2 {
+                                wgpu::StoreOp::Discard
+                            } else {
+                                wgpu::StoreOp::Store
+                            },
+                        })
+                    } else {
+                        None
+                    };
+                    if crate::xr_depth_views().lock().unwrap().contains(&d.view_id) {
+                        let key = format!(
+                            "depth {} / stencil {}",
+                            crate::describe_ops(&depth_ops),
+                            crate::describe_ops(&stencil_ops)
+                        );
+                        if crate::xr_depth_ops_seen().lock().unwrap().insert(key.clone()) {
+                            eprintln!("NativeWebGPU XR depth attachment ops first seen: {key}");
+                        }
+                    }
+                    Some(DepthStencilAttachmentCommand {
+                        #[cfg(target_os = "android")]
+                        output: (view.texture_id, view.base_array_layer),
+                        view: view.view.clone(),
+                        depth_ops,
+                        stencil_ops,
+                        width: view.width,
+                        height: view.height,
+                    })
+                }
+            };
+
+            let timestamps = if desc.timestamp_query_set_id != 0 {
+                let query_set = self
+                    .resources
+                    .query_sets
+                    .get(&desc.timestamp_query_set_id)
+                    .ok_or("timestampWrites requires a live GPUQuerySet")?;
+                Some(PassTimestamps {
+                    query_set: query_set.clone(),
+                    begin: if desc.timestamp_beginning_index == u32::MAX {
+                        None
+                    } else {
+                        Some(desc.timestamp_beginning_index)
+                    },
+                    end: if desc.timestamp_end_index == u32::MAX {
+                        None
+                    } else {
+                        Some(desc.timestamp_end_index)
+                    },
+                })
+            } else {
+                None
+            };
+            let label = if desc.label.is_null() {
+                None
+            } else {
+                let s = super::read_optional_c_string(desc.label)?;
+                if s.is_empty() { None } else { Some(s.to_owned()) }
+            };
+            let descriptor = RenderPassDescriptorCommand {
+                multiview_mask: xr_view_mask_from_counts(desc.view_count, desc.multiview_mask, &self.runtime.device)?,
+                timestamps,
+                label,
+                color_attachments,
+                depth_stencil_attachment,
+            };
+            let id = self.resources.next();
+            self.resources.render_passes.insert(
+                id,
+                RenderPassResource {
+                    encoder_id,
+                    descriptor,
+                    commands: Vec::new(),
+                    ended: false,
+                },
+            );
+            Ok(id)
+        }
+
+        pub fn command_encoder_begin_compute_pass_v2(
+            &mut self,
+            encoder_id: u64,
+            desc: Option<&super::BabylonWgpuComputePassDesc>,
+        ) -> Result<u64, String> {
+            if !self.resources.command_encoders.contains_key(&encoder_id) {
+                return Err(format!("GPUCommandEncoder {encoder_id} was not found"));
+            }
+            let (label, timestamps) = if let Some(d) = desc {
+                let label = if d.label.is_null() {
+                    None
+                } else {
+                    let s = super::read_optional_c_string(d.label)?;
+                    if s.is_empty() { None } else { Some(s.to_owned()) }
+                };
+                let timestamps = if d.timestamp_query_set_id != 0 {
+                    let query_set = self
+                        .resources
+                        .query_sets
+                        .get(&d.timestamp_query_set_id)
+                        .ok_or("timestampWrites requires a live GPUQuerySet")?;
+                    Some(PassTimestamps {
+                        query_set: query_set.clone(),
+                        begin: if d.timestamp_beginning_index == u32::MAX {
+                            None
+                        } else {
+                            Some(d.timestamp_beginning_index)
+                        },
+                        end: if d.timestamp_end_index == u32::MAX {
+                            None
+                        } else {
+                            Some(d.timestamp_end_index)
+                        },
+                    })
+                } else {
+                    None
+                };
+                (label, timestamps)
+            } else {
+                (None, None)
+            };
+            let id = self.resources.next();
+            self.resources.compute_passes.insert(
+                id,
+                ComputePassResource {
+                    timestamps,
+                    encoder_id,
+                    label,
+                    commands: Vec::new(),
+                },
+            );
+            Ok(id)
+        }
+
         pub fn render_pass_set_pipeline(
             &mut self,
             pass_id: u64,
@@ -6922,7 +7450,7 @@ mod upstream_wgpu_native {
             for command in &encoder.commands {
                 #[cfg(target_os = "android")]
                 if let (Some(writes), EncoderCommand::RenderPass { descriptor, commands }) = (&mut warp, command) {
-                    let views = descriptor.multiview_mask.map_or(1, |mask| mask.get());
+                    let views = descriptor.multiview_mask.map_or(1, |mask| mask.get().count_ones());
                     let draw = commands.iter().any(|op| matches!(op, RenderPassCommand::ExecuteBundles { draws: true, .. }
                         | RenderPassCommand::Draw { .. } | RenderPassCommand::DrawIndexed { .. }
                         | RenderPassCommand::DrawIndirect { .. } | RenderPassCommand::DrawIndexedIndirect { .. }
@@ -7463,9 +7991,9 @@ mod upstream_wgpu_native {
         }
 
         pub fn queue_submit(&mut self, command_buffer_ids: &[u64]) -> Result<(), String> {
+            super::invoke_pre_submit_hook();
             if command_buffer_ids.is_empty() {
                 self.submit_pending_buffer_writes("empty submit");
-                let _ = self.runtime.device.poll(wgpu::PollType::Poll);
                 return Ok(());
             }
 
@@ -7504,8 +8032,11 @@ mod upstream_wgpu_native {
                 self.staging_belt.recall();
             }
             self.current_surface_frame_submitted = true;
-            let _ = self.runtime.device.poll(wgpu::PollType::Poll);
             Ok(())
+        }
+
+        pub fn maintain(&mut self) {
+            let _ = self.runtime.device.poll(wgpu::PollType::Poll);
         }
 
         pub fn queue_wait_submitted_work(&mut self) -> Result<(), String> {
@@ -7608,6 +8139,46 @@ mod upstream_wgpu_native {
             }
             #[cfg(target_os = "android")]
             self.eye_timer.finish(&self.runtime.device, &self.runtime.queue, &mut encoder);
+            // Emit an unconditional GPU-side Vulkan color-attachment write-flush barrier for
+            // every released OpenXR texture so tiled GPUs (Adreno 540 passthrough compositor)
+            // flush GMEM writes to memory on the shared VkQueue with zero CPU wait.
+            #[cfg(target_os = "android")]
+            {
+                let mut barrier_ids: Vec<u64> = Vec::with_capacity(texture_ids.len());
+                for &id in texture_ids {
+                    if !barrier_ids.contains(&id) {
+                        barrier_ids.push(id);
+                    }
+                }
+                unsafe {
+                    encoder.as_hal_mut::<wgpu::hal::api::Vulkan, _, _>(|hal_enc| {
+                        let Some(hal_enc) = hal_enc else { return };
+                        use wgpu::hal::CommandEncoder as HalCommandEncoder;
+                        for id in &barrier_ids {
+                            let Some(resource) = self.resources.textures.get(id) else { continue };
+                            let Some(hal_tex) = resource.texture.as_hal::<wgpu::hal::api::Vulkan>() else { continue };
+                            let usage = if resource.format.is_depth_stencil_format() {
+                                depth_stencil_write_usage(resource.format)
+                            } else {
+                                wgpu::TextureUses::COLOR_TARGET
+                            };
+                            let barrier = wgpu::hal::TextureBarrier {
+                                texture: &*hal_tex,
+                                range: wgpu::ImageSubresourceRange {
+                                    aspect: wgpu::TextureAspect::All,
+                                    base_mip_level: 0,
+                                    mip_level_count: Some(1),
+                                    base_array_layer: 0,
+                                    array_layer_count: Some(resource.texture.depth_or_array_layers()),
+                                },
+                                usage: wgpu::hal::StateTransition { from: usage, to: usage },
+                                queue_family_ownership_transfer: None,
+                            };
+                            hal_enc.transition_textures(std::iter::once(barrier));
+                        }
+                    });
+                }
+            }
             let submission: Option<wgpu::SubmissionIndex> = self.runtime.queue.submit(Some(encoder.finish())).into();
             let submission = submission.ok_or_else(|| "OpenXR image release commands were not submitted".to_owned())?;
             for id in texture_ids {

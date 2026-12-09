@@ -17,8 +17,7 @@
 #include <sstream>
 #include "NativeXrImpl.h"
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
-#include <cstring>
-#include <sys/system_properties.h>
+#include <mutex>
 #include <time.h>
 #endif
 
@@ -26,6 +25,29 @@ namespace Babylon
 {
     namespace
     {
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+        std::mutex g_activeOpenXrSessionMutex{};
+        xr::System::Session* g_activeOpenXrSession{nullptr};
+
+        void PreSubmitWaitOpenXrSwapchain()
+        {
+            std::lock_guard lock{g_activeOpenXrSessionMutex};
+            if (g_activeOpenXrSession != nullptr)
+            {
+                g_activeOpenXrSession->WaitForAcquiredSwapchainImages();
+            }
+        }
+
+        void CleanupOpenXrSessionHooks()
+        {
+            babylon_wgpu_native_set_pre_submit_hook(nullptr);
+            {
+                std::lock_guard lock{g_activeOpenXrSessionMutex};
+                g_activeOpenXrSession = nullptr;
+            }
+            babylon_wgpu_resume_window_presentation();
+        }
+#endif
         constexpr uint32_t WEBGPU_TEXTURE_USAGE_TEXTURE_BINDING{0x04};
         constexpr uint32_t WEBGPU_TEXTURE_USAGE_RENDER_ATTACHMENT{0x10};
 
@@ -361,18 +383,22 @@ namespace Babylon
                             if (immersiveAr)
                             {
                                 session->EnableImmersiveAr();
-                                // The original Quest passthrough compositor can display an unfinished right eye.
-                                char product[PROP_VALUE_MAX]{};
-                                __system_property_get("ro.product.device", product);
-                                m_sessionState->WaitForProjectionRelease = std::strcmp(product, "monterey") == 0;
                             }
+                            // GPU-side Vulkan barrier in prepare_openxr_textures_for_release flushes
+                            // tiled color writes on the shared VkQueue without CPU-side blocking.
+                            m_sessionState->WaitForProjectionRelease = false;
 #else
                             static_cast<void>(immersiveAr);
 #endif
                             m_sessionState->Session = std::move(session);
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+                            {
+                                std::lock_guard hookLock{g_activeOpenXrSessionMutex};
+                                g_activeOpenXrSession = m_sessionState->Session.get();
+                            }
+                            babylon_wgpu_native_set_pre_submit_hook(&PreSubmitWaitOpenXrSwapchain);
                             babylon_wgpu_suspend_window_presentation();
-                            m_sessionState->ResumeWindowPresentation.emplace(&babylon_wgpu_resume_window_presentation);
+                            m_sessionState->ResumeWindowPresentation.emplace(&CleanupOpenXrSessionHooks);
 #endif
                             NotifySessionStateChanged(true);
                         });
@@ -938,6 +964,9 @@ namespace Babylon
             m_sessionState->Frame->Render();
             m_sessionState->Frame.reset();
             m_sessionState->FrameColorTextureIds.clear();
+            // Run wgpu device maintenance (command encoder reset, staging belt reclaim)
+            // after xrEndFrame so it stays off the frame-submission critical path.
+            babylon_wgpu_native_maintain();
         }
     } // Plugins
 } // Babylon

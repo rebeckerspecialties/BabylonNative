@@ -1,6 +1,7 @@
 #include <XR.h>
 #include "ProjectionExtent.h"
 #include <cstdlib>
+#include <mutex>
 
 #include <AndroidExtensions/Globals.h>
 
@@ -468,8 +469,11 @@ namespace xr
             uint32_t Height{};
             uint32_t ImageIndex{};
             bool ImageAcquired{};
+            bool ImageWaited{};
             ProjectionExtent MaxApplicationExtent{};
         };
+
+        std::mutex SwapchainWaitMutex{};
 
         Impl(System::Impl& system, const VulkanGraphicsBinding& graphicsBinding)
             : System{system}
@@ -1130,13 +1134,13 @@ namespace xr
                             &acquireInfo,
                             &viewSwapchain.ImageIndex),
                         "xrAcquireSwapchainImage");
-                    auto imageWaitInfo =
-                        MakeXr<XrSwapchainImageWaitInfo>(XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
-                    imageWaitInfo.timeout = XR_INFINITE_DURATION;
-                    CheckXr(
-                        xrWaitSwapchainImage(viewSwapchain.Handle, &imageWaitInfo),
-                        "xrWaitSwapchainImage");
-                    viewSwapchain.ImageAcquired = true;
+                    {
+                        // Defer xrWaitSwapchainImage until just before GPU queue submission so JS
+                        // simulation, culling, and command encoding overlap with prior GPU work.
+                        std::lock_guard lock{SwapchainWaitMutex};
+                        viewSwapchain.ImageAcquired = true;
+                        viewSwapchain.ImageWaited = false;
+                    }
                 }
             }
 
@@ -1197,6 +1201,24 @@ namespace xr
             return std::make_unique<Session::Frame>(*this);
         }
 
+        void WaitForAcquiredSwapchainImages()
+        {
+            std::lock_guard lock{SwapchainWaitMutex};
+            for (auto& viewSwapchain : ViewSwapchains)
+            {
+                if (viewSwapchain.ImageAcquired && !viewSwapchain.ImageWaited)
+                {
+                    auto imageWaitInfo =
+                        MakeXr<XrSwapchainImageWaitInfo>(XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
+                    imageWaitInfo.timeout = XR_INFINITE_DURATION;
+                    CheckXr(
+                        xrWaitSwapchainImage(viewSwapchain.Handle, &imageWaitInfo),
+                        "xrWaitSwapchainImage");
+                    viewSwapchain.ImageWaited = true;
+                }
+            }
+        }
+
         void EndFrame(bool renderLayer)
         {
             if (!FrameBegun)
@@ -1246,6 +1268,7 @@ namespace xr
                 projection = &projectionLayer;
             }
 
+            WaitForAcquiredSwapchainImages();
             for (auto& viewSwapchain : ViewSwapchains)
             {
                 if (viewSwapchain.ImageAcquired)
@@ -1255,7 +1278,9 @@ namespace xr
                     CheckXr(
                         xrReleaseSwapchainImage(viewSwapchain.Handle, &releaseInfo),
                         "xrReleaseSwapchainImage");
+                    std::lock_guard lock{SwapchainWaitMutex};
                     viewSwapchain.ImageAcquired = false;
+                    viewSwapchain.ImageWaited = false;
                 }
             }
 
@@ -1482,6 +1507,11 @@ namespace xr
     void System::Session::SetProjectionScale(double scale)
     {
         m_impl->ProjectionScale.store(scale);
+    }
+
+    void System::Session::WaitForAcquiredSwapchainImages()
+    {
+        m_impl->WaitForAcquiredSwapchainImages();
     }
 
     bool System::Session::SupportsLayer(LayerShape shape) const

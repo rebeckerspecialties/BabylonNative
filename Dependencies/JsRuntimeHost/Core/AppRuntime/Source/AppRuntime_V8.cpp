@@ -82,8 +82,15 @@ namespace Babylon
                 return *m_platform;
             }
 
+            v8::ArrayBuffer::Allocator* SharedArrayBufferAllocator()
+            {
+                return m_arrayBufferAllocator.get();
+            }
+
         private:
             std::unique_ptr<Internal::V8Platform> m_platform;
+            std::unique_ptr<v8::ArrayBuffer::Allocator> m_arrayBufferAllocator{
+                v8::ArrayBuffer::Allocator::NewDefaultAllocator()};
 
             static std::unique_ptr<Module> s_module;
         };
@@ -97,7 +104,7 @@ namespace Babylon
         auto& platform = Module::Instance().Platform();
 
         v8::Isolate::CreateParams create_params;
-        create_params.array_buffer_allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
+        create_params.array_buffer_allocator = Module::Instance().SharedArrayBufferAllocator();
         v8::Isolate* isolate = v8::Isolate::Allocate();
         // Initialization can post foreground work, so register before it starts.
         platform.RegisterHost(isolate, *this, GetDelayedTaskScheduler());

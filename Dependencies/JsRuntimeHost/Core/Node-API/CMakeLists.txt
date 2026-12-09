@@ -61,7 +61,8 @@ if(NAPI_BUILD_ABI)
             "Source/js_native_api_quickjs.cc"
             "Source/js_native_api_quickjs.h"
             "Source/js_native_api_shared.cc"
-            "Source/js_native_api_shared.h")
+            "Source/js_native_api_shared.h"
+            "Source/structured_clone_napi.cc")
         set(LINK_LIBRARIES ${LINK_LIBRARIES} PUBLIC qjs)
     elseif(NAPI_JAVASCRIPT_ENGINE STREQUAL "Chakra")
         set(SOURCES ${SOURCES}
@@ -69,7 +70,8 @@ if(NAPI_BUILD_ABI)
             "Source/js_native_api_chakra.cc"
             "Source/js_native_api_chakra.h"
             "Source/js_native_api_shared.cc"
-            "Source/js_native_api_shared.h")
+            "Source/js_native_api_shared.h"
+            "Source/structured_clone_napi.cc")
 
         set(LINK_LIBRARIES ${LINK_LIBRARIES}
             INTERFACE "chakrart.lib")
@@ -79,7 +81,8 @@ if(NAPI_BUILD_ABI)
             "Source/js_native_api_javascriptcore.cc"
             "Source/js_native_api_javascriptcore.h"
             "Source/js_native_api_shared.cc"
-            "Source/js_native_api_shared.h")
+            "Source/js_native_api_shared.h"
+            "Source/structured_clone_napi.cc")
 
         if(ANDROID)
             set(V8_PACKAGE_NAME "jsc-android")
@@ -120,7 +123,8 @@ if(NAPI_BUILD_ABI)
             "Source/env_v8.cc"
             "Source/js_native_api_v8.cc"
             "Source/js_native_api_v8.h"
-            "Source/js_native_api_v8_internals.h")
+            "Source/js_native_api_v8_internals.h"
+            "Source/structured_clone_v8.cc")
 
         if(ANDROID)
             set(NAPI_ANDROID_V8_INTL_ROOT "" CACHE PATH "Optional unpacked Intl-enabled Android V8 distribution")
@@ -223,7 +227,8 @@ if(NAPI_BUILD_ABI)
         # `Eval` helpers to Hermes's `hermes_napi_create_env` /
         # `hermes_run_script` APIs.
         set(SOURCES ${SOURCES}
-            "Source/env_hermes.cc")
+            "Source/env_hermes.cc"
+            "Source/structured_clone_napi.cc")
 
         if(NOT TARGET hermesNapi)
             message(FATAL_ERROR "NAPI_JAVASCRIPT_ENGINE=Hermes requires the hermesNapi target. \

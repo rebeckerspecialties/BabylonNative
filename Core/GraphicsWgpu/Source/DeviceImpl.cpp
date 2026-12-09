@@ -590,6 +590,7 @@ namespace Babylon::Graphics
         if (wgpu)
         {
             wgpu->Render();
+            babylon_wgpu_native_maintain();
         }
 
         m_afterRenderDispatcher.tick(*cancellationSource);

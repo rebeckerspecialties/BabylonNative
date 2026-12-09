@@ -479,6 +479,7 @@ namespace xr
             TextureFormat GetColorTextureFormat() const;
 #if defined(BABYLON_NATIVE_XR_OPENXR) && defined(__ANDROID__)
             void SetProjectionScale(double scale);
+            void WaitForAcquiredSwapchainImages();
             bool SupportsLayer(LayerShape shape) const;
             uint32_t MaxLayerCount() const;
             uint64_t CreateLayer(LayerShape shape, uint32_t width, uint32_t height, LayerLayout layout);

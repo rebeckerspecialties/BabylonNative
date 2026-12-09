@@ -62,6 +62,104 @@ struct BabylonWgpuBindGroupEntry final
     uint64_t size{};
 };
 
+enum BabylonWgpuTextureViewDimension : uint32_t
+{
+    BABYLON_WGPU_VIEW_DIM_DEFAULT = 0,
+    BABYLON_WGPU_VIEW_DIM_1D = 1,
+    BABYLON_WGPU_VIEW_DIM_2D = 2,
+    BABYLON_WGPU_VIEW_DIM_2D_ARRAY = 3,
+    BABYLON_WGPU_VIEW_DIM_CUBE = 4,
+    BABYLON_WGPU_VIEW_DIM_CUBE_ARRAY = 5,
+    BABYLON_WGPU_VIEW_DIM_3D = 6,
+};
+
+enum BabylonWgpuTextureAspect : uint32_t
+{
+    BABYLON_WGPU_ASPECT_ALL = 0,
+    BABYLON_WGPU_ASPECT_STENCIL_ONLY = 1,
+    BABYLON_WGPU_ASPECT_DEPTH_ONLY = 2,
+};
+
+enum BabylonWgpuLoadOp : uint32_t
+{
+    BABYLON_WGPU_LOAD_OP_NONE = 0,
+    BABYLON_WGPU_LOAD_OP_LOAD = 1,
+    BABYLON_WGPU_LOAD_OP_CLEAR = 2,
+};
+
+enum BabylonWgpuStoreOp : uint32_t
+{
+    BABYLON_WGPU_STORE_OP_NONE = 0,
+    BABYLON_WGPU_STORE_OP_STORE = 1,
+    BABYLON_WGPU_STORE_OP_DISCARD = 2,
+};
+
+struct alignas(64) BabylonWgpuTextureViewDesc final
+{
+    const char* label{};
+    const char* format{};
+    uint32_t dimension{};
+    uint32_t aspect{};
+    uint32_t base_mip_level{};
+    uint32_t mip_level_count{}; // 0 = unset (remaining mip levels)
+    uint32_t base_array_layer{};
+    uint32_t array_layer_count{}; // 0 = unset (remaining array layers)
+};
+
+struct alignas(64) BabylonWgpuColorAttachmentDesc final
+{
+    uint64_t view_id{}; // 0 = null slot
+    uint64_t resolve_target_id{}; // 0 = none
+    double clear_r{};
+    double clear_g{};
+    double clear_b{};
+    double clear_a{};
+    uint32_t load_op{};
+    uint32_t store_op{};
+    uint32_t depth_slice{};
+    uint32_t has_depth_slice{};
+};
+
+struct alignas(64) BabylonWgpuDepthStencilAttachmentDesc final
+{
+    uint64_t view_id{}; // 0 = none
+    float depth_clear_value{1.0f};
+    uint32_t depth_load_op{};
+    uint32_t depth_store_op{};
+    uint32_t stencil_clear_value{};
+    uint32_t stencil_load_op{};
+    uint32_t stencil_store_op{};
+    uint32_t depth_read_only{};
+    uint32_t stencil_read_only{};
+};
+
+struct alignas(64) BabylonWgpuRenderPassDesc final
+{
+    const char* label{};
+    const BabylonWgpuColorAttachmentDesc* color_attachments{};
+    const BabylonWgpuDepthStencilAttachmentDesc* depth_stencil_attachment{};
+    uint64_t timestamp_query_set_id{}; // 0 = none
+    uint32_t color_attachment_count{};
+    uint32_t view_count{}; // 0 or 1 = single view, >=2 = multiview
+    uint32_t multiview_mask{}; // 0 = derive from view_count
+    uint32_t timestamp_beginning_index{UINT32_MAX};
+    uint32_t timestamp_end_index{UINT32_MAX};
+};
+
+struct alignas(64) BabylonWgpuComputePassDesc final
+{
+    const char* label{};
+    uint64_t timestamp_query_set_id{}; // 0 = none
+    uint32_t timestamp_beginning_index{UINT32_MAX};
+    uint32_t timestamp_end_index{UINT32_MAX};
+};
+
+static_assert(sizeof(BabylonWgpuTextureViewDesc) == 64);
+static_assert(sizeof(BabylonWgpuColorAttachmentDesc) == 64);
+static_assert(sizeof(BabylonWgpuDepthStencilAttachmentDesc) == 64);
+static_assert(sizeof(BabylonWgpuRenderPassDesc) == 64);
+static_assert(sizeof(BabylonWgpuComputePassDesc) == 64);
+
 struct BabylonWgpuVulkanBinding final
 {
     uint64_t instance{};
@@ -154,6 +252,7 @@ extern "C"
     void babylon_wgpu_resume_window_presentation();
 #endif
     uint64_t babylon_wgpu_native_create_texture_view(uint64_t texture_id, const char* descriptor_json);
+    uint64_t babylon_wgpu_native_create_texture_view_v2(uint64_t texture_id, const BabylonWgpuTextureViewDesc* descriptor);
     uint64_t babylon_wgpu_native_create_sampler(const char* descriptor_json);
     uint64_t babylon_wgpu_native_create_shader_module(const char* code);
     uint64_t babylon_wgpu_native_create_bind_group_layout(const char* descriptor_json);
@@ -172,8 +271,10 @@ extern "C"
     uint64_t babylon_wgpu_native_finish_bundle(uint64_t id, const char* label);
     uint64_t babylon_wgpu_native_execute_bundles(uint64_t pass, const uint64_t* ids, size_t count);
     uint64_t babylon_wgpu_native_command_encoder_begin_render_pass(uint64_t encoder_id, const char* descriptor_json);
+    uint64_t babylon_wgpu_native_command_encoder_begin_render_pass_v2(uint64_t encoder_id, const BabylonWgpuRenderPassDesc* descriptor);
     bool babylon_wgpu_native_discard_resolved_msaa(uint64_t encoder_id, uint64_t color_id, uint64_t depth_id, uint64_t resolve_id);
     uint64_t babylon_wgpu_native_command_encoder_begin_compute_pass(uint64_t encoder_id, const char* descriptor_json);
+    uint64_t babylon_wgpu_native_command_encoder_begin_compute_pass_v2(uint64_t encoder_id, const BabylonWgpuComputePassDesc* descriptor);
     bool babylon_wgpu_native_command_encoder_copy_buffer_to_buffer(
         uint64_t encoder_id,
         uint64_t source_id,
@@ -296,6 +397,8 @@ extern "C"
         uint64_t offset);
     bool babylon_wgpu_native_compute_pass_end(uint64_t pass_id);
     bool babylon_wgpu_native_queue_submit(const uint64_t* command_buffer_ids, size_t command_buffer_count);
+    bool babylon_wgpu_native_maintain();
+    void babylon_wgpu_native_set_pre_submit_hook(void (*hook)());
     bool babylon_wgpu_native_queue_wait_submitted_work();
     bool babylon_wgpu_native_prepare_openxr_textures_for_release(const uint64_t* texture_ids, size_t count);
     bool babylon_wgpu_native_finish_openxr_images(const uint64_t* texture_ids, size_t count, bool waitForCompletion);

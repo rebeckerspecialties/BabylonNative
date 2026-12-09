@@ -108,7 +108,9 @@ public class PlaygroundActivity extends Activity {
             BabylonNative.runtimeLoadScript(mRuntimeHandle, "app:///Scripts/playground_runner.js");
         }
 
-        if (getIntent().getBooleanExtra("xrFrameThread", false)) {
+        // Default to the dedicated OpenXR frame-owner thread on OpenXR builds so xrWaitFrame
+        // paces XR frames directly without 60 Hz UI Choreographer quantization.
+        if (getIntent().getBooleanExtra("xrFrameThread", com.android.library.babylonnative.BuildConfig.BABYLON_NATIVE_XR_OPENXR)) {
             mFrameThreadView = new OpenXrFrameView(this, mRuntimeHandle);
         } else {
             mView = new BabylonView(getApplication(), mRuntimeHandle,

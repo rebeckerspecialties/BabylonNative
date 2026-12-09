@@ -40,6 +40,7 @@ namespace Babylon
         Napi::ObjectReference m_deltaPose{}, m_nativeDeltaPose{};
         std::string m_colorFormat{};
         std::string m_depthStencilFormat{};
+        std::string m_textureType{"texture"};
         uint32_t m_textureUsage{};
         double m_scaleFactor{1.0};
         double m_foveation{};
@@ -51,6 +52,7 @@ namespace Babylon
         Napi::Value GetTextureWidth(const Napi::CallbackInfo& info);
         Napi::Value GetTextureHeight(const Napi::CallbackInfo& info);
         Napi::Value GetTextureArrayLength(const Napi::CallbackInfo& info);
+        Napi::Value GetTextureType(const Napi::CallbackInfo& info);
         Napi::Value GetIgnoreDepthValues(const Napi::CallbackInfo& info);
         Napi::Value GetBlendTextureSourceAlpha(const Napi::CallbackInfo& info);
         void SetBlendTextureSourceAlpha(const Napi::CallbackInfo&, const Napi::Value& value);

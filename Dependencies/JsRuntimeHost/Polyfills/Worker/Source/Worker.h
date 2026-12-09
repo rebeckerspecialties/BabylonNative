@@ -2,6 +2,7 @@
 
 #include <Babylon/Polyfills/Worker.h>
 #include <napi/napi.h>
+#include <napi/structured_clone.h>
 
 #include <cstdint>
 #include <memory>
@@ -21,6 +22,8 @@ namespace Babylon::Polyfills::Internal
     private:
         struct Message
         {
+            Napi::StructuredClone::Payload NativePayload{};
+            bool UseNativePayload{false};
             std::string Json;
             std::vector<std::vector<std::uint8_t>> Buffers;
         };
@@ -32,7 +35,7 @@ namespace Babylon::Polyfills::Internal
         void Stop();
 
         static Message Serialize(Napi::Env env, const Napi::Value& value, const Napi::Value& transfer);
-        static Napi::Value Deserialize(Napi::Env env, const Message& message);
+        static Napi::Value Deserialize(Napi::Env env, Message& message);
         static void InitializeWorker(const std::shared_ptr<State>& state,
                                      Napi::Env env,
                                      const std::string& url,

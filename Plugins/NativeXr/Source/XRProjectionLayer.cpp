@@ -62,6 +62,7 @@ namespace Babylon
                 InstanceAccessor("textureWidth", &XRProjectionLayer::GetTextureWidth, nullptr),
                 InstanceAccessor("textureHeight", &XRProjectionLayer::GetTextureHeight, nullptr),
                 InstanceAccessor("textureArrayLength", &XRProjectionLayer::GetTextureArrayLength, nullptr),
+                InstanceAccessor("textureType", &XRProjectionLayer::GetTextureType, nullptr),
                 InstanceAccessor("ignoreDepthValues", &XRProjectionLayer::GetIgnoreDepthValues, nullptr),
                 InstanceAccessor("blendTextureSourceAlpha", &XRProjectionLayer::GetBlendTextureSourceAlpha, &XRProjectionLayer::SetBlendTextureSourceAlpha),
                 InstanceAccessor("layout", &XRProjectionLayer::GetLayout, nullptr),
@@ -104,6 +105,10 @@ namespace Babylon
         if (init.Has("scaleFactor") && init.Get("scaleFactor").IsNumber())
         {
             m_scaleFactor = init.Get("scaleFactor").As<Napi::Number>().DoubleValue();
+        }
+        if (init.Has("textureType") && init.Get("textureType").IsString())
+        {
+            m_textureType = init.Get("textureType").As<Napi::String>().Utf8Value();
         }
         if (init.Has("ignoreDepthValues") && init.Get("ignoreDepthValues").IsBoolean())
         {
@@ -226,6 +231,11 @@ namespace Babylon
     {
         const auto layers = GetSession().GetWebGPUTextureArrayLength();
         return Napi::Number::New(info.Env(), layers == 0 ? 1 : layers);
+    }
+
+    Napi::Value XRProjectionLayer::GetTextureType(const Napi::CallbackInfo& info)
+    {
+        return Napi::String::New(info.Env(), m_textureType);
     }
 
     Napi::Value XRProjectionLayer::GetIgnoreDepthValues(const Napi::CallbackInfo& info)

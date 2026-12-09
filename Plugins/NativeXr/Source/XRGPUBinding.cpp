@@ -179,6 +179,18 @@ namespace Babylon
             throw std::runtime_error{"XRGPUBinding.createProjectionLayer scaleFactor must be a finite positive number."};
         }
         resolved.Set("scaleFactor", Napi::Number::New(info.Env(), scaleFactor));
+        const auto requestedTextureType = init.Get("textureType");
+        std::string textureType{"texture"};
+        if (!requestedTextureType.IsUndefined() && !requestedTextureType.IsNull())
+        {
+            textureType = requestedTextureType.ToString().Utf8Value();
+            if (textureType != "texture" && textureType != "texture-array")
+            {
+                Napi::TypeError::New(info.Env(), "XRGPUBinding.createProjectionLayer textureType must be 'texture' or 'texture-array'.").ThrowAsJavaScriptException();
+                return info.Env().Undefined();
+            }
+        }
+        resolved.Set("textureType", Napi::String::New(info.Env(), textureType));
         resolved.Set("ignoreDepthValues", Napi::Boolean::New(info.Env(), !(m_session.IsSpaceWarpEnabled() && resolved.Has("depthStencilFormat"))));
 
         return XRProjectionLayer::New(info.Env(), m_sessionReference.Value(), resolved, m_deviceReference.Value());

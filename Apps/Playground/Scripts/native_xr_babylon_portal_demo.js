@@ -2138,9 +2138,12 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         globalThis.__nativeArPortalAttachControllerTiming?.(scene, xr);
         var fm = xr.baseExperience.featuresManager;
         if (engine.isWebGPU && BABYLON.WebXRLayers) {
-            fm.enableFeature(BABYLON.WebXRLayers.Name, "latest");
+            var useMultiview = Boolean(engine.getCaps && engine.getCaps().multiview);
+            fm.enableFeature(BABYLON.WebXRLayers.Name, "latest", {
+                preferMultiviewOnInit: useMultiview
+            });
             configurePortalXrDepth(engine, scene, xr.baseExperience);
-            reportStatus("native-xr-portal:webgpu-layers=enabled");
+            reportStatus("native-xr-portal:webgpu-layers=enabled:multiview=" + useMultiview);
         }
         var nativeHitTestEntityTypes = globalThis.__nativeArPortalAllowEstimatedPointPlacement === true ? ["plane", "point"] : ["plane"];
         var xrTest = fm.enableFeature(BABYLON.WebXRHitTest.Name, "latest", {

@@ -2254,6 +2254,10 @@ namespace Babylon::Plugins::NativeWgpu
             {
                 return featureInfo.texture_compression_astc_sliced_3d != 0;
             }
+            if (feature == "view-instancing")
+            {
+                return featureInfo.xr_stereo_multiview != 0;
+            }
             return false;
         }
 
@@ -2306,6 +2310,10 @@ namespace Babylon::Plugins::NativeWgpu
                 if (featureInfo.texture_compression_astc_sliced_3d)
                 {
                     AddSetValue(env, set, "texture-compression-astc-sliced-3d");
+                }
+                if (featureInfo.xr_stereo_multiview)
+                {
+                    AddSetValue(env, set, "view-instancing");
                 }
             }
             return set;
@@ -2421,7 +2429,12 @@ namespace Babylon::Plugins::NativeWgpu
             limits.Set("maxComputeWorkgroupSizeZ", Napi::Number::From(env, 64));
             limits.Set("maxComputeWorkgroupsPerDimension", Napi::Number::From(env, 65535));
             BabylonWgpuFeatureInfo featureInfo{};
-            if (babylon_wgpu_get_feature_info(&featureInfo) && featureInfo.subgroup)
+            const bool hasFeatureInfo = babylon_wgpu_get_feature_info(&featureInfo);
+            if (hasFeatureInfo && featureInfo.xr_stereo_multiview)
+            {
+                limits.Set("maxViewCount", Napi::Number::From(env, 2));
+            }
+            if (hasFeatureInfo && featureInfo.subgroup)
             {
                 limits.Set("minSubgroupSize", Napi::Number::From(env, featureInfo.min_subgroup_size));
                 limits.Set("maxSubgroupSize", Napi::Number::From(env, featureInfo.max_subgroup_size));
@@ -2602,9 +2615,41 @@ namespace Babylon::Plugins::NativeWgpu
                 auto view = Napi::Object::New(viewInfo.Env());
                 g_textureViewCreateCount.fetch_add(1, std::memory_order_relaxed);
                 const auto textureId = GetNativeHandleId(textureObject, NativeResourceKind::Texture);
-                const auto viewDescriptorJson = hasDescriptor ? ToJson(viewInfo[0]) : std::string{};
+                BabylonWgpuTextureViewDesc viewDesc{};
+                if (hasDescriptor)
+                {
+                    const auto viewDescriptor = viewInfo[0].As<Napi::Object>();
+                    viewDesc.label = viewLabel.empty() ? nullptr : viewLabel.c_str();
+                    if (viewDescriptor.Has("format") && viewDescriptor.Get("format").IsString())
+                    {
+                        viewDesc.format = viewFormat.c_str();
+                    }
+                    if (viewDescriptor.Has("dimension") && viewDescriptor.Get("dimension").IsString())
+                    {
+                        if (viewDimension == "1d") viewDesc.dimension = BABYLON_WGPU_VIEW_DIM_1D;
+                        else if (viewDimension == "2d") viewDesc.dimension = BABYLON_WGPU_VIEW_DIM_2D;
+                        else if (viewDimension == "2d-array") viewDesc.dimension = BABYLON_WGPU_VIEW_DIM_2D_ARRAY;
+                        else if (viewDimension == "cube") viewDesc.dimension = BABYLON_WGPU_VIEW_DIM_CUBE;
+                        else if (viewDimension == "cube-array") viewDesc.dimension = BABYLON_WGPU_VIEW_DIM_CUBE_ARRAY;
+                        else if (viewDimension == "3d") viewDesc.dimension = BABYLON_WGPU_VIEW_DIM_3D;
+                    }
+                    if (viewAspect == "stencil-only") viewDesc.aspect = BABYLON_WGPU_ASPECT_STENCIL_ONLY;
+                    else if (viewAspect == "depth-only") viewDesc.aspect = BABYLON_WGPU_ASPECT_DEPTH_ONLY;
+                    else viewDesc.aspect = BABYLON_WGPU_ASPECT_ALL;
+                    viewDesc.base_mip_level = baseMipLevel;
+                    if (viewDescriptor.Has("mipLevelCount") && viewDescriptor.Get("mipLevelCount").IsNumber())
+                    {
+                        viewDesc.mip_level_count = mipLevelCount;
+                    }
+                    viewDesc.base_array_layer = baseArrayLayer;
+                    if (viewDescriptor.Has("arrayLayerCount") && viewDescriptor.Get("arrayLayerCount").IsNumber())
+                    {
+                        viewDesc.array_layer_count = arrayLayerCount;
+                    }
+                }
                 if (IsWebGpuTraceEnabled())
                 {
+                    const auto viewDescriptorJson = hasDescriptor ? ToJson(viewInfo[0]) : std::string{};
                     const auto textureLabel = textureObject.Has("label") && textureObject.Get("label").IsString()
                         ? textureObject.Get("label").As<Napi::String>().Utf8Value()
                         : std::string{};
@@ -2615,9 +2660,9 @@ namespace Babylon::Plugins::NativeWgpu
                         textureLabel.c_str(),
                         hasDescriptor ? viewDescriptorJson.c_str() : "{}");
                 }
-                const auto nativeViewId = babylon_wgpu_native_create_texture_view(
+                const auto nativeViewId = babylon_wgpu_native_create_texture_view_v2(
                     textureId,
-                    hasDescriptor ? viewDescriptorJson.c_str() : nullptr);
+                    hasDescriptor ? &viewDesc : nullptr);
                 if (nativeViewId == 0)
                 {
                     ThrowNativeWebGpuError(viewInfo.Env(), "NativeWebGPU failed to create GPUTextureView", "GPUTexture.createView");
@@ -3012,12 +3057,204 @@ namespace Babylon::Plugins::NativeWgpu
             encoder.Set("beginRenderPass", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) -> Napi::Value {
                 g_renderPassBeginCount.fetch_add(1, std::memory_order_relaxed);
                 const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
-                const auto descriptorJson = info.Length() > 0 && info[0].IsObject() ? ToJson(info[0]) : std::string{"{}"};
+                const bool hasDesc = info.Length() > 0 && info[0].IsObject();
                 if (IsWebGpuTraceEnabled())
                 {
+                    const auto descriptorJson = hasDesc ? ToJson(info[0]) : std::string{"{}"};
                     std::fprintf(stderr, "NativeWebGPU trace beginRenderPass: %s\n", descriptorJson.c_str());
                 }
-                const auto passId = babylon_wgpu_native_command_encoder_begin_render_pass(encoderId, descriptorJson.c_str());
+
+                BabylonWgpuRenderPassDesc passDesc{};
+                std::string labelStorage{};
+                std::array<BabylonWgpuColorAttachmentDesc, 8> stackColors{};
+                std::vector<BabylonWgpuColorAttachmentDesc> heapColors{};
+                BabylonWgpuDepthStencilAttachmentDesc depthDesc{};
+
+                if (hasDesc)
+                {
+                    const auto descObj = info[0].As<Napi::Object>();
+                    const auto labelVal = descObj.Get("label");
+                    if (labelVal.IsString())
+                    {
+                        labelStorage = labelVal.As<Napi::String>().Utf8Value();
+                        passDesc.label = labelStorage.c_str();
+                    }
+
+                    const auto colorsVal = descObj.Get("colorAttachments");
+                    if (colorsVal.IsArray())
+                    {
+                        const auto colorsArr = colorsVal.As<Napi::Array>();
+                        const uint32_t count = colorsArr.Length();
+                        BabylonWgpuColorAttachmentDesc* dst = stackColors.data();
+                        if (count > stackColors.size())
+                        {
+                            heapColors.resize(count);
+                            dst = heapColors.data();
+                        }
+                        passDesc.color_attachments = dst;
+                        passDesc.color_attachment_count = count;
+
+                        for (uint32_t i = 0; i < count; ++i)
+                        {
+                            auto& out = dst[i];
+                            out = {};
+                            const auto item = colorsArr.Get(i);
+                            if (item.IsNull() || item.IsUndefined() || !item.IsObject())
+                            {
+                                continue;
+                            }
+                            const auto att = item.As<Napi::Object>();
+                            const auto viewVal = att.Get("view");
+                            if (!viewVal.IsObject())
+                            {
+                                ThrowNativeWebGpuError(info.Env(), "GPURenderPassColorAttachment missing view", "GPUCommandEncoder.beginRenderPass");
+                            }
+                            out.view_id = GetNativeHandleId(viewVal, NativeResourceKind::TextureView);
+
+                            const auto resolveVal = att.Get("resolveTarget");
+                            if (resolveVal.IsObject())
+                            {
+                                out.resolve_target_id = GetNativeHandleId(resolveVal, NativeResourceKind::TextureView);
+                            }
+
+                            const auto loadOpVal = att.Get("loadOp");
+                            if (loadOpVal.IsString() && loadOpVal.As<Napi::String>().Utf8Value() == "clear")
+                            {
+                                out.load_op = BABYLON_WGPU_LOAD_OP_CLEAR;
+                                const auto cv = att.Get("clearValue");
+                                if (cv.IsArray())
+                                {
+                                    const auto arr = cv.As<Napi::Array>();
+                                    if (arr.Length() > 0 && arr.Get(uint32_t{0}).IsNumber()) out.clear_r = arr.Get(uint32_t{0}).As<Napi::Number>().DoubleValue();
+                                    if (arr.Length() > 1 && arr.Get(uint32_t{1}).IsNumber()) out.clear_g = arr.Get(uint32_t{1}).As<Napi::Number>().DoubleValue();
+                                    if (arr.Length() > 2 && arr.Get(uint32_t{2}).IsNumber()) out.clear_b = arr.Get(uint32_t{2}).As<Napi::Number>().DoubleValue();
+                                    if (arr.Length() > 3 && arr.Get(uint32_t{3}).IsNumber()) out.clear_a = arr.Get(uint32_t{3}).As<Napi::Number>().DoubleValue();
+                                }
+                                else if (cv.IsObject())
+                                {
+                                    const auto obj = cv.As<Napi::Object>();
+                                    const auto r = obj.Get("r"); if (r.IsNumber()) out.clear_r = r.As<Napi::Number>().DoubleValue();
+                                    const auto g = obj.Get("g"); if (g.IsNumber()) out.clear_g = g.As<Napi::Number>().DoubleValue();
+                                    const auto b = obj.Get("b"); if (b.IsNumber()) out.clear_b = b.As<Napi::Number>().DoubleValue();
+                                    const auto a = obj.Get("a"); if (a.IsNumber()) out.clear_a = a.As<Napi::Number>().DoubleValue();
+                                }
+                            }
+                            else
+                            {
+                                out.load_op = BABYLON_WGPU_LOAD_OP_LOAD;
+                            }
+
+                            const auto storeOpVal = att.Get("storeOp");
+                            out.store_op = (storeOpVal.IsString() && storeOpVal.As<Napi::String>().Utf8Value() == "discard")
+                                ? BABYLON_WGPU_STORE_OP_DISCARD
+                                : BABYLON_WGPU_STORE_OP_STORE;
+
+                            const auto sliceVal = att.Get("depthSlice");
+                            if (sliceVal.IsNumber())
+                            {
+                                out.depth_slice = sliceVal.As<Napi::Number>().Uint32Value();
+                                out.has_depth_slice = 1;
+                            }
+                        }
+                    }
+
+                    const auto depthVal = descObj.Get("depthStencilAttachment");
+                    if (depthVal.IsObject())
+                    {
+                        const auto dObj = depthVal.As<Napi::Object>();
+                        const auto dViewVal = dObj.Get("view");
+                        if (!dViewVal.IsObject())
+                        {
+                            ThrowNativeWebGpuError(info.Env(), "GPURenderPassDepthStencilAttachment missing view", "GPUCommandEncoder.beginRenderPass");
+                        }
+                        depthDesc.view_id = GetNativeHandleId(dViewVal, NativeResourceKind::TextureView);
+
+                        const auto dLoadVal = dObj.Get("depthLoadOp");
+                        if (dLoadVal.IsString())
+                        {
+                            const auto s = dLoadVal.As<Napi::String>().Utf8Value();
+                            depthDesc.depth_load_op = (s == "clear") ? BABYLON_WGPU_LOAD_OP_CLEAR : BABYLON_WGPU_LOAD_OP_LOAD;
+                            const auto dClearVal = dObj.Get("depthClearValue");
+                            if (dClearVal.IsNumber())
+                            {
+                                depthDesc.depth_clear_value = static_cast<float>(dClearVal.As<Napi::Number>().DoubleValue());
+                            }
+                            const auto dStoreVal = dObj.Get("depthStoreOp");
+                            depthDesc.depth_store_op = (dStoreVal.IsString() && dStoreVal.As<Napi::String>().Utf8Value() == "discard")
+                                ? BABYLON_WGPU_STORE_OP_DISCARD
+                                : BABYLON_WGPU_STORE_OP_STORE;
+                        }
+
+                        const auto sLoadVal = dObj.Get("stencilLoadOp");
+                        if (sLoadVal.IsString())
+                        {
+                            const auto s = sLoadVal.As<Napi::String>().Utf8Value();
+                            depthDesc.stencil_load_op = (s == "clear") ? BABYLON_WGPU_LOAD_OP_CLEAR : BABYLON_WGPU_LOAD_OP_LOAD;
+                            const auto sClearVal = dObj.Get("stencilClearValue");
+                            if (sClearVal.IsNumber())
+                            {
+                                depthDesc.stencil_clear_value = sClearVal.As<Napi::Number>().Uint32Value();
+                            }
+                            const auto sStoreVal = dObj.Get("stencilStoreOp");
+                            depthDesc.stencil_store_op = (sStoreVal.IsString() && sStoreVal.As<Napi::String>().Utf8Value() == "discard")
+                                ? BABYLON_WGPU_STORE_OP_DISCARD
+                                : BABYLON_WGPU_STORE_OP_STORE;
+                        }
+
+                        const auto dRoVal = dObj.Get("depthReadOnly");
+                        if (dRoVal.IsBoolean() && dRoVal.As<Napi::Boolean>().Value()) depthDesc.depth_read_only = 1;
+                        const auto sRoVal = dObj.Get("stencilReadOnly");
+                        if (sRoVal.IsBoolean() && sRoVal.As<Napi::Boolean>().Value()) depthDesc.stencil_read_only = 1;
+
+                        passDesc.depth_stencil_attachment = &depthDesc;
+                    }
+
+                    const auto mvMaskVal = descObj.Get("multiviewMask");
+                    if (mvMaskVal.IsNumber())
+                    {
+                        passDesc.multiview_mask = mvMaskVal.As<Napi::Number>().Uint32Value();
+                    }
+                    else
+                    {
+                        const auto vMaskVal = descObj.Get("viewMask");
+                        if (vMaskVal.IsNumber())
+                        {
+                            passDesc.multiview_mask = vMaskVal.As<Napi::Number>().Uint32Value();
+                        }
+                        else
+                        {
+                            const auto vcVal = descObj.Get("viewCount");
+                            if (vcVal.IsNumber())
+                            {
+                                passDesc.view_count = vcVal.As<Napi::Number>().Uint32Value();
+                            }
+                            else
+                            {
+                                const auto xrVcVal = descObj.Get("_xrViewCount");
+                                if (xrVcVal.IsNumber())
+                                {
+                                    passDesc.view_count = xrVcVal.As<Napi::Number>().Uint32Value();
+                                }
+                            }
+                        }
+                    }
+
+                    const auto tsVal = descObj.Get("timestampWrites");
+                    if (tsVal.IsObject())
+                    {
+                        const auto tsObj = tsVal.As<Napi::Object>();
+                        const auto qsVal = tsObj.Get("querySet");
+                        if (qsVal.IsObject())
+                        {
+                            passDesc.timestamp_query_set_id = GetNativeHandleId(qsVal, NativeResourceKind::QuerySet);
+                        }
+                        const auto beginVal = tsObj.Get("beginningOfPassWriteIndex");
+                        if (beginVal.IsNumber()) passDesc.timestamp_beginning_index = beginVal.As<Napi::Number>().Uint32Value();
+                        const auto endVal = tsObj.Get("endOfPassWriteIndex");
+                        if (endVal.IsNumber()) passDesc.timestamp_end_index = endVal.As<Napi::Number>().Uint32Value();
+                    }
+                }
+                const auto passId = babylon_wgpu_native_command_encoder_begin_render_pass_v2(encoderId, &passDesc);
                 if (passId == 0)
                 {
                     ThrowNativeWebGpuError(info.Env(), "NativeWebGPU failed to begin GPURenderPassEncoder.", "GPUCommandEncoder.beginRenderPass");
@@ -3026,8 +3263,34 @@ namespace Babylon::Plugins::NativeWgpu
             }));
             encoder.Set("beginComputePass", MakeGpuFunction<true>(env, [](const Napi::CallbackInfo& info, NativeHandleState* receiver) -> Napi::Value {
                 const auto encoderId = GetNativeHandleId(info.Env(), receiver, NativeResourceKind::CommandEncoder);
-                const auto descriptorJson = info.Length() > 0 && info[0].IsObject() ? ToJson(info[0]) : std::string{"{}"};
-                const auto passId = babylon_wgpu_native_command_encoder_begin_compute_pass(encoderId, descriptorJson.c_str());
+                const bool hasDesc = info.Length() > 0 && info[0].IsObject();
+                BabylonWgpuComputePassDesc passDesc{};
+                std::string labelStorage{};
+                if (hasDesc)
+                {
+                    const auto descObj = info[0].As<Napi::Object>();
+                    const auto labelVal = descObj.Get("label");
+                    if (labelVal.IsString())
+                    {
+                        labelStorage = labelVal.As<Napi::String>().Utf8Value();
+                        passDesc.label = labelStorage.c_str();
+                    }
+                    const auto tsVal = descObj.Get("timestampWrites");
+                    if (tsVal.IsObject())
+                    {
+                        const auto tsObj = tsVal.As<Napi::Object>();
+                        const auto qsVal = tsObj.Get("querySet");
+                        if (qsVal.IsObject())
+                        {
+                            passDesc.timestamp_query_set_id = GetNativeHandleId(qsVal, NativeResourceKind::QuerySet);
+                        }
+                        const auto beginVal = tsObj.Get("beginningOfPassWriteIndex");
+                        if (beginVal.IsNumber()) passDesc.timestamp_beginning_index = beginVal.As<Napi::Number>().Uint32Value();
+                        const auto endVal = tsObj.Get("endOfPassWriteIndex");
+                        if (endVal.IsNumber()) passDesc.timestamp_end_index = endVal.As<Napi::Number>().Uint32Value();
+                    }
+                }
+                const auto passId = babylon_wgpu_native_command_encoder_begin_compute_pass_v2(encoderId, hasDesc ? &passDesc : nullptr);
                 if (passId == 0)
                 {
                     ThrowNativeWebGpuError(info.Env(), "NativeWebGPU failed to begin GPUComputePassEncoder.", "GPUCommandEncoder.beginComputePass");
@@ -4179,7 +4442,12 @@ namespace Babylon::Plugins::NativeWgpu
             info.Set("description", Napi::String::New(env, "BabylonNative WGPU adapter"));
             info.Set("device", Napi::String::New(env, "0"));
             BabylonWgpuFeatureInfo featureInfo{};
-            if (babylon_wgpu_get_feature_info(&featureInfo) && featureInfo.subgroup)
+            const bool hasFeatureInfo = babylon_wgpu_get_feature_info(&featureInfo);
+            if (hasFeatureInfo && featureInfo.xr_stereo_multiview)
+            {
+                limits.Set("maxViewCount", Napi::Number::From(env, 2));
+            }
+            if (hasFeatureInfo && featureInfo.subgroup)
             {
                 info.Set("subgroupMinSize", Napi::Number::From(env, featureInfo.min_subgroup_size));
                 info.Set("subgroupMaxSize", Napi::Number::From(env, featureInfo.max_subgroup_size));

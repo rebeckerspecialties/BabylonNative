@@ -44,11 +44,14 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
     private long mViewHandle = 0;
 
     private boolean mFrameCallbackPosted = false;
+    private boolean mXrFramePosted = false;
+    private final Runnable mXrFrameRunnable = () -> {
+        mXrFramePosted = false;
+        runFrameStep();
+    };
     private final Choreographer.FrameCallback mFrameCallback = frameTimeNanos -> {
         mFrameCallbackPosted = false;
-        // Arm the next vsync before OpenXR can block the UI thread in xrWaitFrame.
-        postFrameCallback();
-        renderFrame();
+        runFrameStep();
     };
     /** Current surface-buffer size in physical pixels (0 until surfaceChanged). */
     private int mSurfaceWidth = 0;
@@ -95,9 +98,29 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
     }
 
     private void postFrameCallback() {
-        if (!mFrameCallbackPosted && isAttachedToWindow()) {
+        if (!mFrameCallbackPosted && !mXrFramePosted && isAttachedToWindow()) {
             mFrameCallbackPosted = true;
             Choreographer.getInstance().postFrameCallback(mFrameCallback);
+        }
+    }
+
+    private void runFrameStep() {
+        final long startNanos = System.nanoTime();
+        renderFrame();
+        if (!isAttachedToWindow()) {
+            return;
+        }
+        // When OpenXR is active and xrWaitFrame paced this frame, schedule the next frame
+        // immediately on the Looper instead of waiting for Android's 60 Hz Choreographer tick.
+        if (BuildConfig.BABYLON_NATIVE_XR_OPENXR
+                && BabylonNative.runtimeIsXrActive(mRuntimeHandle)
+                && (System.nanoTime() - startNanos) >= 2_000_000L) {
+            if (!mXrFramePosted && !mFrameCallbackPosted) {
+                mXrFramePosted = true;
+                post(mXrFrameRunnable);
+            }
+        } else {
+            postFrameCallback();
         }
     }
 
@@ -128,6 +151,10 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
         if (mFrameCallbackPosted) {
             Choreographer.getInstance().removeFrameCallback(mFrameCallback);
             mFrameCallbackPosted = false;
+        }
+        if (mXrFramePosted) {
+            removeCallbacks(mXrFrameRunnable);
+            mXrFramePosted = false;
         }
         super.onDetachedFromWindow();
     }

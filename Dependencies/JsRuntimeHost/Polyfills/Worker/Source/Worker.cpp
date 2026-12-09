@@ -319,6 +319,28 @@ namespace Babylon::Polyfills::Internal
                         throw Napi::TypeError::New(realm, "structuredClone options must be a dictionary");
                     options.Set("transfer", info[1].As<Napi::Object>().Get("transfer"));
                 }
+                Napi::StructuredClone::Payload payload{};
+                std::string errorMsg{};
+                const auto status = Napi::StructuredClone::Serialize(
+                    realm, info[0], info.Length() > 1 ? static_cast<napi_value>(options) : nullptr, payload, errorMsg);
+                if (status == Napi::StructuredClone::Status::Ok)
+                {
+                    napi_value cloned{};
+                    if (Napi::StructuredClone::Deserialize(realm, payload, &cloned, errorMsg) == Napi::StructuredClone::Status::Ok)
+                    {
+                        return Napi::Value{realm, cloned};
+                    }
+                }
+                else if (status == Napi::StructuredClone::Status::DataCloneError)
+                {
+                    auto domExc = realm.Global().Get("DOMException").As<Napi::Function>().New(
+                        {Napi::String::New(realm, errorMsg), Napi::String::New(realm, "DataCloneError")});
+                    throw Napi::Error{realm, domExc};
+                }
+                else if (status == Napi::StructuredClone::Status::Error && realm.IsExceptionPending())
+                {
+                    throw realm.GetAndClearPendingException();
+                }
                 const auto encoded = realm.Global().Get("__jsrhSerialize").As<Napi::Function>()
                     .Call(realm.Global(), {info[0], options, Napi::Boolean::New(realm, true)}).As<Napi::Object>();
                 // The serializer already snapshots the bytes. Same-realm clones do
@@ -479,13 +501,32 @@ namespace Babylon::Polyfills::Internal
                                       const Napi::Value& value,
                                       const Napi::Value& transfer)
     {
+        Message result{};
+        std::string errorMsg{};
+        const auto nativeStatus = Napi::StructuredClone::Serialize(
+            env, value, transfer, result.NativePayload, errorMsg);
+        if (nativeStatus == Napi::StructuredClone::Status::Ok)
+        {
+            result.UseNativePayload = true;
+            return result;
+        }
+        if (nativeStatus == Napi::StructuredClone::Status::DataCloneError)
+        {
+            auto domExc = env.Global().Get("DOMException").As<Napi::Function>().New(
+                {Napi::String::New(env, errorMsg), Napi::String::New(env, "DataCloneError")});
+            throw Napi::Error{env, domExc};
+        }
+        if (nativeStatus == Napi::StructuredClone::Status::Error && env.IsExceptionPending())
+        {
+            throw env.GetAndClearPendingException();
+        }
+
         const auto encoded = env.Global()
                                  .Get("__jsrhSerialize")
                                  .As<Napi::Function>()
                                  .Call(env.Global(), {value, transfer})
                                  .As<Napi::Object>();
 
-        Message result{};
         result.Json = encoded.Get("json").As<Napi::String>().Utf8Value();
         const auto buffers = encoded.Get("buffers").As<Napi::Array>();
         const auto transferBuffers = encoded.Get("transferBuffers").As<Napi::Array>();
@@ -506,8 +547,20 @@ namespace Babylon::Polyfills::Internal
         return result;
     }
 
-    Napi::Value Worker::Deserialize(Napi::Env env, const Message& message)
+    Napi::Value Worker::Deserialize(Napi::Env env, Message& message)
     {
+        if (message.UseNativePayload)
+        {
+            napi_value decoded{};
+            std::string errorMsg{};
+            if (Napi::StructuredClone::Deserialize(env, message.NativePayload, &decoded, errorMsg) ==
+                Napi::StructuredClone::Status::Ok)
+            {
+                return Napi::Value{env, decoded};
+            }
+            throw Napi::Error::New(env, errorMsg.empty() ? "Failed to deserialize native worker message" : errorMsg);
+        }
+
         const auto buffers = Napi::Array::New(env, message.Buffers.size());
         for (std::size_t i = 0; i < message.Buffers.size(); ++i)
         {
