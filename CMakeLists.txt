@@ -93,7 +93,7 @@ FetchContent_Declare(webgpu_headers
 # Published Arc API bridge. Its staged rlib uses the renderer's wgpu revision.
 FetchContent_Declare(wgpu_native
     GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu-native.git
-    GIT_TAG a435a83815347a73a4e390b07bd582c2b47d1b03
+    GIT_TAG 56394ea4d1f0da47bab16b80171d91b551b2a1b0
     EXCLUDE_FROM_ALL)
 set(BABYLON_NATIVE_CANVAS_REV dde7023118892974f14d4c7dd2c44efba7ccb1d0) # upstream v0.28.0
 set(BABYLON_NATIVE_CANVAS_PATCH "${CMAKE_CURRENT_LIST_DIR}/Patches/femtovg/0002-share-device-pipelines-0.28.patch")
@@ -110,7 +110,7 @@ FetchContent_Declare(canvas_femtovg
         -P "${CMAKE_CURRENT_LIST_DIR}/Patches/apply_patch_if_needed.cmake"
     EXCLUDE_FROM_ALL)
 # Shader and Vulkan driver corrections at the same wgpu revision as Cargo.toml.
-set(BABYLON_NATIVE_WGPU_SHADER_REV 05363cae4a5808f72fb655145613f1c342394a20)
+set(BABYLON_NATIVE_WGPU_SHADER_REV 99dd8559dec47f0416d0e75e2dba0cfbe9dd8c0a)
 FetchContent_Declare(wgpu_shader_codegen
     GIT_REPOSITORY https://github.com/rebeckerspecialties/wgpu.git
     GIT_TAG ${BABYLON_NATIVE_WGPU_SHADER_REV}

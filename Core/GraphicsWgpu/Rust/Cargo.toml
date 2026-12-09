@@ -25,22 +25,22 @@ serde_json = { workspace = true }
 objc2 = "=0.6.4"
 objc2-metal = "=0.3.2"
 wgpu = { workspace = true, features = ["std", "wgsl", "metal"] }
-wgpu-native = { git = "https://github.com/rebeckerspecialties/wgpu-native.git", rev = "a435a83815347a73a4e390b07bd582c2b47d1b03", optional = true, default-features = false, features = ["wgsl", "metal"] }
+wgpu-native = { git = "https://github.com/rebeckerspecialties/wgpu-native.git", rev = "56394ea4d1f0da47bab16b80171d91b551b2a1b0", optional = true, default-features = false, features = ["wgsl", "metal"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ash = { workspace = true }
 wgpu = { workspace = true, features = ["std", "wgsl", "vulkan"] }
-wgpu-native = { git = "https://github.com/rebeckerspecialties/wgpu-native.git", rev = "a435a83815347a73a4e390b07bd582c2b47d1b03", optional = true, default-features = false, features = ["wgsl", "vulkan"] }
+wgpu-native = { git = "https://github.com/rebeckerspecialties/wgpu-native.git", rev = "56394ea4d1f0da47bab16b80171d91b551b2a1b0", optional = true, default-features = false, features = ["wgsl", "vulkan"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 image = { workspace = true }
 wgpu = { workspace = true, features = ["std", "wgsl", "vulkan"] }
-wgpu-native = { git = "https://github.com/rebeckerspecialties/wgpu-native.git", rev = "a435a83815347a73a4e390b07bd582c2b47d1b03", optional = true, default-features = false, features = ["wgsl", "vulkan"] }
+wgpu-native = { git = "https://github.com/rebeckerspecialties/wgpu-native.git", rev = "56394ea4d1f0da47bab16b80171d91b551b2a1b0", optional = true, default-features = false, features = ["wgsl", "vulkan"] }
 
 [target.'cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos", target_os = "android", target_os = "windows")))'.dependencies]
 image = { workspace = true }
 wgpu = { workspace = true, features = ["std", "wgsl", "vulkan"] }
-wgpu-native = { git = "https://github.com/rebeckerspecialties/wgpu-native.git", rev = "a435a83815347a73a4e390b07bd582c2b47d1b03", optional = true, default-features = false, features = ["wgsl", "vulkan"] }
+wgpu-native = { git = "https://github.com/rebeckerspecialties/wgpu-native.git", rev = "56394ea4d1f0da47bab16b80171d91b551b2a1b0", optional = true, default-features = false, features = ["wgsl", "vulkan"] }
 
 [build-dependencies]
 bindgen = "=0.72.1"

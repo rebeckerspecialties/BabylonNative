@@ -2628,7 +2628,7 @@ mod upstream_wgpu_native {
         offscreen_width: u32,
         offscreen_height: u32,
         offscreen_format: wgpu::TextureFormat,
-        canvas_targets: HashMap<u64, CanvasTarget>,
+        canvas_targets: FastU64Map<CanvasTarget>,
         current_surface_frame: Option<wgpu::SurfaceTexture>,
         current_surface_frame_submitted: bool,
         direct_canvas_id: Option<u64>,
@@ -3137,26 +3137,53 @@ mod upstream_wgpu_native {
     }
 
     #[derive(Default)]
+    struct FxU64Hasher {
+        hash: u64,
+    }
+
+    impl std::hash::Hasher for FxU64Hasher {
+        #[inline]
+        fn finish(&self) -> u64 {
+            self.hash
+        }
+
+        #[inline]
+        fn write(&mut self, bytes: &[u8]) {
+            for &b in bytes {
+                self.hash = self.hash.rotate_left(5) ^ (b as u64);
+                self.hash = self.hash.wrapping_mul(0x517cc1b727220a95);
+            }
+        }
+
+        #[inline]
+        fn write_u64(&mut self, value: u64) {
+            self.hash = (self.hash ^ value).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+
+    type FastU64Map<V> = HashMap<u64, V, std::hash::BuildHasherDefault<FxU64Hasher>>;
+
+    #[derive(Default)]
     struct WebGpuResourceTable {
-        query_sets: HashMap<u64, wgpu::QuerySet>,
+        query_sets: FastU64Map<wgpu::QuerySet>,
         next_id: u64,
-        buffers: HashMap<u64, BufferResource>,
-        textures: HashMap<u64, TextureResource>,
-        texture_views: HashMap<u64, TextureViewResource>,
-        samplers: HashMap<u64, SamplerResource>,
-        shader_modules: HashMap<u64, ShaderModuleResource>,
-        bind_group_layouts: HashMap<u64, BindGroupLayoutResource>,
-        pipeline_layouts: HashMap<u64, PipelineLayoutResource>,
-        bind_groups: HashMap<u64, BindGroupResource>,
-        render_pipelines: HashMap<u64, RenderPipelineResource>,
-        compute_pipelines: HashMap<u64, ComputePipelineResource>,
-        command_encoders: HashMap<u64, CommandEncoderResource>,
-        render_passes: HashMap<u64, RenderPassResource>,
-        bundle_encoders: HashMap<u64, render_bundle::Recording>,
-        render_bundles: HashMap<u64, (wgpu::RenderBundle, u64)>,
+        buffers: FastU64Map<BufferResource>,
+        textures: FastU64Map<TextureResource>,
+        texture_views: FastU64Map<TextureViewResource>,
+        samplers: FastU64Map<SamplerResource>,
+        shader_modules: FastU64Map<ShaderModuleResource>,
+        bind_group_layouts: FastU64Map<BindGroupLayoutResource>,
+        pipeline_layouts: FastU64Map<PipelineLayoutResource>,
+        bind_groups: FastU64Map<BindGroupResource>,
+        render_pipelines: FastU64Map<RenderPipelineResource>,
+        compute_pipelines: FastU64Map<ComputePipelineResource>,
+        command_encoders: FastU64Map<CommandEncoderResource>,
+        render_passes: FastU64Map<RenderPassResource>,
+        bundle_encoders: FastU64Map<render_bundle::Recording>,
+        render_bundles: FastU64Map<(wgpu::RenderBundle, u64)>,
         empty_bundle: Option<(render_bundle::EmptyLayout, wgpu::RenderBundle)>,
-        compute_passes: HashMap<u64, ComputePassResource>,
-        command_buffers: HashMap<u64, CommandBufferResource>,
+        compute_passes: FastU64Map<ComputePassResource>,
+        command_buffers: FastU64Map<CommandBufferResource>,
     }
 
     impl WebGpuResourceTable {
@@ -4026,7 +4053,7 @@ mod upstream_wgpu_native {
                 offscreen_width: 0,
                 offscreen_height: 0,
                 offscreen_format: render_target_format,
-                canvas_targets: HashMap::new(),
+                canvas_targets: FastU64Map::default(),
                 current_surface_frame: None,
                 current_surface_frame_submitted: false,
                 direct_canvas_id: None,
@@ -4337,7 +4364,7 @@ mod upstream_wgpu_native {
                 return Ok(screenshot);
             }
             let skip_unchanged = *SKIP_UNCHANGED.get_or_init(|| {
-                std::env::var("BABYLON_NATIVE_WEBGPU_PROFILE_SKIP_UNCHANGED_PRESENT").as_deref() == Ok("1")
+                std::env::var("BABYLON_NATIVE_WEBGPU_PROFILE_SKIP_UNCHANGED_PRESENT").as_deref() != Ok("0")
             });
             if let Some(frame) = self.current_surface_frame.take() {
                 let mut encoder = self.runtime.device.create_command_encoder(
@@ -9935,6 +9962,15 @@ mod upstream_wgpu_native {
         }
         if caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
             config.usage |= wgpu::TextureUsages::COPY_DST;
+        }
+
+        // Android's libvulkan MAILBOX path can allocate an extra BufferQueue slot beyond
+        // wgpu's 3-image swapchain ("dequeueBuffer returned unrecognized buffer" ->
+        // VK_ERROR_OUT_OF_DATE_KHR), causing full swapchain recreation every 3rd VSync.
+        // Prefer Fifo on Android when supported.
+        #[cfg(target_os = "android")]
+        if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
+            config.present_mode = wgpu::PresentMode::Fifo;
         }
 
         surface.configure(device, &config);

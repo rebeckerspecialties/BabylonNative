@@ -74,7 +74,7 @@ public class PlaygroundActivity extends Activity {
 
         // Activity owns the Runtime lifetime; the View only borrows it.
         BabylonNative.RuntimeOptions runtimeOptions = new BabylonNative.RuntimeOptions();
-        runtimeOptions.enableDebugger = enableDebugger();
+        runtimeOptions.enableDebugger = enableDebugger() || getIntent().getBooleanExtra("enableDebugger", false);
         runtimeOptions.enableDebugTrace = enableDebugTrace();
         mRuntimeHandle = BabylonNative.runtimeCreate(runtimeOptions);
         if (portalNative2x) BabylonNative.runtimeEval(mRuntimeHandle, "globalThis.__questPortalNative2x=true", "portal-msaa-config.js");
