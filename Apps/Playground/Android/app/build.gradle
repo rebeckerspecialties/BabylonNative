@@ -12,8 +12,10 @@ if (project.hasProperty("jsEngine")) {
 }
 
 def graphics_api = "Vulkan"
-// min 24 for Vulkan
-def platformVersion = 25
+// min 24 for Vulkan; the Android V8 Intl monolith requires API 29
+def v8IntlRoot = providers.gradleProperty("NAPI_ANDROID_V8_INTL_ROOT").orNull
+def v8Monolith = v8IntlRoot && new File(v8IntlRoot, "lib/libv8_monolith.a").isFile()
+def platformVersion = v8Monolith ? 29 : 25
 
 def unity_build = "false"
 if (project.hasProperty("UNITY_BUILD")) {
