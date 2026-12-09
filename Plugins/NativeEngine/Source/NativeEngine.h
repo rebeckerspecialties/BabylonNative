@@ -13,6 +13,7 @@
 #include <Babylon/Graphics/BgfxCallback.h>
 #include <Babylon/Graphics/DynamicBufferPool.h>
 #include <Babylon/Graphics/FrameBuffer.h>
+#include <Babylon/Graphics/Texture.h>
 
 #include <napi/napi.h>
 
@@ -26,6 +27,7 @@
 
 #include <arcana/threading/cancellation.h>
 #include <array>
+#include <bitset>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -34,11 +36,6 @@
 
 namespace Babylon
 {
-    namespace Graphics
-    {
-        class Texture;
-    }
-
     class InstanceRepacker;
     class StorageBufferCopier;
 
@@ -289,8 +286,13 @@ namespace Babylon
             uint16_t NumLayers{};
             uint8_t MaxLod{UINT8_MAX};
             float PointSampleHeight{};
+            std::shared_ptr<const Graphics::Texture::ExternalBinding> ExternalBinding{};
+
+            float GetPointSampleHeight() const;
         };
         std::map<uint8_t, BoundTexture> m_boundTextures{};
+        std::bitset<UINT8_MAX + 1> m_boundExternalTextureStages{};
+        void ValidateBoundTextures() const;
         void ApplyBoundTextures(bgfx::Encoder* encoder);
 
         // TODO: This should be changed to a non-owning ref once multi-update is available.

@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 #include "node_lite.h"
-#include "js_runtime_api.h"
 #include <algorithm>
 #include <array>
 #include <cstdarg>
@@ -17,12 +16,12 @@
 #include <regex>
 #include <sstream>
 #include <utility>
-#include "child_process.h"
-#if defined(JSR_NAPI_ENGINE_V8)
-#include <napi/env.h>
-#include <libplatform/libplatform.h>
-#include <v8-initialization.h>
+#include "js_runtime_api.h"
+
+#if defined(_WIN32)
+#include <windows.h>
 #endif
+#include "child_process.h"
 
 namespace fs = std::filesystem;
 
@@ -55,7 +54,7 @@ NodeApiRef MakeNodeApiRef(napi_env env, napi_value value) {
 }
 
 template <typename TCallback>
-void ThrowJSErrorOnException(napi_env env, TCallback&& callback) {
+void ThrowJSErrorOnException(napi_env env, TCallback&& callback) noexcept {
   try {
     callback();
   } catch (const NodeLiteException& e) {
@@ -72,11 +71,13 @@ void ThrowJSErrorOnException(napi_env env, TCallback&& callback) {
 
 template <typename TCallback>
 void ExitOnException(napi_env env, TCallback&& callback) {
-  // NOT noexcept: the in-process runner (RunNodeLiteScript) installs a fatal-error handler that
-  // *throws* NodeLiteFatalError (to be caught and turned into a ProcessResult) rather than calling
-  // std::exit. ExitWithJSError/ExitWithMessage below invoke that handler, so this function must let
-  // the throw propagate -- if it were noexcept the throw would std::terminate the whole test
-  // process. (With the default handler these call std::exit and never throw.)
+  // NOT noexcept: the in-process runner (RunNodeLiteScript) installs a
+  // fatal-error handler that *throws* NodeLiteFatalError (to be caught and
+  // turned into a ProcessResult) rather than calling std::exit.
+  // ExitWithJSError/ExitWithMessage below invoke that handler, so this function
+  // must let the throw propagate -- if it were noexcept the throw would
+  // std::terminate the whole test process. (With the default handler these call
+  // std::exit and never throw.)
   try {
     callback();
   } catch (const NodeLiteException& e) {
@@ -138,7 +139,8 @@ class NodeApiCallbackInfo {
 
 std::unique_ptr<IEnvHolder> CreateEnvHolder(
     std::shared_ptr<NodeLiteTaskRunner> taskRunner,
-    std::function<void(napi_env, napi_value)> onUnhandledError);
+    std::function<void(napi_env, napi_value)> onUnhandledError,
+    std::string executablePath);
 
 //=============================================================================
 // NodeLiteModule implementation
@@ -303,11 +305,11 @@ std::string NodeLiteModule::ReadModuleFileText(napi_env env) {
   }
 
   std::string jsFilePath = args[1];
-  std::unique_ptr<NodeLiteRuntime> runtime = NodeLiteRuntime::Create(
-      std::move(taskRunner),
-      js_root.string(),
-      std::move(args),
-      NodeLiteRuntime::Callbacks{});
+  std::unique_ptr<NodeLiteRuntime> runtime =
+      NodeLiteRuntime::Create(std::move(taskRunner),
+                              js_root.string(),
+                              std::move(args),
+                              NodeLiteRuntime::Callbacks{});
   runtime->RunTestScript(jsFilePath);
 }
 
@@ -338,14 +340,16 @@ NodeLiteRuntime::NodeLiteRuntime(
       callbacks_(std::move(callbacks)) {}
 
 void NodeLiteRuntime::Initialize() {
-  env_holder_ =
-      CreateEnvHolder(task_runner_, [this](napi_env env, napi_value error) {
+  env_holder_ = CreateEnvHolder(
+      task_runner_,
+      [this](napi_env env, napi_value error) {
         NODE_LITE_ASSERT(env == env_,
                          "Unhandled error in different napi_env: %p != %p",
                          env,
                          env_);
         OnUncaughtException(error);
-      });
+      },
+      args_[0]);
   env_ = env_holder_->getEnv();
   NodeApiEnvScope env_scope{env_};
   NodeApiHandleScope handle_scope{env_};
@@ -411,9 +415,10 @@ fs::path NodeLiteRuntime::ResolveModulePath(
       return node_module_path;
     }
 #if defined(__ANDROID__)
-    // On Android the addon ships as lib<name>.so in the app's nativeLibraryDir rather than as a .node
-    // file on disk, so the existence check above fails. Resolve to the .node path anyway so
-    // LoadNativeModule runs; node_lite_android dlopens it by soname (lib<stem>.so), resolving its
+    // On Android the addon ships as lib<name>.so in the app's nativeLibraryDir
+    // rather than as a .node file on disk, so the existence check above fails.
+    // Resolve to the .node path anyway so LoadNativeModule runs;
+    // node_lite_android dlopens it by soname (lib<stem>.so), resolving its
     // napi_* imports from the shared libnapi.so.
     return node_module_path;
 #endif
@@ -470,13 +475,31 @@ void NodeLiteRuntime::RunTestScript(const std::string& script_path) {
     });
     ExitOnException(env_, [this]() {
       napi_env env = env_;
-      task_runner_->DrainTaskQueue();
-      bool microtasks_drained{};
-      NODE_LITE_CALL(jsr_drain_microtasks(env, -1, &microtasks_drained));
+      do {
+        task_runner_->DrainTaskQueue();
+        bool microtasks_drained{};
+        // Node runs microtasks inside a per-callback handle scope. Without one,
+        // handles that a QuickJS native callback creates during a promise job
+        // (it opens no scope of its own) stay alive until the script finishes,
+        // so their objects are never collected.
+        NodeApiHandleScope microtask_scope{env};
+        NODE_LITE_CALL(jsr_drain_microtasks(env, -1, &microtasks_drained));
+      } while (task_runner_->HasPendingTasks());
+      HandleUnhandledPromiseRejections();
       OnExit();
       on_exit_callbacks_.clear();
       on_uncaughtException_callbacks_.clear();
     });
+  }
+}
+
+void NodeLiteRuntime::HandleUnhandledPromiseRejections() {
+  // Matches Node.js's default unhandled-rejection mode: a rejection still
+  // unhandled once the event loop is idle is reported as an uncaught exception,
+  // so an assertion that fails inside a promise callback fails the test.
+  napi_value reason{};
+  if (env_holder_->TakeUnhandledRejection(&reason)) {
+    OnUncaughtException(reason);
   }
 }
 
@@ -491,15 +514,11 @@ void NodeLiteRuntime::OnUncaughtException(napi_value error) {
   bool shouldExit = true;
   for (NodeApiRef& callback_ref : on_uncaughtException_callbacks_) {
     napi_value callback = NodeApi::GetReferenceValue(env_, callback_ref.get());
-    napi_value result = NodeApi::CallFunction(
+    NodeApi::CallFunction(
         env_,
         callback,
         {error, NodeApi::CreateString(env_, "uncaughtException")});
-    // If at least one callback returns false, we do not exit.
-    // TODO: (vmoroz) Investigate the Node.js behavior in that case
-    // if (shouldExit && NodeApi::TypeOf(env_, result) == napi_boolean) {
-    //  shouldExit = NodeApi::GetBoolean(env_, result);
-    //}
+    // As in Node.js, a listener handles the error whatever it returns.
     shouldExit = false;
   }
 
@@ -618,12 +637,24 @@ void NodeLiteRuntime::DefineGlobalFunctions() {
   // Remove the global.require defined by Hermes
   NodeApi::DeleteProperty(env_, global, "require");
 
-  // global.gc()
+  // global.gc(). Hermes already defines it through HermesInternal.
+#if !defined(JSR_NAPI_ENGINE_HERMES)
   NodeApi::SetMethod(
       env_, global, "gc", [](napi_env env, span<napi_value> /*args*/) {
         NODE_LITE_CALL(jsr_collect_garbage(env));
+#if defined(JSR_NAPI_ENGINE_JAVASCRIPTCORE) || defined(JSR_NAPI_ENGINE_V8)
+        // The active callback/evaluation frames can keep the newly unreachable
+        // value alive. Collect once more after those frames unwind.
+        GetRuntime(env)->task_runner_->PostTask([env]() {
+          ExitOnException(env, [env]() {
+            NodeApiHandleScope scope{env};
+            NODE_LITE_CALL(jsr_collect_garbage(env));
+          });
+        });
+#endif
         return nullptr;
       });
+#endif
 
   auto set_immediate_cb = [](napi_env env, span<napi_value> args) {
     NODE_LITE_ASSERT(args.size() >= 1,
@@ -672,13 +703,14 @@ void NodeLiteRuntime::DefineGlobalFunctions() {
     NodeApi::SetPropertyString(env_, process_obj, "execPath", args_[0]);
 
     // process.target_config follows the directory where CMake staged addons.
-    NodeApi::SetPropertyString(env_, process_obj, "target_config", NODE_API_BUILD_TYPE);
+    NodeApi::SetPropertyString(
+        env_, process_obj, "target_config", NODE_API_BUILD_TYPE);
 
 // process.platform
 #ifdef WIN32
     NodeApi::SetPropertyString(env_, process_obj, "platform", "win32");
 #else
-    // TODO: (vmoroz) Add support for other platforms.
+    // The tests only distinguish Windows from other platforms.
     NodeApi::SetPropertyString(env_, process_obj, "platform", "other");
 #endif
 
@@ -727,10 +759,7 @@ void NodeLiteRuntime::DefineGlobalFunctions() {
 
     // console.log()
     NodeApi::SetMethod(
-        env_,
-        console_obj,
-        "log",
-        [this](napi_env env, span<napi_value> args) {
+        env_, console_obj, "log", [this](napi_env env, span<napi_value> args) {
           NODE_LITE_ASSERT(args.size() >= 1, "Expected at least 1 argument");
           std::string message = NodeApi::ToStdString(env, args[0]);
           EmitConsoleOutput(message, false);
@@ -753,8 +782,8 @@ void NodeLiteRuntime::DefineGlobalFunctions() {
 
 void NodeLiteRuntime::EmitConsoleOutput(const std::string& message,
                                         bool is_error) {
-  const auto& callback = is_error ? callbacks_.stderr_callback
-                                  : callbacks_.stdout_callback;
+  const auto& callback =
+      is_error ? callbacks_.stderr_callback : callbacks_.stdout_callback;
   if (callback) {
     callback(message);
     return;
@@ -862,6 +891,10 @@ void NodeLiteTaskRunner::DrainTaskQueue() noexcept {
   }
 }
 
+bool NodeLiteTaskRunner::HasPendingTasks() const noexcept {
+  return !task_queue_.empty();
+}
+
 /*static*/ void NodeLiteTaskRunner::PostTaskCallback(
     void* task_runner_data,
     void* task_data,
@@ -896,9 +929,9 @@ NodeApiHandleScope::NodeApiHandleScope(napi_env env) noexcept : env_{env} {
 }
 
 NodeApiHandleScope::~NodeApiHandleScope() noexcept {
-  // Destructors must not throw: this can run while a NodeLiteFatalError unwinds (a failing test in
-  // the in-process runner). Ignore the status rather than NODE_LITE_CALL, which would throw and
-  // std::terminate during unwinding.
+  // Destructors must not throw: this can run while a NodeLiteFatalError unwinds
+  // (a failing test in the in-process runner). Ignore the status rather than
+  // NODE_LITE_CALL, which would throw and std::terminate during unwinding.
   static_cast<void>(napi_close_handle_scope(env_, scope_));
 }
 
@@ -946,8 +979,8 @@ NodeApiEnvScope& NodeApiEnvScope::operator=(NodeApiEnvScope&& other) noexcept {
   return previous;
 }
 
-/*static*/ NodeLiteErrorHandler::Handler& NodeLiteErrorHandler::GetHandler()
-    noexcept {
+/*static*/ NodeLiteErrorHandler::Handler&
+NodeLiteErrorHandler::GetHandler() noexcept {
   static Handler handler = DefaultFatalErrorHandler;
   return handler;
 }
@@ -972,8 +1005,9 @@ NodeApiEnvScope& NodeApiEnvScope::operator=(NodeApiEnvScope&& other) noexcept {
     const napi_extended_error_info* error_info{};
     napi_status status = napi_get_last_error_info(env, &error_info);
     if (status != napi_ok) {
-      NodeLiteErrorHandler::ExitWithMessage(
-          "", [&](std::ostream& os) { os << "Failed to get last error info: " << status; });
+      NodeLiteErrorHandler::ExitWithMessage("", [&](std::ostream& os) {
+        os << "Failed to get last error info: " << status;
+      });
     }
     errorMessage = error_info->error_message;
   }
@@ -998,7 +1032,6 @@ NodeApiEnvScope& NodeApiEnvScope::operator=(NodeApiEnvScope&& other) noexcept {
 
 /*static*/ [[noreturn]] void NodeLiteErrorHandler::ExitWithJSError(
     napi_env env, napi_value error) {
-  // TODO: protect from stack overflow
   napi_valuetype error_value_type = NodeApi::TypeOf(env, error);
   if (error_value_type == napi_object) {
     std::string name = NodeApi::GetPropertyString(env, error, "name");
@@ -1321,9 +1354,8 @@ NodeApiEnvScope& NodeApiEnvScope::operator=(NodeApiEnvScope&& other) noexcept {
   return result;
 }
 
-/*static*/ napi_value NodeApi::CallFunction(napi_env env,
-                                            napi_value func,
-                                            std::initializer_list<napi_value> args) {
+/*static*/ napi_value NodeApi::CallFunction(
+    napi_env env, napi_value func, std::initializer_list<napi_value> args) {
   napi_value result{};
   NODE_LITE_CALL(napi_call_function(
       env, GetUndefined(env), func, args.size(), args.begin(), &result));
@@ -1334,7 +1366,6 @@ NodeApiEnvScope& NodeApiEnvScope::operator=(NodeApiEnvScope&& other) noexcept {
                                               std::string_view name,
                                               NodeApiCallback cb) {
   napi_value result{};
-  auto callback = std::make_unique<NodeApiCallback>(std::move(cb));
   NODE_LITE_CALL(napi_create_function(
       env,
       name.data(),
@@ -1349,18 +1380,10 @@ NodeApiEnvScope& NodeApiEnvScope::operator=(NodeApiEnvScope&& other) noexcept {
         });
         return result;
       },
-      callback.get(),
+      // TODO: #2127, #2128 Free this with napi_add_finalizer once Chakra and
+      // QuickJS implement it.
+      new NodeApiCallback(std::move(cb)),
       &result));
-  NODE_LITE_CALL(napi_add_finalizer(
-      env,
-      result,
-      callback.get(),
-      [](napi_env, void* data, void*) {
-        delete static_cast<NodeApiCallback*>(data);
-      },
-      nullptr,
-      nullptr));
-  callback.release();
   return result;
 }
 
@@ -1400,10 +1423,12 @@ ProcessResult RunNodeLiteScript(const std::filesystem::path& js_root,
       }
       result.std_error += info.details;
     }
-    // If this handler is reached while another exception is already unwinding (e.g. invoked from a
-    // teardown destructor after a failing test in the in-process runner), throwing again would be a
-    // second in-flight exception -> std::terminate (the "double exception" abort). The result is
-    // already captured above, so just return and let the original exception reach the catch below.
+    // If this handler is reached while another exception is already unwinding
+    // (e.g. invoked from a teardown destructor after a failing test in the
+    // in-process runner), throwing again would be a second in-flight exception
+    // -> std::terminate (the "double exception" abort). The result is already
+    // captured above, so just return and let the original exception reach the
+    // catch below.
     if (std::uncaught_exceptions() > 0) {
       return;
     }
@@ -1459,17 +1484,13 @@ ProcessResult RunNodeLiteScript(const std::filesystem::path& js_root,
 
 }  // namespace node_api_tests
 
+#if !defined(__ANDROID__)
 int main(int argc, char* argv[]) {
-#if defined(JSR_NAPI_ENGINE_V8)
-  // The in-process mobile test runner uses AppRuntime's platform and does not enter main.
-  auto platform = v8::platform::NewDefaultPlatform();
-  v8::V8::InitializePlatform(platform.get());
-  v8::V8::Initialize();
+#if defined(_WIN32)
+  ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #endif
+
   node_api_tests::NodeLiteRuntime::Run(
       std::vector<std::string>(argv, argv + argc));
-#if defined(JSR_NAPI_ENGINE_V8)
-  v8::V8::Dispose();
-  v8::V8::DisposePlatform();
-#endif
 }
+#endif

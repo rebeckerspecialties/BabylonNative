@@ -210,6 +210,11 @@ else()
     message(FATAL_ERROR "UnitTests requires either NativeEngine or NativeWgpu.")
 endif()
 
+if(GRAPHICS_API STREQUAL "Metal")
+    set(SOURCES ${SOURCES}
+        "Source/Tests.ExternalTexture.Metal.cpp")
+endif()
+
 if(APPLE)
     set(SOURCES ${SOURCES} "Source/App.Apple.mm" "Source/Tests.NativeXr.CameraTexture.mm")
     set_source_files_properties("Source/Tests.NativeXr.CameraTexture.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

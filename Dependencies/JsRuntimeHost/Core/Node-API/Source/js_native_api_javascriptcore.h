@@ -34,7 +34,8 @@ struct napi_env__ {
   JSValueRef function_info_symbol{};
   JSValueRef reference_info_symbol{};
   JSValueRef wrapper_info_symbol{};
-  JSValueRef function_prototype_call{};
+  JSObjectRef function_prototype_call{};
+  JSObjectRef to_number_function{};
   JSValueRef is_bigint_function{};
   JSValueRef bigint_constructor{};
   JSValueRef bigint_as_int_n{};
@@ -71,6 +72,7 @@ struct napi_env__ {
     init_is_bigint_function();
     init_bigint_intrinsics();
     init_arraybuffer_intrinsics();
+    init_to_number_function();
   }
 
   ~napi_env__() {
@@ -79,6 +81,7 @@ struct napi_env__ {
       instance_data_finalize_cb(this, instance_data, instance_data_finalize_hint);
     }
     deinit_refs();
+    deinit_symbol(to_number_function);
     deinit_symbol(arraybuffer_slice);
     deinit_symbol(arraybuffer_detached_getter);
     deinit_symbol(arraybuffer_transfer);
@@ -122,6 +125,7 @@ struct napi_env__ {
   void init_is_bigint_function();
   void init_bigint_intrinsics();
   void init_arraybuffer_intrinsics();
+  void init_to_number_function();
   void deinit_symbol(JSValueRef symbol);
 };
 

@@ -30,6 +30,7 @@
 #include <arcana/threading/task.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -64,9 +65,13 @@ namespace Babylon::Embedding
         // never constructed in this configuration; the NativeWebGPU plugin owns
         // the device/surface/present lifecycle instead. m_dawnInitialized latches
         // the first-attach init; m_dawnFrameInFlight throttles the per-frame
-        // JS-thread dispatch (host RenderFrame -> NativeWebGPU::Tick).
+        // JS-thread dispatch (host RenderFrame -> NativeWebGPU::Tick). It is
+        // guarded by m_dawnFrameMutex, and m_dawnFrameDone is signaled when the
+        // dispatched frame finishes so RenderFrame can wait for it.
         bool m_dawnInitialized{false};
-        std::atomic<bool> m_dawnFrameInFlight{false};
+        bool m_dawnFrameInFlight{false};
+        std::mutex m_dawnFrameMutex;
+        std::condition_variable m_dawnFrameDone;
 #endif
 
 #if BABYLON_NATIVE_POLYFILL_CANVAS

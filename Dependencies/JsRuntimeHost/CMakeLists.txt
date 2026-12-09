@@ -76,6 +76,7 @@ endif()
 
 # General
 option(JSRUNTIMEHOST_TESTS "Include JsRuntimeHost Tests." ${PROJECT_IS_TOP_LEVEL})
+option(JSRUNTIMEHOST_NODE_API_TESTS "Include the Node-API conformance tests. Requires JSRUNTIMEHOST_TESTS." OFF)
 option(NAPI_BUILD_ABI "Build the ABI layer." ON)
 option(BABYLON_DEBUG_TRACE "Debug Trace callback."  OFF)
 

@@ -953,18 +953,6 @@ void napi_env__::deinit_symbol(JSValueRef symbol) {
   }
 }
 
-void napi_env__::init_function_prototype_call() {
-  // Capture the canonical Function.prototype.call once, at env init, so napi_call_function does not
-  // depend on a target function's own (user-overridable) "call" property.
-  JSObjectRef global = JSContextGetGlobalObject(context);
-  JSValueRef function_ctor = JSObjectGetProperty(context, global, JSString("Function"), nullptr);
-  JSObjectRef function_ctor_obj = JSValueToObject(context, function_ctor, nullptr);
-  JSValueRef prototype = JSObjectGetProperty(context, function_ctor_obj, JSString("prototype"), nullptr);
-  JSObjectRef prototype_obj = JSValueToObject(context, prototype, nullptr);
-  function_prototype_call = JSObjectGetProperty(context, prototype_obj, JSString("call"), nullptr);
-  JSValueProtect(context, function_prototype_call);
-}
-
 void napi_env__::init_is_bigint_function() {
   // Cache a `typeof v === 'bigint'` predicate so napi_typeof can detect BigInt on JSC builds whose C
   // API does not expose kJSTypeBigInt (e.g. jsc-android). On macOS 15+/iOS 18+ napi_typeof uses the
@@ -1039,6 +1027,22 @@ void napi_env__::init_arraybuffer_intrinsics() {
   if (exception == nullptr) {
     arraybuffer_detached_getter = ProtectIntrinsicFunction(context, getter);
   }
+}
+
+void napi_env__::init_function_prototype_call() {
+  JSObjectRef global = JSContextGetGlobalObject(context);
+  JSValueRef constructor = JSObjectGetProperty(context, global, JSString("Function"), nullptr);
+  JSValueRef prototype = JSObjectGetProperty(context, JSValueToObject(context, constructor, nullptr), JSString("prototype"), nullptr);
+  JSValueRef call = JSObjectGetProperty(context, JSValueToObject(context, prototype, nullptr), JSString("call"), nullptr);
+  function_prototype_call = JSValueToObject(context, call, nullptr);
+  JSValueProtect(context, function_prototype_call);
+}
+
+// Unary plus is ECMAScript ToNumber, for the values JSValueToNumber gets wrong (see napi_coerce_to_number).
+void napi_env__::init_to_number_function() {
+  JSValueRef function = JSEvaluateScript(context, JSString("(function (value) { return +value; })"), nullptr, nullptr, 0, nullptr);
+  to_number_function = JSValueToObject(context, function, nullptr);
+  JSValueProtect(context, to_number_function);
 }
 
 // Warning: Keep in-sync with napi_status enum
@@ -1926,27 +1930,31 @@ napi_status napi_call_function(napi_env env,
   }
 
   RETURN_STATUS_IF_FALSE(env, JSValueIsObject(env->context, ToJSValue(func)), napi_function_expected);
-  JSObjectRef function_object = ToJSObject(env, func);
-
-  std::vector<JSValueRef> call_args(argc + 1);
+  // Avoid a heap allocation for the common small argument counts.
+  constexpr size_t kStackArgCount = 16;
+  JSValueRef stack_args[kStackArgCount];
+  std::vector<JSValueRef> heap_args;
+  const size_t call_argc = argc + 1;
+  JSValueRef* call_args = stack_args;
+  if (call_argc > kStackArgCount) {
+    heap_args.resize(call_argc);
+    call_args = heap_args.data();
+  }
   call_args[0] = ToJSValue(recv);
   for (size_t i = 0; i < argc; ++i) {
     call_args[i + 1] = ToJSValue(argv[i]);
   }
 
+  // The C API accepts only an object receiver and otherwise coerces `this`.
+  // The captured intrinsic preserves strict receivers without consulting func.call.
   JSValueRef exception{};
-  // Invoke through the canonical Function.prototype.call (captured at env init), not the target's own
-  // "call" property -- user code could override func.call and change native call behavior.
-  JSObjectRef call_object =
-      JSValueToObject(env->context, env->function_prototype_call, &exception);
-  CHECK_JSC(env, exception);
-
-  JSValueRef return_value{JSObjectCallAsFunction(env->context,
-                                                 call_object,
-                                                 function_object,
-                                                 call_args.size(),
-                                                 call_args.data(),
-                                                 &exception)};
+  JSValueRef return_value{JSObjectCallAsFunction(
+    env->context,
+    env->function_prototype_call,
+    ToJSObject(env, func),
+    call_argc,
+    call_args,
+    &exception)};
   CHECK_JSC(env, exception);
 
   if (result != nullptr) {
@@ -2504,8 +2512,26 @@ napi_status napi_coerce_to_number(napi_env env,
   CHECK_ARG(env, value);
   CHECK_ARG(env, result);
 
+  JSValueRef jsValue{ToJSValue(value)};
+  const JSType type{JSValueGetType(env->context, jsValue)};
+  if (type == kJSTypeNumber) {
+    *result = value;
+    return napi_ok;
+  }
+
+  // ECMAScript ToNumber (ECMA-262 7.1.4) throws a TypeError for a BigInt, including one an object's valueOf
+  // returns, but JSValueToNumber converts it. So objects and BigInts take unary plus instead.
+  // kJSTypeBigInt (macOS 15, iOS 18) follows kJSTypeSymbol and is missing from older headers; older
+  // engines report a BigInt as an object.
   JSValueRef exception{};
-  double number{JSValueToNumber(env->context, ToJSValue(value), &exception)};
+  if (type == kJSTypeObject || type == static_cast<JSType>(kJSTypeSymbol + 1)) {
+    JSValueRef number{JSObjectCallAsFunction(env->context, env->to_number_function, nullptr, 1, &jsValue, &exception)};
+    CHECK_JSC(env, exception);
+    *result = ToNapi(number);
+    return napi_ok;
+  }
+
+  double number{JSValueToNumber(env->context, jsValue, &exception)};
   CHECK_JSC(env, exception);
 
   *result = ToNapi(JSValueMakeNumber(env->context, number));
