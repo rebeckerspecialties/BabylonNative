@@ -4443,10 +4443,6 @@ namespace Babylon::Plugins::NativeWgpu
             info.Set("device", Napi::String::New(env, "0"));
             BabylonWgpuFeatureInfo featureInfo{};
             const bool hasFeatureInfo = babylon_wgpu_get_feature_info(&featureInfo);
-            if (hasFeatureInfo && featureInfo.xr_stereo_multiview)
-            {
-                limits.Set("maxViewCount", Napi::Number::From(env, 2));
-            }
             if (hasFeatureInfo && featureInfo.subgroup)
             {
                 info.Set("subgroupMinSize", Napi::Number::From(env, featureInfo.min_subgroup_size));
