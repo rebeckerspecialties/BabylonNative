@@ -217,6 +217,7 @@ pub struct BabylonWgpuFeatureInfo {
     pub max_subgroup_size: u32,
     pub timestamp_query: u32,
     pub xr_stereo_multiview: u32,
+    pub multisample_array: u32,
 }
 
 #[repr(C)]
@@ -2679,6 +2680,7 @@ mod upstream_wgpu_native {
             timestamp_query: (features.contains(wgpu::Features::TIMESTAMP_QUERY)
                 && timestamp_period_ns == 1.0) as u32,
             xr_stereo_multiview: features.contains(wgpu::Features::MULTIVIEW) as u32,
+            multisample_array: features.contains(wgpu::Features::MULTISAMPLE_ARRAY) as u32,
         }
     }
 
@@ -10985,6 +10987,9 @@ mod upstream_wgpu_native {
             if limits.max_multiview_view_count >= 2 {
                 required_features |= supported_features & wgpu::Features::MULTIVIEW;
             }
+            if supported_features.contains(wgpu::Features::MULTISAMPLE_ARRAY) {
+                required_features |= wgpu::Features::MULTISAMPLE_ARRAY;
+            }
             if supported_features.contains(wgpu::Features::EXTERNAL_TEXTURE) {
                 required_features |= wgpu::Features::EXTERNAL_TEXTURE;
             }
@@ -11299,6 +11304,121 @@ mod upstream_wgpu_native {
             assert!(context.resources.textures[&right].xr_release == super::XrReleaseState::Initialized);
             assert_eq!(context.read_texture_pixel_rgba(left, 0, 0).unwrap(), [0; 4]);
             assert_eq!(context.read_texture_pixel_rgba(right, 0, 0).unwrap(), [30, 20, 10, 255]);
+        }
+
+        #[test]
+        #[ignore = "requires a native GPU adapter; run explicitly on device"]
+        fn multiview_msaa_array_resolves_distinct_eyes() {
+            let mut context = super::InteropBackendContext::create(super::LocalBootstrapConfig {
+                width: 16, height: 16, surface_layer: std::ptr::null_mut(), prefer_low_power: false, hdr10: false,
+            }).unwrap();
+            let features = context.runtime.device.features();
+            assert!(
+                features.contains(wgpu::Features::MULTISAMPLE_ARRAY),
+                "expected MULTISAMPLE_ARRAY enabled on Metal/Vulkan adapter"
+            );
+            if !features.contains(wgpu::Features::MULTIVIEW) {
+                return;
+            }
+            // Match Babylon.js WebGPUTextureManager.createMSAATexture (RenderAttachment | TextureBinding = 20)
+            let msaa_color = context.create_texture(
+                r#"{"size":{"width":8,"height":8,"depthOrArrayLayers":2},"format":"rgba8unorm","sampleCount":4,"usage":20}"#
+            ).unwrap();
+            let msaa_depth = context.create_texture(
+                r#"{"size":{"width":8,"height":8,"depthOrArrayLayers":2},"format":"depth24plus-stencil8","sampleCount":4,"usage":20}"#
+            ).unwrap();
+            let resolve_color = context.create_texture(
+                r#"{"size":{"width":8,"height":8,"depthOrArrayLayers":2},"format":"rgba8unorm","sampleCount":1,"usage":17}"#
+            ).unwrap();
+            let array_view_desc = r#"{"dimension":"2d-array","baseArrayLayer":0,"arrayLayerCount":2}"#;
+            let msaa_color_view = context.create_texture_view(msaa_color, array_view_desc).unwrap();
+            let msaa_depth_view = context.create_texture_view(msaa_depth, array_view_desc).unwrap();
+            let resolve_color_view = context.create_texture_view(resolve_color, array_view_desc).unwrap();
+
+            let shader = context.create_shader_module(r#"
+                struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) eye: u32 };
+                @vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(view_index) eye: u32) -> VsOut {
+                    var p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+                    return VsOut(vec4<f32>(p[vid], 0.5, 1.0), eye);
+                }
+                @fragment fn fs(in: VsOut) -> @location(0) vec4<f32> {
+                    return select(vec4<f32>(1.0, 0.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 1.0, 1.0), in.eye != 0u);
+                }
+            "#).unwrap();
+            let pipeline_desc = serde_json::json!({
+                "layout": "auto",
+                "vertex": { "module": { "$nativeId": shader }, "entryPoint": "vs" },
+                "fragment": {
+                    "module": { "$nativeId": shader },
+                    "entryPoint": "fs",
+                    "targets": [{ "format": "rgba8unorm" }]
+                },
+                "depthStencil": { "format": "depth24plus-stencil8", "depthWriteEnabled": true, "depthCompare": "always" },
+                "multisample": { "count": 4 },
+                "multiviewMask": 3
+            });
+            let pipeline = context.create_render_pipeline(&pipeline_desc.to_string()).unwrap();
+
+            let enc = context.create_command_encoder().unwrap();
+            let pass_desc = serde_json::json!({
+                "colorAttachments": [{
+                    "view": { "$nativeId": msaa_color_view },
+                    "resolveTarget": { "$nativeId": resolve_color_view },
+                    "loadOp": "clear",
+                    "storeOp": "discard",
+                    "clearValue": { "r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0 }
+                }],
+                "depthStencilAttachment": {
+                    "view": { "$nativeId": msaa_depth_view },
+                    "depthLoadOp": "clear",
+                    "depthStoreOp": "discard",
+                    "depthClearValue": 1.0,
+                    "stencilLoadOp": "clear",
+                    "stencilStoreOp": "discard",
+                    "stencilClearValue": 0
+                },
+                "multiviewMask": 3
+            });
+            let pass = context.command_encoder_begin_render_pass(enc, &pass_desc.to_string()).unwrap();
+            context.render_pass_set_pipeline(pass, pipeline).unwrap();
+            context.render_pass_push_command(pass, super::RenderPassCommand::Draw {
+                vertices: 0..3, instances: 0..1,
+            }).unwrap();
+            context.render_pass_end(pass).unwrap();
+            let cmd = context.command_encoder_finish(enc).unwrap();
+            context.queue_submit(&[cmd]).unwrap();
+
+            // Read back eye 0 and eye 1 from the 2-layer resolve texture
+            let read_layer = |layer: u32| -> [u8; 4] {
+                let buf = context.runtime.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("mv_msaa_readback"),
+                    size: 256,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let mut encoder = context.runtime.device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &context.resources.textures[&resolve_color].texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 4, y: 4, z: layer },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buf,
+                        layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(1) },
+                    },
+                    wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                );
+                let idx = context.runtime.queue.submit([encoder.finish()]);
+                let slice = buf.slice(..4);
+                slice.map_async(wgpu::MapMode::Read, |_| {});
+                context.runtime.device.poll(wgpu::PollType::Wait { submission_index: idx, timeout: Some(std::time::Duration::from_secs(5)) }).unwrap();
+                let data = slice.get_mapped_range().unwrap();
+                [data[0], data[1], data[2], data[3]]
+            };
+            assert_eq!(read_layer(0), [255, 0, 0, 255], "eye 0 should resolve to red");
+            assert_eq!(read_layer(1), [0, 0, 255, 255], "eye 1 should resolve to blue");
         }
 
         #[test]

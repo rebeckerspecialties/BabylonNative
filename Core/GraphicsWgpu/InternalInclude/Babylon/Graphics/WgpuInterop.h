@@ -44,6 +44,7 @@ struct BabylonWgpuFeatureInfo final
     uint32_t max_subgroup_size{};
     uint32_t timestamp_query{};
     uint32_t xr_stereo_multiview{};
+    uint32_t multisample_array{};
 };
 
 struct BabylonWgpuMappedRangeWrite final
