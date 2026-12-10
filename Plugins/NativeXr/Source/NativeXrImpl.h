@@ -157,6 +157,7 @@ namespace Babylon
                 // Destroy the OpenXR session before returning the window to Vulkan WSI.
                 std::optional<gsl::final_action<void (*)()>> ResumeWindowPresentation;
                 bool WaitForProjectionRelease{};
+                bool EmitReleaseBarrier{};
                 std::map<uint64_t, ViewConfiguration::RenderTarget> AcquiredLayers;
                 ViewConfiguration::RenderTarget Warp;
                 uint32_t WarpViews{};

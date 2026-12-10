@@ -384,9 +384,11 @@ namespace Babylon
                             {
                                 session->EnableImmersiveAr();
                             }
-                            // GPU-side Vulkan barrier in prepare_openxr_textures_for_release flushes
-                            // tiled color writes on the shared VkQueue without CPU-side blocking.
+                            // Emit the GPU-side Vulkan write-flush barrier only for immersive-ar
+                            // passthrough (Adreno 540 compositor), keeping VR sessions free of
+                            // the extra command encoder and VkCommandBuffer submission.
                             m_sessionState->WaitForProjectionRelease = false;
+                            m_sessionState->EmitReleaseBarrier = immersiveAr;
 #else
                             static_cast<void>(immersiveAr);
 #endif
@@ -948,7 +950,11 @@ namespace Babylon
             {
                 auto* timing = m_sessionState->Frame->Timing;
                 const auto start = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-                if (!babylon_wgpu_native_finish_openxr_images(colorTextures.data(), colorTextures.size(), m_sessionState->WaitForProjectionRelease))
+                if (!babylon_wgpu_native_finish_openxr_images(
+                        colorTextures.data(),
+                        colorTextures.size(),
+                        m_sessionState->WaitForProjectionRelease,
+                        m_sessionState->EmitReleaseBarrier))
                 {
                     throw std::runtime_error{"NativeXR failed to prepare its WebGPU color textures for OpenXR release: " + GetLastWgpuError()};
                 }

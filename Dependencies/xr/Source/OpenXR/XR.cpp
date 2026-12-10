@@ -1126,18 +1126,19 @@ namespace xr
                         CheckXr(result, "apply projection foveation profile");
                         ActiveFoveation = level;
                     }
-                    auto acquireInfo =
-                        MakeXr<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
-                    CheckXr(
-                        xrAcquireSwapchainImage(
-                            viewSwapchain.Handle,
-                            &acquireInfo,
-                            &viewSwapchain.ImageIndex),
-                        "xrAcquireSwapchainImage");
                     {
+                        // Serialize swapchain acquire/wait/release across the UI and JS threads.
                         // Defer xrWaitSwapchainImage until just before GPU queue submission so JS
                         // simulation, culling, and command encoding overlap with prior GPU work.
                         std::lock_guard lock{SwapchainWaitMutex};
+                        auto acquireInfo =
+                            MakeXr<XrSwapchainImageAcquireInfo>(XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
+                        CheckXr(
+                            xrAcquireSwapchainImage(
+                                viewSwapchain.Handle,
+                                &acquireInfo,
+                                &viewSwapchain.ImageIndex),
+                            "xrAcquireSwapchainImage");
                         viewSwapchain.ImageAcquired = true;
                         viewSwapchain.ImageWaited = false;
                     }
@@ -1268,19 +1269,30 @@ namespace xr
                 projection = &projectionLayer;
             }
 
-            WaitForAcquiredSwapchainImages();
-            for (auto& viewSwapchain : ViewSwapchains)
             {
-                if (viewSwapchain.ImageAcquired)
+                std::lock_guard lock{SwapchainWaitMutex};
+                for (auto& viewSwapchain : ViewSwapchains)
                 {
-                    auto releaseInfo =
-                        MakeXr<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
-                    CheckXr(
-                        xrReleaseSwapchainImage(viewSwapchain.Handle, &releaseInfo),
-                        "xrReleaseSwapchainImage");
-                    std::lock_guard lock{SwapchainWaitMutex};
-                    viewSwapchain.ImageAcquired = false;
-                    viewSwapchain.ImageWaited = false;
+                    if (viewSwapchain.ImageAcquired)
+                    {
+                        if (!viewSwapchain.ImageWaited)
+                        {
+                            auto imageWaitInfo =
+                                MakeXr<XrSwapchainImageWaitInfo>(XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
+                            imageWaitInfo.timeout = XR_INFINITE_DURATION;
+                            CheckXr(
+                                xrWaitSwapchainImage(viewSwapchain.Handle, &imageWaitInfo),
+                                "xrWaitSwapchainImage");
+                            viewSwapchain.ImageWaited = true;
+                        }
+                        auto releaseInfo =
+                            MakeXr<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
+                        CheckXr(
+                            xrReleaseSwapchainImage(viewSwapchain.Handle, &releaseInfo),
+                            "xrReleaseSwapchainImage");
+                        viewSwapchain.ImageAcquired = false;
+                        viewSwapchain.ImageWaited = false;
+                    }
                 }
             }
 

@@ -2034,7 +2034,7 @@ pub extern "C" fn babylon_wgpu_native_prepare_openxr_textures_for_release(
     texture_ids: *const u64,
     count: usize,
 ) -> bool {
-    babylon_wgpu_native_finish_openxr_images(texture_ids, count, false)
+    babylon_wgpu_native_finish_openxr_images(texture_ids, count, false, false)
 }
 
 #[no_mangle]
@@ -2042,6 +2042,7 @@ pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
     texture_ids: *const u64,
     count: usize,
     wait_for_completion: bool,
+    emit_release_barrier: bool,
 ) -> bool {
     if count == 0 {
         return true;
@@ -2059,7 +2060,7 @@ pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
                 return Err("NativeXR color texture list was null".to_string());
             }
             let ids = unsafe { std::slice::from_raw_parts(texture_ids, count) };
-            let submitted = backend.prepare_openxr_textures_for_release(ids)?;
+            let submitted = backend.prepare_openxr_textures_for_release(ids, emit_release_barrier)?;
             Ok(match submitted {
                 Some(index) if wait_for_completion => Release::Wait(backend.release_device(), index),
                 _ => Release::Submitted,
@@ -8055,6 +8056,7 @@ mod upstream_wgpu_native {
         pub fn prepare_openxr_textures_for_release(
             &mut self,
             texture_ids: &[u64],
+            emit_release_barrier: bool,
         ) -> Result<Option<wgpu::SubmissionIndex>, String> {
             if texture_ids.is_empty() {
                 return Ok(None);
@@ -8139,15 +8141,15 @@ mod upstream_wgpu_native {
             }
             #[cfg(target_os = "android")]
             self.eye_timer.finish(&self.runtime.device, &self.runtime.queue, &mut encoder);
-            // Emit an unconditional GPU-side Vulkan color-attachment write-flush barrier for
-            // every released OpenXR texture so tiled GPUs (Adreno 540 passthrough compositor)
-            // flush GMEM writes to memory on the shared VkQueue with zero CPU wait.
-            let mut command_buffers: Vec<wgpu::CommandBuffer> = Vec::with_capacity(2);
+            // Emit a GPU-side Vulkan color-attachment write-flush barrier only when the session
+            // requires it (immersive-ar passthrough compositor on tiled GPUs such as Adreno 540),
+            // avoiding an extra command encoder and VkCommandBuffer submission on VR apps.
+            let mut command_buffers: Vec<wgpu::CommandBuffer> = Vec::with_capacity(if emit_release_barrier { 2 } else { 1 });
             command_buffers.push(encoder.finish());
             // Use a dedicated raw-only HAL CommandEncoder for the Vulkan write-flush barrier:
             // wgpu-core forbids mixing wgpu encoding API calls with as_hal_mut on the same encoder.
             #[cfg(target_os = "android")]
-            {
+            if emit_release_barrier {
                 let mut barrier_ids: Vec<u64> = Vec::with_capacity(texture_ids.len());
                 for &id in texture_ids {
                     if !barrier_ids.contains(&id) {
@@ -11265,10 +11267,10 @@ mod upstream_wgpu_native {
             let descriptor = r#"{"size":{"width":1,"height":1},"format":"rgba8unorm","usage":19}"#;
             let left = context.create_texture(descriptor).unwrap();
             let right = context.create_texture(descriptor).unwrap();
-            assert!(context.prepare_openxr_textures_for_release(&[]).unwrap().is_none());
-            assert!(context.prepare_openxr_textures_for_release(&[left, u64::MAX]).is_err());
+            assert!(context.prepare_openxr_textures_for_release(&[], false).unwrap().is_none());
+            assert!(context.prepare_openxr_textures_for_release(&[left, u64::MAX], false).is_err());
             assert!(context.resources.textures[&left].xr_release == super::XrReleaseState::FirstUse);
-            let index = context.prepare_openxr_textures_for_release(&[left]).unwrap().expect("nonempty release submission");
+            let index = context.prepare_openxr_textures_for_release(&[left], false).unwrap().expect("nonempty release submission");
             context.release_device().poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: Some(std::time::Duration::from_secs(5)) }).unwrap();
             assert_eq!(context.read_texture_pixel_rgba(left, 0, 0).unwrap(), [0; 4]);
             for (id, pixel) in [(left, [10, 20, 30, 255]), (right, [30, 20, 10, 255])] {
@@ -11276,9 +11278,9 @@ mod upstream_wgpu_native {
                 context.runtime.queue.write_texture(tex.as_image_copy(), &pixel,
                     wgpu::TexelCopyBufferLayout::default(), tex.size());
             }
-            assert!(context.prepare_openxr_textures_for_release(&[left, u64::MAX]).is_err());
+            assert!(context.prepare_openxr_textures_for_release(&[left, u64::MAX], false).is_err());
             for ids in [&[left][..], &[left, right], &[left, left]] {
-                context.prepare_openxr_textures_for_release(ids).unwrap();
+                context.prepare_openxr_textures_for_release(ids, false).unwrap();
                 assert_eq!(context.read_texture_pixel_rgba(left, 0, 0).unwrap(), [10, 20, 30, 255]);
                 assert_eq!(context.read_texture_pixel_rgba(right, 0, 0).unwrap(), [30, 20, 10, 255]);
             }
@@ -11290,9 +11292,9 @@ mod upstream_wgpu_native {
             let pass = context.command_encoder_begin_render_pass(encoder, &descriptor.to_string()).unwrap();
             context.render_pass_end(pass).unwrap();
             let buffer = context.command_encoder_finish(encoder).unwrap();
-            context.prepare_openxr_textures_for_release(&[left, right]).unwrap();
+            context.prepare_openxr_textures_for_release(&[left, right], false).unwrap();
             context.queue_submit(&[buffer]).unwrap();
-            context.prepare_openxr_textures_for_release(&[left, right]).unwrap();
+            context.prepare_openxr_textures_for_release(&[left, right], false).unwrap();
             assert!(context.resources.textures[&left].xr_release == super::XrReleaseState::MayDiscard);
             assert!(context.resources.textures[&right].xr_release == super::XrReleaseState::Initialized);
             assert_eq!(context.read_texture_pixel_rgba(left, 0, 0).unwrap(), [0; 4]);
