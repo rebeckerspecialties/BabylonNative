@@ -20,10 +20,12 @@
 #include "MediaSurfaceLayout.h"
 #include "ControllerProfiles.h"
 #include "PassthroughLayer.h"
+#include "SessionTeardown.h"
 #include "SpaceWarpSwapchains.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -247,18 +249,27 @@ namespace xr
                 return false;
             }
             auto appContext = android::global::GetAppContext();
-
-            PFN_xrInitializeLoaderKHR initializeLoader{};
-            if (XR_SUCCEEDED(xrGetInstanceProcAddr(
-                    XR_NULL_HANDLE,
-                    "xrInitializeLoaderKHR",
-                    reinterpret_cast<PFN_xrVoidFunction*>(&initializeLoader))) &&
-                initializeLoader != nullptr)
+            if (!appContext)
             {
-                auto loaderInfo = MakeXr<XrLoaderInitInfoAndroidKHR>(XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR);
-                loaderInfo.applicationVM = javaVm;
-                loaderInfo.applicationContext = static_cast<jobject>(appContext);
-                CheckXr(initializeLoader(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&loaderInfo)), "xrInitializeLoaderKHR");
+                return false;
+            }
+
+            static std::atomic<bool> loaderInitialized{false};
+            if (!loaderInitialized.load(std::memory_order_acquire))
+            {
+                PFN_xrInitializeLoaderKHR initializeLoader{};
+                if (XR_SUCCEEDED(xrGetInstanceProcAddr(
+                        XR_NULL_HANDLE,
+                        "xrInitializeLoaderKHR",
+                        reinterpret_cast<PFN_xrVoidFunction*>(&initializeLoader))) &&
+                    initializeLoader != nullptr)
+                {
+                    auto loaderInfo = MakeXr<XrLoaderInitInfoAndroidKHR>(XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR);
+                    loaderInfo.applicationVM = javaVm;
+                    loaderInfo.applicationContext = static_cast<jobject>(appContext);
+                    CheckXr(initializeLoader(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&loaderInfo)), "xrInitializeLoaderKHR");
+                    loaderInitialized.store(true, std::memory_order_release);
+                }
             }
 
             uint32_t extensionCount{};
@@ -320,11 +331,17 @@ namespace xr
             }
             auto createInfo = MakeXr<XrInstanceCreateInfo>(XR_TYPE_INSTANCE_CREATE_INFO);
             createInfo.next = &androidCreateInfo;
-            std::strncpy(createInfo.applicationInfo.applicationName, AppName.c_str(), XR_MAX_APPLICATION_NAME_SIZE - 1);
+            const char* safeAppName = AppName.empty() ? "Babylon Native" : AppName.c_str();
+            std::strncpy(createInfo.applicationInfo.applicationName, safeAppName, XR_MAX_APPLICATION_NAME_SIZE - 1);
+            createInfo.applicationInfo.applicationName[XR_MAX_APPLICATION_NAME_SIZE - 1] = '\0';
             std::strncpy(createInfo.applicationInfo.engineName, "BabylonNative", XR_MAX_ENGINE_NAME_SIZE - 1);
+            createInfo.applicationInfo.engineName[XR_MAX_ENGINE_NAME_SIZE - 1] = '\0';
             createInfo.applicationInfo.applicationVersion = 1;
             createInfo.applicationInfo.engineVersion = 1;
             createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+            enabledExtensions.erase(
+                std::remove(enabledExtensions.begin(), enabledExtensions.end(), nullptr),
+                enabledExtensions.end());
             createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
             createInfo.enabledExtensionNames = enabledExtensions.data();
             auto instanceResult = xrCreateInstance(&createInfo, &Instance);
@@ -334,6 +351,13 @@ namespace xr
                 instanceResult = xrCreateInstance(&createInfo, &Instance);
             }
             CheckXr(instanceResult, "xrCreateInstance");
+            // Roll back a partially initialized instance if any subsequent query fails.
+            RollbackGuard<XrInstance, XR_NULL_HANDLE, void (*)(XrInstance)> instanceGuard{
+                Instance,
+                [](XrInstance handle) { xrDestroyInstance(handle); }};
+            RollbackGuard<XrSystemId, XR_NULL_SYSTEM_ID, void (*)(XrSystemId)> systemIdGuard{
+                SystemId,
+                [](XrSystemId) {}};
             SupportsCoreControllerProfiles = createInfo.applicationInfo.apiVersion >= XR_MAKE_VERSION(1, 1, 0);
             if (imageLayout)
             {
@@ -437,6 +461,8 @@ namespace xr
             }
             SupportsAlphaBlend = std::find(blendModes.begin(), blendModes.end(), XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) != blendModes.end();
 
+            instanceGuard.Commit();
+            systemIdGuard.Commit();
             return true;
         }
 
@@ -474,9 +500,12 @@ namespace xr
         };
 
         std::mutex SwapchainWaitMutex{};
+        bool (*WaitForSubmittedWork)(){};
+        std::shared_ptr<DisplayRateSessionGuard> DisplayRateGuard{std::make_shared<DisplayRateSessionGuard>()};
 
         Impl(System::Impl& system, const VulkanGraphicsBinding& graphicsBinding)
             : System{system}
+            , WaitForSubmittedWork{graphicsBinding.WaitForSubmittedWork}
         {
             Layers.WaitForSubmittedWork = graphicsBinding.WaitForSubmittedWork;
             if (graphicsBinding.Instance == 0 ||
@@ -569,8 +598,10 @@ namespace xr
                         DisplayRates = std::make_shared<DisplayRateControl>();
                         DisplayRates->Supported = std::move(rates);
                         DisplayRates->Nominal.store(current);
-                        DisplayRates->Request = [requestRate, session = Session](float rate) {
-                            return XR_SUCCEEDED(requestRate(session, rate));
+                        DisplayRates->Request = [requestRate, session = Session, guard = DisplayRateGuard](float rate) {
+                            return guard->InvokeIfAlive([&] {
+                                return XR_SUCCEEDED(requestRate(session, rate));
+                            });
                         };
                     }
                 }
@@ -943,27 +974,50 @@ namespace xr
                 {
                 }
             }
-            Layers.Clear();
-            Passthrough.Reset();
-            WarpChains.clear();
-            for (auto& viewSwapchain : ViewSwapchains)
-            {
-                if (viewSwapchain.Handle != XR_NULL_HANDLE)
-                {
-                    xrDestroySwapchain(viewSwapchain.Handle);
-                }
-            }
-            if (AppSpace != XR_NULL_HANDLE)
-            {
-                xrDestroySpace(AppSpace);
-            }
-            if (HeadSpace != XR_NULL_HANDLE) xrDestroySpace(HeadSpace);
-            if (FloorSpace != XR_NULL_HANDLE) xrDestroySpace(FloorSpace);
-            if (Session != XR_NULL_HANDLE)
-            {
-                xrDestroySession(Session);
-            }
-            if (ControllerActions != XR_NULL_HANDLE) xrDestroyActionSet(ControllerActions);
+            TearDownOpenXrSession(
+                DisplayRateGuard.get(),
+                WaitForSubmittedWork,
+                [this] {
+                    Layers.Clear();
+                    Passthrough.Reset();
+                    WarpChains.clear();
+                    for (auto& viewSwapchain : ViewSwapchains)
+                    {
+                        if (viewSwapchain.Handle != XR_NULL_HANDLE)
+                        {
+                            xrDestroySwapchain(viewSwapchain.Handle);
+                        }
+                    }
+                },
+                [this] {
+                    for (auto& space : GripSpaces)
+                    {
+                        if (space != XR_NULL_HANDLE)
+                        {
+                            xrDestroySpace(space);
+                            space = XR_NULL_HANDLE;
+                        }
+                    }
+                    for (auto& space : AimSpaces)
+                    {
+                        if (space != XR_NULL_HANDLE)
+                        {
+                            xrDestroySpace(space);
+                            space = XR_NULL_HANDLE;
+                        }
+                    }
+                    if (AppSpace != XR_NULL_HANDLE)
+                    {
+                        xrDestroySpace(AppSpace);
+                    }
+                    if (HeadSpace != XR_NULL_HANDLE) xrDestroySpace(HeadSpace);
+                    if (FloorSpace != XR_NULL_HANDLE) xrDestroySpace(FloorSpace);
+                    if (Session != XR_NULL_HANDLE)
+                    {
+                        xrDestroySession(Session);
+                    }
+                    if (ControllerActions != XR_NULL_HANDLE) xrDestroyActionSet(ControllerActions);
+                });
         }
 
         void PollEvents()
@@ -987,6 +1041,10 @@ namespace xr
                     }
                     else if (SessionState == XR_SESSION_STATE_STOPPING && SessionRunning)
                     {
+                        if (WaitForSubmittedWork)
+                        {
+                            WaitForSubmittedWork();
+                        }
                         Passthrough.Reset();
                         CheckXr(xrEndSession(Session), "xrEndSession");
                         SessionRunning = false;
@@ -1112,6 +1170,12 @@ namespace xr
                     const int level = RequestedFoveation.load();
                     if (CreateProfile && ActiveFoveation != level)
                     {
+                        // Drain submitted work only on rare foveation-level transitions so density
+                        // map attachment state is never mutated while the GPU reads prior images.
+                        if (WaitForSubmittedWork)
+                        {
+                            WaitForSubmittedWork();
+                        }
                         auto config = MakeXr<XrFoveationLevelProfileCreateInfoFB>(XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB);
                         config.level = static_cast<XrFoveationLevelFB>(level);
                         config.dynamic = XR_FOVEATION_DYNAMIC_DISABLED_FB;
