@@ -57,9 +57,10 @@ setNativeArPortalDefault("__nativeArPortalInvertOccluderSide", false);
 setNativeArPortalDefault("__nativeArPortalUseRealtimeLighting", true);
 setNativeArPortalDefault("__nativeArPortalUseImportedPunctualLights", false);
 setNativeArPortalDefault("__nativeArPortalUseDirectionalFillLight", false);
-setNativeArPortalDefault("__nativeArPortalUseSceneReflectionProbe", false);
+setNativeArPortalDefault("__nativeArPortalUseSceneReflectionProbe", true);
 setNativeArPortalDefault("__nativeArPortalUseEnvironmentReflectionOverride", true);
 setNativeArPortalDefault("__nativeArPortalReflectionProbeSize", 128);
+setNativeArPortalDefault("__nativeArPortalReflectionProbeHz", 1.5);
 setNativeArPortalDefault("__nativeArPortalUseSSAO2", true);
 setNativeArPortalDefault("__nativeArPortalUseIblShadows", false);
 setNativeArPortalDefault("__nativeArPortalForceNonXrStress", false);
@@ -739,16 +740,25 @@ function createPortalAoGeometryRenderer(scene, camera, aoRatio) {
     function updateSize() {
         var width = 0, height = 0;
         var eyes = camera && camera.rigCameras;
-        if (!eyes || !eyes.length) return false;
-        for (var i = 0; i < eyes.length; i++) {
-            var target = eyes[i].outputRenderTarget;
-            if (!target) return false;
-            var w = target.getRenderWidth(), h = target.getRenderHeight();
-            if (!(w > 0 && h > 0)) return false;
-            width = Math.max(width, w);
-            height = Math.max(height, h);
+        var multiviewTarget = camera && camera.outputRenderTarget && camera.outputRenderTarget.isMultiview ? camera.outputRenderTarget : null;
+        if (eyes && eyes.length) {
+            for (var i = 0; i < eyes.length; i++) {
+                var target = eyes[i].outputRenderTarget || multiviewTarget;
+                if (!target) return false;
+                var w = target.getRenderWidth(), h = target.getRenderHeight();
+                if (!(w > 0 && h > 0)) return false;
+                width = Math.max(width, w);
+                height = Math.max(height, h);
+            }
+        } else if (camera && camera.outputRenderTarget) {
+            var cw = camera.outputRenderTarget.getRenderWidth(), ch = camera.outputRenderTarget.getRenderHeight();
+            if (!(cw > 0 && ch > 0)) return false;
+            width = cw;
+            height = ch;
+        } else {
+            return false;
         }
-        if (eyes.length === 2 && aoRatio > 0 && aoRatio < 0.5) {
+        if (eyes && eyes.length === 2 && aoRatio > 0 && aoRatio < 0.5) {
             // The GT-VBAO reduction samples the four quadrants of an AO texel.
             // Keep them distinct without rendering a full eye of auxiliary geometry.
             width = Math.min(width, 2 * Math.max(1, Math.floor(width * aoRatio)));
@@ -1609,6 +1619,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 if (isGroundMaterial) {
                     material.metallic = 0;
                     material.roughness = material.name === "New road" ? 0.95 : 0.9;
+                    if (material.albedoTexture && "anisotropicFilteringLevel" in material.albedoTexture) {
+                        material.albedoTexture.anisotropicFilteringLevel = Math.max(4, Number(material.albedoTexture.anisotropicFilteringLevel || 1));
+                    }
                 } else if (materialNameMatches(material, /metal|carrosserie|chrome|wheel|wheels|reactor|plate|vents|delorean/)) {
                     material.metallic = materialNameMatches(material, /seat|volant|convecteur/) ? 0.25 : 0.8;
                     material.roughness = materialNameMatches(material, /carrosserie|chrome|plate/) ? 0.2 : 0.34;
@@ -1814,7 +1827,79 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         return fallback ? fallback.clone() : BABYLON.Vector3.Zero();
     }
 
-    function createSceneReflectionProbeForPortal(scene, meshes, fallbackPosition) {
+    function createPlayspaceFloorReflectionProxy(scene, rootPortal) {
+        if (!BABYLON.MeshBuilder || typeof BABYLON.MeshBuilder.CreateGround !== "function") {
+            return null;
+        }
+        var floor = BABYLON.MeshBuilder.CreateGround("native-xr-portal-playspace-floor-reflection", {
+            width: 6,
+            height: 6,
+            subdivisions: 1
+        }, scene);
+        if (rootPortal) {
+            floor.parent = rootPortal;
+        }
+        // Local -Z of rootPortal extends outside the doorway into the user's physical playspace.
+        floor.position.set(0, 0.002, -3.0);
+        floor.isPickable = false;
+        floor.receiveShadows = false;
+        floor.isVisible = false;
+        var mat = new BABYLON.StandardMaterial("native-xr-portal-playspace-floor-reflection-mat", scene);
+        mat.diffuseColor = new BABYLON.Color3(0.46, 0.44, 0.41);
+        mat.emissiveColor = new BABYLON.Color3(0.16, 0.16, 0.15);
+        mat.specularColor = new BABYLON.Color3(0.12, 0.12, 0.12);
+        mat.backFaceCulling = false;
+        floor.material = mat;
+        return floor;
+    }
+
+    function collectDoorwayProbeMeshes(doorway) {
+        var result = [];
+        if (!doorway) return result;
+        var candidates = [doorway.left, doorway.right, doorway.top];
+        for (var i = 0; i < candidates.length; i++) {
+            var mesh = candidates[i];
+            if (mesh && typeof mesh.getTotalVertices === "function" && mesh.getTotalVertices() > 0 && result.indexOf(mesh) < 0) {
+                result.push(mesh);
+            }
+        }
+        return result;
+    }
+
+    function collectControllerProbeMeshes(xr) {
+        var result = [];
+        var controllers = xr && xr.input && Array.isArray(xr.input.controllers) ? xr.input.controllers : [];
+        function addMeshTree(root) {
+            if (!root) return;
+            if (typeof root.getTotalVertices === "function" && root.getTotalVertices() > 0 &&
+                (typeof root.isEnabled !== "function" || root.isEnabled()) && result.indexOf(root) < 0) {
+                result.push(root);
+            }
+            if (typeof root.getChildMeshes === "function") {
+                var children = root.getChildMeshes(false);
+                for (var c = 0; c < children.length; c++) {
+                    var child = children[c];
+                    if (child && typeof child.getTotalVertices === "function" && child.getTotalVertices() > 0 &&
+                        (typeof child.isEnabled !== "function" || child.isEnabled()) && result.indexOf(child) < 0) {
+                        result.push(child);
+                    }
+                }
+            }
+        }
+        for (var i = 0; i < controllers.length; i++) {
+            var controller = controllers[i];
+            if (!controller) continue;
+            if (controller.motionController && controller.motionController.rootMesh) {
+                addMeshTree(controller.motionController.rootMesh);
+            }
+            if (controller.grip) {
+                addMeshTree(controller.grip);
+            }
+        }
+        return result;
+    }
+
+    function createSceneReflectionProbeForPortal(scene, meshes, fallbackPosition, extras) {
         if (globalThis.__nativeArPortalUseSceneReflectionProbe === false || !BABYLON.ReflectionProbe) {
             reportStatus("native-xr-portal:reflection-probe=disabled");
             return null;
@@ -1822,18 +1907,56 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
         try {
             var size = Math.max(64, Math.min(256, Number(globalThis.__nativeArPortalReflectionProbeSize || 128)));
+            var hz = Number(globalThis.__nativeArPortalReflectionProbeHz);
+            if (!Number.isFinite(hz) || hz < 0) hz = 1.5;
+            var liveIntervalMs = hz > 0 ? Math.round(1000 / Math.max(0.5, Math.min(4, hz))) : 0;
             var probe = new BABYLON.ReflectionProbe("native-xr-portal-scene-probe", size, scene, true);
             probe.samples = 1;
             probe.refreshRate = BABYLON.RenderTargetTexture && BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE !== undefined ? BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE : 1;
             probe.position.copyFrom(computePortalReflectionProbePosition(meshes, fallbackPosition));
 
-            var renderList = [];
+            var worldRenderMeshes = [];
             for (var meshIndex = 0; meshIndex < meshes.length; meshIndex++) {
                 if (isPortalProbeRenderMesh(meshes[meshIndex])) {
-                    renderList.push(meshes[meshIndex]);
+                    worldRenderMeshes.push(meshes[meshIndex]);
                 }
             }
-            probe.renderList = renderList;
+
+            var playspaceFloor = extras && extras.rootPortal ? createPlayspaceFloorReflectionProxy(scene, extras.rootPortal) : null;
+            var doorFrameCount = 0;
+            var controllerMeshCount = 0;
+
+            function syncProbeRenderList() {
+                var list = worldRenderMeshes.slice();
+                var doorMeshes = collectDoorwayProbeMeshes(extras && extras.doorway);
+                doorFrameCount = doorMeshes.length;
+                for (var d = 0; d < doorMeshes.length; d++) {
+                    if (list.indexOf(doorMeshes[d]) < 0) list.push(doorMeshes[d]);
+                }
+                if (playspaceFloor && list.indexOf(playspaceFloor) < 0) {
+                    list.push(playspaceFloor);
+                }
+                var ctrlMeshes = collectControllerProbeMeshes(extras && extras.xr);
+                controllerMeshCount = ctrlMeshes.length;
+                for (var c = 0; c < ctrlMeshes.length; c++) {
+                    if (list.indexOf(ctrlMeshes[c]) < 0) list.push(ctrlMeshes[c]);
+                }
+                probe.renderList = list;
+                return list;
+            }
+
+            // Reveal the exterior playspace floor proxy only while capturing probe faces so it never
+            // occludes AR passthrough or writes into main eye depth/AO passes.
+            if (playspaceFloor && probe.cubeTexture && probe.cubeTexture.onBeforeRenderObservable && probe.cubeTexture.onAfterRenderObservable) {
+                probe.cubeTexture.onBeforeRenderObservable.add(function () {
+                    if (playspaceFloor && !playspaceFloor.isDisposed()) playspaceFloor.isVisible = true;
+                });
+                probe.cubeTexture.onAfterRenderObservable.add(function () {
+                    if (playspaceFloor && !playspaceFloor.isDisposed()) playspaceFloor.isVisible = false;
+                });
+            }
+
+            var initialList = syncProbeRenderList();
 
             var materialCount = 0;
             for (var materialIndex = 0; materialIndex < scene.materials.length; materialIndex++) {
@@ -1847,11 +1970,83 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 }
             }
 
+            var xrInput = extras && extras.xr && extras.xr.input;
+            var controllerObservers = [];
+            function watchController(controller) {
+                if (!controller || !controller.onMotionControllerInitObservable) return;
+                var initObs = controller.onMotionControllerInitObservable.add(function (motionController) {
+                    syncProbeRenderList();
+                    if (motionController && motionController.onModelLoadedObservable) {
+                        motionController.onModelLoadedObservable.addOnce(function () {
+                            syncProbeRenderList();
+                        });
+                    }
+                });
+                controllerObservers.push({ observable: controller.onMotionControllerInitObservable, observer: initObs });
+            }
+            if (xrInput) {
+                if (Array.isArray(xrInput.controllers)) {
+                    for (var ci = 0; ci < xrInput.controllers.length; ci++) watchController(xrInput.controllers[ci]);
+                }
+                if (xrInput.onControllerAddedObservable) {
+                    var addObs = xrInput.onControllerAddedObservable.add(function (controller) {
+                        watchController(controller);
+                        syncProbeRenderList();
+                    });
+                    controllerObservers.push({ observable: xrInput.onControllerAddedObservable, observer: addObs });
+                }
+                if (xrInput.onControllerRemovedObservable) {
+                    var remObs = xrInput.onControllerRemovedObservable.add(function () {
+                        syncProbeRenderList();
+                    });
+                    controllerObservers.push({ observable: xrInput.onControllerRemovedObservable, observer: remObs });
+                }
+            }
+
             if (probe.cubeTexture && typeof probe.cubeTexture.resetRefreshCounter === "function") {
                 probe.cubeTexture.resetRefreshCounter();
             }
+
+            var refreshObserver = null;
+            if (liveIntervalMs > 0 && scene.onBeforeRenderObservable && probe.cubeTexture && typeof probe.cubeTexture.resetRefreshCounter === "function") {
+                var clock = typeof globalThis.__nativeArPortalNowMs === "function"
+                    ? globalThis.__nativeArPortalNowMs
+                    : (typeof performance !== "undefined" && typeof performance.now === "function" ? function () { return performance.now(); } : Date.now);
+                var lastRefreshMs = clock();
+                refreshObserver = scene.onBeforeRenderObservable.add(function () {
+                    if (scene.isDisposed || !probe.cubeTexture) return;
+                    var now = clock();
+                    if (now - lastRefreshMs < liveIntervalMs) return;
+                    lastRefreshMs = now;
+                    syncProbeRenderList();
+                    probe.cubeTexture.resetRefreshCounter();
+                });
+            }
+
+            if (scene.onDisposeObservable) {
+                scene.onDisposeObservable.addOnce(function () {
+                    if (refreshObserver && scene.onBeforeRenderObservable) {
+                        scene.onBeforeRenderObservable.remove(refreshObserver);
+                    }
+                    for (var oi = 0; oi < controllerObservers.length; oi++) {
+                        controllerObservers[oi].observable.remove(controllerObservers[oi].observer);
+                    }
+                    if (playspaceFloor && !playspaceFloor.isDisposed()) {
+                        playspaceFloor.dispose(false, true);
+                    }
+                });
+            }
+
+            probe._syncPortalRenderList = syncProbeRenderList;
+            probe._playspaceFloorProxy = playspaceFloor;
+            probe._liveIntervalMs = liveIntervalMs;
+
             reportStatus("native-xr-portal:reflection-probe=scene:size=" + String(size) +
-                ":meshes=" + String(renderList.length) +
+                ":hz=" + String(hz > 0 ? (1000 / liveIntervalMs).toFixed(2) : "0") +
+                ":meshes=" + String(initialList.length) +
+                ":doorFrame=" + String(doorFrameCount) +
+                ":playspaceFloor=" + String(playspaceFloor ? 1 : 0) +
+                ":controllerMeshes=" + String(controllerMeshCount) +
                 ":materials=" + String(materialCount) +
                 ":position=" + formatVector3(probe.position));
             return probe;
@@ -2444,7 +2639,11 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             rootScene.setEnabled(true);
             preparePortalEffects();
             showPlacedDoorway();
-            createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position);
+            createSceneReflectionProbeForPortal(scene, world.meshes, rootPortal.position, {
+                rootPortal: rootPortal,
+                doorway: doorway,
+                xr: xr
+            });
             updatePortalIblShadowsAfterPlacement(nativePortalIblShadows);
             freezeStaticPortalMeshes();
         }

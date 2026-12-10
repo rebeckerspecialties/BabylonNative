@@ -665,3 +665,68 @@ for (const mode of ["stereo", "opt-out", "unsupported", "supersampled", "downstr
         }
     });
 }
+
+test("multiview stereo keeps the full GT-VBAO chain attached and adapts supersampling from camera.outputRenderTarget", () => {
+    const c = context();
+    c.__nativeArPortalSupersampleTownColor = true;
+    vm.runInContext(source, c);
+    c.BABYLON.Matrix = B.Matrix;
+    c.BABYLON.PostProcess = class { updateEffect() {} dispose() {} };
+    const pass = () => ({ _textures: [], onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable(), updateEffect() {} });
+    const [color, ao, h, v, combine] = Array.from({ length: 5 }, pass);
+    Object.assign(color, {
+        samples: 1,
+        _options: 1,
+        _textureFormat: B.Constants.TEXTUREFORMAT_RGBA,
+        _textureType: B.Constants.TEXTURETYPE_UNSIGNED_BYTE,
+        inputTexture: {},
+    });
+    h._options = 0.5;
+    const chain = [color, ao, h, v, combine];
+    const camera = {
+        mode: B.Camera.PERSPECTIVE_CAMERA,
+        _renderingMultiview: true,
+        outputRenderTarget: { isMultiview: true, getRenderWidth: () => 1216, getRenderHeight: () => 1344 },
+        rigCameras: [{ outputRenderTarget: null }, { outputRenderTarget: null }],
+        _postProcesses: chain,
+        attachPostProcess(p, i) { chain.splice(i, 0, p); },
+        detachPostProcess(p) { const i = chain.indexOf(p); if (i >= 0) chain.splice(i, 1); },
+    };
+    const pipeline = {
+        name: "native-xr-portal-ssao2",
+        _thinSSAORenderingPipeline: { _ssaoCombinePostProcess: {} },
+        _originalColorPostProcess: color,
+        _ssaoPostProcess: ao,
+        _blurHPostProcess: h,
+        _blurVPostProcess: v,
+        _ssaoCombinePostProcess: combine,
+        _geometryBufferRenderer: {},
+        _getPortalReceiverBounds: () => [],
+    };
+    const statuses = [];
+    const scene = {
+        activeCamera: camera,
+        materials: [],
+        onBeforeCameraRenderObservable: new B.Observable(),
+        getEngine: () => ({ getCaps: () => ({ maxMSAASamples: 4 }) }),
+        postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
+        onBeforeRenderObservable: { addOnce: cb => cb() },
+        onDisposeObservable: new B.Observable(),
+    };
+    c.__nativeArPortalStartProfile(scene, (s) => statuses.push(s));
+
+    // Under multiview, opaqueFirst must NOT detach [ssao, blurH, blurV, combine] into the 2-pass hook
+    assert.deepEqual(chain, [color, ao, h, v, combine]);
+    assert.equal(statuses.some(s => s.includes("opaque-before-transparency")), false);
+    assert.equal(color.samples, 4);
+    assert.equal(color._options, 1.25);
+
+    // Adapts supersampling ratio from parent camera.outputRenderTarget (1216px Quest 1 -> 1.25, 2032px Pico 4 Ultra -> 1.0)
+    camera.outputRenderTarget = { isMultiview: true, getRenderWidth: () => 2032, getRenderHeight: () => 2245 };
+    scene.onBeforeCameraRenderObservable.notifyObservers(camera);
+    assert.equal(color._options, 1);
+
+    camera.outputRenderTarget = { isMultiview: true, getRenderWidth: () => 1216, getRenderHeight: () => 1344 };
+    scene.onBeforeCameraRenderObservable.notifyObservers(camera);
+    assert.equal(color._options, 1.25);
+});

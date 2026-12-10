@@ -651,9 +651,10 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         var uniforms = ["maxZ", "projection", "xViewport", "yViewport", "normalToView"];
         var samplers = ["depthSampler", "normalSampler"];
         var receiverBounds = pipeline._getPortalReceiverBounds;
+        var isMultiviewCamera = !!(camera._renderingMultiview || (camera.outputRenderTarget && camera.outputRenderTarget.isMultiview));
         var eyeChain = retainEyeColor && camera._postProcesses.filter(Boolean);
         var ordinaryCombine = store.ssaoCombinePixelShader === colorCombine || store.ssaoCombinePixelShader === r8ColorCombine;
-        var opaqueFirst = retainEyeColor && surfaceAwareUpsample && !engine.useExactSrgbConversions &&
+        var opaqueFirst = !isMultiviewCamera && retainEyeColor && surfaceAwareUpsample && !engine.useExactSrgbConversions &&
             ordinaryCombine && (globalThis.__nativeArPortalOpaqueFirstAo ?? !!receiverBounds) && !original.adaptScaleToCurrentViewport &&
             eyeChain.length === 5 && eyeChain[1] === ssao && eyeChain[2] === blurs[0] && eyeChain[3] === blurs[1] && eyeChain[4] === combinePass;
         var geometry = retainEyeColor && !opaqueFirst ? original : new BABYLON.PostProcess("portalAoGeometry", "portalAoGeometry", {
@@ -675,9 +676,10 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                     original.renderTargetSamplingMode = BABYLON.Constants.TEXTURE_BILINEAR_SAMPLINGMODE;
                     // Small eyes benefit from a filtered town image; a supersampled projection
                     // already supplies that image. Use the real eye, including after a resize.
-                    scene.onBeforeCameraRenderObservable.add(function (eye) {
-                        if (camera.rigCameras.indexOf(eye) < 0) return;
-                        var width = eye.outputRenderTarget?.getRenderWidth();
+                    scene.onBeforeCameraRenderObservable.add(function (cam) {
+                        if (cam !== camera && camera.rigCameras.indexOf(cam) < 0) return;
+                        var target = cam.outputRenderTarget || camera.outputRenderTarget;
+                        var width = target && target.getRenderWidth();
                         if (width > 0) original._options = Math.min(1.25, Math.max(1, 2032 / width));
                     });
                 } else {
