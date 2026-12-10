@@ -70,6 +70,7 @@ set(SOURCES
     "Source/Tests.NativeXr.ReferenceSpace.cpp"
     "Source/Tests.NativeXr.ProjectionExtent.cpp"
     "Source/Tests.NativeXr.ControllerProfiles.cpp"
+    "Source/Tests.NativeXr.SessionTeardown.cpp"
     "Source/Tests.NativeXr.ImageTracking.cpp")
 
 set(UNITTEST_LIBRARIES

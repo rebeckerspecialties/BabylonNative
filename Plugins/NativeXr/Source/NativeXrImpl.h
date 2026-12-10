@@ -165,6 +165,10 @@ namespace Babylon
 #endif
                 std::shared_ptr<xr::System::Session> Session{};
                 std::shared_ptr<xr::System::Session::Frame> Frame{};
+#if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+                // Unregister the pre-submit swapchain hook before destroying Session (reverse member order).
+                std::optional<gsl::final_action<void (*)()>> ClearOpenXrPreSubmitHook;
+#endif
                 arcana::cancellation_source CancellationSource{};
                 std::mutex FrameScheduleMutex{};
                 bool FrameScheduled{false};
