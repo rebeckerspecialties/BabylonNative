@@ -2258,6 +2258,10 @@ namespace Babylon::Plugins::NativeWgpu
             {
                 return featureInfo.xr_stereo_multiview != 0;
             }
+            if (feature == "multisample-array")
+            {
+                return featureInfo.multisample_array != 0;
+            }
             return false;
         }
 
@@ -2314,6 +2318,10 @@ namespace Babylon::Plugins::NativeWgpu
                 if (featureInfo.xr_stereo_multiview)
                 {
                     AddSetValue(env, set, "view-instancing");
+                }
+                if (featureInfo.multisample_array)
+                {
+                    AddSetValue(env, set, "multisample-array");
                 }
             }
             return set;
