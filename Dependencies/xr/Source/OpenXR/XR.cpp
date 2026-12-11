@@ -254,21 +254,42 @@ namespace xr
                 return false;
             }
 
-            static std::atomic<bool> loaderInitialized{false};
-            if (!loaderInitialized.load(std::memory_order_acquire))
+            static std::mutex loaderMutex{};
+            static jobject loaderAppContext{nullptr};
             {
-                PFN_xrInitializeLoaderKHR initializeLoader{};
-                if (XR_SUCCEEDED(xrGetInstanceProcAddr(
-                        XR_NULL_HANDLE,
-                        "xrInitializeLoaderKHR",
-                        reinterpret_cast<PFN_xrVoidFunction*>(&initializeLoader))) &&
-                    initializeLoader != nullptr)
+                std::lock_guard<std::mutex> lock{loaderMutex};
+                if (loaderAppContext == nullptr)
                 {
-                    auto loaderInfo = MakeXr<XrLoaderInitInfoAndroidKHR>(XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR);
-                    loaderInfo.applicationVM = javaVm;
-                    loaderInfo.applicationContext = static_cast<jobject>(appContext);
-                    CheckXr(initializeLoader(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&loaderInfo)), "xrInitializeLoaderKHR");
-                    loaderInitialized.store(true, std::memory_order_release);
+                    PFN_xrInitializeLoaderKHR initializeLoader{};
+                    if (XR_SUCCEEDED(xrGetInstanceProcAddr(
+                            XR_NULL_HANDLE,
+                            "xrInitializeLoaderKHR",
+                            reinterpret_cast<PFN_xrVoidFunction*>(&initializeLoader))) &&
+                        initializeLoader != nullptr)
+                    {
+                        // The Android OpenXR loader retains the jobject passed to xrInitializeLoaderKHR
+                        // for the lifetime of the process. Keep a dedicated global ref so a subsequent
+                        // Activity calling android::global::Initialize() cannot delete it out from under
+                        // the loader on same-process re-entry.
+                        jobject retainedContext = env->NewGlobalRef(static_cast<jobject>(appContext));
+                        if (retainedContext == nullptr)
+                        {
+                            return false;
+                        }
+                        auto loaderInfo = MakeXr<XrLoaderInitInfoAndroidKHR>(XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR);
+                        loaderInfo.applicationVM = javaVm;
+                        loaderInfo.applicationContext = retainedContext;
+                        try
+                        {
+                            CheckXr(initializeLoader(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&loaderInfo)), "xrInitializeLoaderKHR");
+                        }
+                        catch (...)
+                        {
+                            env->DeleteGlobalRef(retainedContext);
+                            throw;
+                        }
+                        loaderAppContext = retainedContext;
+                    }
                 }
             }
 
@@ -504,8 +525,8 @@ namespace xr
         std::shared_ptr<DisplayRateSessionGuard> DisplayRateGuard{std::make_shared<DisplayRateSessionGuard>()};
 
         Impl(System::Impl& system, const VulkanGraphicsBinding& graphicsBinding)
-            : System{system}
-            , WaitForSubmittedWork{graphicsBinding.WaitForSubmittedWork}
+            : WaitForSubmittedWork{graphicsBinding.WaitForSubmittedWork}
+            , System{system}
         {
             Layers.WaitForSubmittedWork = graphicsBinding.WaitForSubmittedWork;
             if (graphicsBinding.Instance == 0 ||

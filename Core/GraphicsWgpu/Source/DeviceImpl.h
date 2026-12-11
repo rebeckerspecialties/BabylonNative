@@ -137,6 +137,12 @@ namespace Babylon::Graphics
 
         std::shared_ptr<arcana::cancellation_source> m_cancellationSource{};
 
+        // Declare m_wgpu before the render dispatchers so reverse member destruction drops
+        // queued continuations (such as NativeXr teardown tasks holding OpenXR sessions/swapchains)
+        // before shutting down the underlying Vulkan/WGPU device.
+        std::shared_ptr<WgpuNative> m_wgpu{};
+        std::shared_future<std::shared_ptr<WgpuNative>> m_pendingWgpu{};
+
         continuation_dispatcher<> m_beforeRenderDispatcher{};
         continuation_dispatcher<> m_afterRenderDispatcher{};
         continuation_dispatcher<> m_frameStartDispatcher{};
@@ -157,8 +163,6 @@ namespace Babylon::Graphics
         std::function<void()> m_renderResetCallback{};
         std::function<void(const char* output)> m_diagnosticOutput{};
 
-        std::shared_ptr<WgpuNative> m_wgpu{};
-        std::shared_future<std::shared_ptr<WgpuNative>> m_pendingWgpu{};
         std::optional<arcana::task<bool, std::exception_ptr>> m_initializationTask{};
         uint32_t m_pendingWgpuWidth{};
         uint32_t m_pendingWgpuHeight{};

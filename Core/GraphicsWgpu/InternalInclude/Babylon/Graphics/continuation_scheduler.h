@@ -46,6 +46,11 @@ namespace Babylon
             m_dispatcher.tick(cancellation);
         }
 
+        void clear()
+        {
+            m_dispatcher.clear();
+        }
+
     private:
         arcana::manual_dispatcher<WorkSize> m_dispatcher{};
         continuation_scheduler<WorkSize> m_scheduler{};
