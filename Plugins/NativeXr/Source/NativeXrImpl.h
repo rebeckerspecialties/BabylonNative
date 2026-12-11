@@ -106,6 +106,9 @@ namespace Babylon
             std::mutex m_sessionStateChangedCallbackMutex{};
             std::function<void(bool)> m_sessionStateChangedCallback{};
             void* m_windowPtr{};
+            // Declare m_system before m_beginTask/m_endTask/m_sessionState so reverse member
+            // destruction always tears down the OpenXR session and swapchains before xrDestroyInstance.
+            xr::System m_system{};
             std::optional<arcana::task<void, std::exception_ptr>> m_beginTask{};
             arcana::task<void, std::exception_ptr> m_endTask{arcana::task_from_result<std::exception_ptr>()};
             bool m_sessionEnding{false};
@@ -177,7 +180,6 @@ namespace Babylon
             };
 
             std::unique_ptr<SessionState> m_sessionState{};
-            xr::System m_system{};
 
             void BeginFrame();
             void BeginUpdate();
