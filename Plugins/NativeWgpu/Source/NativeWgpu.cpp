@@ -4444,34 +4444,72 @@ namespace Babylon::Plugins::NativeWgpu
             adapter.Set("limits", CreateLimits(env));
             adapter.Set("isFallbackAdapter", Napi::Boolean::New(env, false));
 
-            auto info = Napi::Object::New(env);
-            info.Set("vendor", Napi::String::New(env, "BabylonNative"));
-            info.Set("architecture", Napi::String::New(env, "wgpu"));
-            info.Set("description", Napi::String::New(env, "BabylonNative WGPU adapter"));
-            info.Set("device", Napi::String::New(env, "0"));
-            BabylonWgpuFeatureInfo featureInfo{};
-            const bool hasFeatureInfo = babylon_wgpu_get_feature_info(&featureInfo);
-            if (hasFeatureInfo && featureInfo.subgroup)
-            {
-                info.Set("subgroupMinSize", Napi::Number::From(env, featureInfo.min_subgroup_size));
-                info.Set("subgroupMaxSize", Napi::Number::From(env, featureInfo.max_subgroup_size));
-            }
-            adapter.Set("info", info);
-
-            adapter.Set("requestAdapterInfo", Napi::Function::New(env, [](const Napi::CallbackInfo& callbackInfo) -> Napi::Value {
-                return ResolvePromiseAsync(callbackInfo.Env(), [](Napi::Env callbackEnv) {
-                    auto adapterInfo = Napi::Object::New(callbackEnv);
-                    adapterInfo.Set("vendor", Napi::String::New(callbackEnv, "BabylonNative"));
-                    adapterInfo.Set("architecture", Napi::String::New(callbackEnv, "wgpu"));
-                    adapterInfo.Set("description", Napi::String::New(callbackEnv, "BabylonNative WGPU adapter"));
-                    adapterInfo.Set("device", Napi::String::New(callbackEnv, "0"));
-                    BabylonWgpuFeatureInfo featureInfo{};
-                    if (babylon_wgpu_get_feature_info(&featureInfo) && featureInfo.subgroup)
+            auto createAdapterInfo = [](Napi::Env infoEnv) {
+                auto adapterInfo = Napi::Object::New(infoEnv);
+                std::string vendor = "BabylonNative";
+                std::string description = "BabylonNative WGPU adapter";
+                std::string deviceStr = "0";
+                BabylonWgpuInfo activeInfo{};
+                if (babylon_wgpu_get_active_info(&activeInfo))
+                {
+                    activeInfo.adapter_name[sizeof(activeInfo.adapter_name) - 1] = '\0';
+                    if (activeInfo.adapter_name[0] != '\0')
                     {
-                        adapterInfo.Set("subgroupMinSize", Napi::Number::From(callbackEnv, featureInfo.min_subgroup_size));
-                        adapterInfo.Set("subgroupMaxSize", Napi::Number::From(callbackEnv, featureInfo.max_subgroup_size));
+                        description = activeInfo.adapter_name;
                     }
-                    return adapterInfo;
+                    switch (activeInfo.vendor_id)
+                    {
+                        case 0x5143:
+                            vendor = "qualcomm";
+                            break;
+                        case 0x106b:
+                            vendor = "apple";
+                            break;
+                        case 0x13b5:
+                            vendor = "arm";
+                            break;
+                        case 0x8086:
+                            vendor = "intel";
+                            break;
+                        case 0x10de:
+                            vendor = "nvidia";
+                            break;
+                        case 0x1002:
+                            vendor = "amd";
+                            break;
+                        default:
+                            if (activeInfo.vendor_id != 0)
+                            {
+                                char buf[16]{};
+                                std::snprintf(buf, sizeof(buf), "0x%x", activeInfo.vendor_id);
+                                vendor = buf;
+                            }
+                            break;
+                    }
+                    if (activeInfo.device_id != 0)
+                    {
+                        char buf[16]{};
+                        std::snprintf(buf, sizeof(buf), "0x%x", activeInfo.device_id);
+                        deviceStr = buf;
+                    }
+                }
+                adapterInfo.Set("vendor", Napi::String::New(infoEnv, vendor));
+                adapterInfo.Set("architecture", Napi::String::New(infoEnv, "wgpu"));
+                adapterInfo.Set("description", Napi::String::New(infoEnv, description));
+                adapterInfo.Set("device", Napi::String::New(infoEnv, deviceStr));
+                BabylonWgpuFeatureInfo featureInfo{};
+                if (babylon_wgpu_get_feature_info(&featureInfo) && featureInfo.subgroup)
+                {
+                    adapterInfo.Set("subgroupMinSize", Napi::Number::From(infoEnv, featureInfo.min_subgroup_size));
+                    adapterInfo.Set("subgroupMaxSize", Napi::Number::From(infoEnv, featureInfo.max_subgroup_size));
+                }
+                return adapterInfo;
+            };
+            adapter.Set("info", createAdapterInfo(env));
+
+            adapter.Set("requestAdapterInfo", Napi::Function::New(env, [createAdapterInfo](const Napi::CallbackInfo& callbackInfo) -> Napi::Value {
+                return ResolvePromiseAsync(callbackInfo.Env(), [createAdapterInfo](Napi::Env callbackEnv) {
+                    return createAdapterInfo(callbackEnv);
                 }, "GPUAdapter.requestAdapterInfo");
             }));
 
