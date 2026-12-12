@@ -189,6 +189,7 @@ extern "C"
     bool babylon_wgpu_get_screenshot_info(const void* context, uint32_t* width, uint32_t* height, size_t* byte_len);
     bool babylon_wgpu_copy_screenshot(const void* context, uint8_t* output, size_t output_len);
     bool babylon_wgpu_get_info(const void* context, BabylonWgpuInfo* output_info);
+    bool babylon_wgpu_get_active_info(BabylonWgpuInfo* output_info);
     bool babylon_wgpu_has_active_context();
     bool babylon_wgpu_get_feature_info(BabylonWgpuFeatureInfo* output_info);
     uint64_t babylon_wgpu_native_create_query_set(bool timestamp, uint32_t count, const char* label);
