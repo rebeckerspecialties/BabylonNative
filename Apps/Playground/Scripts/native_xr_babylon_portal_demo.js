@@ -792,7 +792,8 @@ function createPortalAoGeometryRenderer(scene, camera, aoRatio) {
     }
     var renderer = scene.enableGeometryBufferRenderer(size, undefined, formats);
     if (renderer) {
-        if ("enableMultiview" in renderer && engine && engine.isWebGPU && caps && caps.multiview && caps.multiviewMSAA &&
+        var isStereoCamera = !!(camera && (camera._renderingMultiview || (camera.outputRenderTarget && camera.outputRenderTarget.isMultiview) || (camera.rigCameras && camera.rigCameras.length === 2)));
+        if ("enableMultiview" in renderer && isStereoCamera && engine && engine.isWebGPU && caps && caps.multiview && caps.multiviewMSAA &&
             globalThis.__nativeArPortalSupportsMultiviewGbuffer === true &&
             globalThis.__nativeArPortalUseMultiview !== false &&
             globalThis.__nativeArPortalMultiviewGeometryBuffer !== false) {

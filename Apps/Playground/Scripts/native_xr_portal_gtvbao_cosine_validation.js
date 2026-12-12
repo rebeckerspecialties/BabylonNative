@@ -956,7 +956,8 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         var uniforms = ["maxZ", "projection", "xViewport", "yViewport", "normalToView"];
         var samplers = ["depthSampler", "normalSampler"];
         var receiverBounds = pipeline._getPortalReceiverBounds;
-        var isMultiviewCamera = !!(camera._renderingMultiview || (camera.outputRenderTarget && camera.outputRenderTarget.isMultiview) || (engine.isWebGPU && engine.getCaps && engine.getCaps().multiview && globalThis.__nativeArPortalUseMultiview !== false));
+        var hasStereoRigs = !!(camera.rigCameras && camera.rigCameras.length === 2);
+        var isMultiviewCamera = hasStereoRigs && !!(camera._renderingMultiview || (camera.outputRenderTarget && camera.outputRenderTarget.isMultiview) || (engine.isWebGPU && engine.getCaps && engine.getCaps().multiview && globalThis.__nativeArPortalUseMultiview !== false));
         var eyeChain = retainEyeColor && camera._postProcesses.filter(Boolean);
         var ordinaryCombine = store.ssaoCombinePixelShader === colorCombine || store.ssaoCombinePixelShader === r8ColorCombine;
         var opaqueFirst = !isMultiviewCamera && retainEyeColor && surfaceAwareUpsample && !engine.useExactSrgbConversions &&
