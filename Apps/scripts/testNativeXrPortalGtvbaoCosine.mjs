@@ -730,3 +730,344 @@ test("multiview stereo keeps the full GT-VBAO chain attached and adapts supersam
     scene.onBeforeCameraRenderObservable.notifyObservers(camera);
     assert.equal(color._options, 1.25);
 });
+
+test("multiview stereo with multiviewMSAA uses direct-to-swapchain in-tile opaque-first AO and discards resolved MSAA", () => {
+    const c = context();
+    c.__nativeArPortalSupersampleTownColor = true;
+    vm.runInContext(source, c);
+    c.BABYLON.Matrix = B.Matrix;
+    c.BABYLON.PostProcess = class { updateEffect() {} dispose() {} };
+    c.BABYLON.DrawWrapper = class { constructor() { this.effect = null; } };
+    const pass = () => ({ _textures: [], onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable(), updateEffect() {} });
+    const [color, ao, h, v, combine] = Array.from({ length: 5 }, pass);
+    Object.assign(color, {
+        samples: 1,
+        _options: 1,
+        _textureFormat: B.Constants.TEXTUREFORMAT_RGBA,
+        _textureType: B.Constants.TEXTURETYPE_UNSIGNED_BYTE,
+        inputTexture: {},
+    });
+    h._options = 0.5;
+    combine._textureFormat = B.Constants.TEXTUREFORMAT_RED;
+    const chain = [color, ao, h, v, combine];
+    const ms = {}, z = {}, resolve = {};
+    const outWrapper = {
+        width: 2032, height: 2245, _samples: 1, get samples() { return this._samples; },
+        texture: { _hardwareTexture: { underlyingResource: resolve, _getExistingMSAATexture: () => ms } },
+        _depthStencilTexture: { _hardwareTexture: { _getExistingMSAATexture: () => z } },
+    };
+    const eyes = [0, 1].map(() => {
+        const eyePPs = [color, ao, h, v, combine];
+        return {
+            minZ: 0.05,
+            outputRenderTarget: null,
+            _postProcesses: eyePPs,
+            getViewMatrix: () => B.Matrix.Identity(),
+            getProjectionMatrix: () => B.Matrix.Identity(),
+            detachPostProcess(p) { const i = eyePPs.indexOf(p); if (i >= 0) eyePPs.splice(i, 1); },
+        };
+    });
+    const camera = {
+        mode: B.Camera.PERSPECTIVE_CAMERA,
+        _renderingMultiview: false,
+        viewport: { x: 0, y: 0, width: 1, height: 1 },
+        outputRenderTarget: null,
+        rigCameras: eyes,
+        _postProcesses: chain,
+        attachPostProcess(p, i) { chain.splice(i, 0, p); },
+        detachPostProcess(p) { const i = chain.indexOf(p); if (i >= 0) chain.splice(i, 1); },
+    };
+    const eyeTargets = [
+        { textures: [{ id: "d0" }, { id: "n0" }] },
+        { textures: [{ id: "d1" }, { id: "n1" }] },
+    ];
+    const gbuffer = {
+        getGBuffer: () => ({
+            textures: [],
+            _useEyeTarget() {},
+            _getEyeTarget: (i) => eyeTargets[i],
+        }),
+        getTextureIndex: (t) => t,
+    };
+    const pipeline = {
+        name: "native-xr-portal-ssao2",
+        maxZ: 48,
+        _thinSSAORenderingPipeline: { _ssaoCombinePostProcess: {} },
+        _originalColorPostProcess: color,
+        _ssaoPostProcess: ao,
+        _blurHPostProcess: h,
+        _blurVPostProcess: v,
+        _ssaoCombinePostProcess: combine,
+        _geometryBufferRenderer: gbuffer,
+        _getPortalReceiverBounds: () => null,
+    };
+    const discards = [];
+    const createdEffects = [];
+    const group = { onBeforeTransparentRendering: null, _renderOpaque() {}, _renderAlphaTest() {}, _renderTransparent() {} };
+    const engine = {
+        isWebGPU: true,
+        _currentRenderTarget: outWrapper,
+        _scissorCached: { x: 0, y: 0, z: -1, w: 0 },
+        _renderEncoder: { _discardResolvedMSAA(...args) { discards.push(args); return true; } },
+        getCaps: () => ({ maxMSAASamples: 4, multiview: true, multiviewMSAA: true }),
+        createEffect(name, opts) {
+            const fx = { name, opts, isReady: () => true, _bindTexture() {}, setFloat() {}, setFloat2() {}, setMatrix() {}, dispose() {} };
+            createdEffects.push(fx);
+            return fx;
+        },
+        createRenderTargetTexture(size, opts) { return { width: size.width, height: size.height, texture: { label: opts.label }, dispose() {} }; },
+        enableEffect() {}, setState() {}, setDepthBuffer() {}, setDepthWrite() {}, setAlphaMode() {},
+        getDepthBuffer: () => true, getDepthWrite: () => true, getAlphaMode: () => 0,
+        bindBuffers() {}, drawElementsType() {}, unBindFramebuffer() {},
+    };
+    const statuses = [];
+    const beforeRenderObs = new B.Observable();
+    let directRenderCalls = 0;
+    const scene = {
+        activeCamera: camera,
+        _activeCamera: camera,
+        _settledOutputCamera: null,
+        _clearDeferred: true,
+        materials: [],
+        postProcessesEnabled: true,
+        imageProcessingConfiguration: { isEnabled: false, applyByPostProcess: false },
+        getFrameId: () => 1,
+        getEngine: () => engine,
+        updateTransformMatrix() {},
+        _bindFrameBuffer() {},
+        _renderingManager: { getRenderingGroup: () => group },
+        postProcessManager: { directRender() { directRenderCalls++; }, _prepareBuffers() {}, _vertexBuffers: {}, _indexBuffer: {} },
+        postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
+        onBeforeRenderObservable: beforeRenderObs,
+        onBeforeCameraRenderObservable: new B.Observable(),
+        onAfterCameraRenderObservable: new B.Observable(),
+        _onRenderTargetsRenderedObservable: new B.Observable(),
+        onDisposeObservable: new B.Observable(),
+    };
+    c.BABYLON.GeometryBufferRenderer = { DEPTH_TEXTURE_TYPE: 0, NORMAL_TEXTURE_TYPE: 1 };
+    c.__nativeArPortalStartProfile(scene, (s) => statuses.push(s));
+    beforeRenderObs.notifyObservers(scene);
+
+    assert.ok(statuses.includes("native-xr-portal:ao-order=multiview-opaque-before-transparency"));
+    assert.equal(createdEffects.length, 1);
+    assert.equal(createdEffects[0].opts.defines, "#define MULTIVIEW");
+    assert.match(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoVertexShader, /vertexOutputs\.vEyeLayer = vertexInputs\.viewIndex;/);
+    assert.match(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoPixelShader, /flat varying vEyeLayer: u32;/);
+    // Must not register any onBeforeCameraRenderObservable observer, which would disable Scene's deferred camera clear.
+    assert.equal(scene.onBeforeCameraRenderObservable.observers.length, 0);
+
+    // Before XR enters, only [color] remains; once multiview XR runs in onBeforeRenderObservable, color detaches from parent + rig cameras and output gets 4x MSAA + discard.
+    assert.deepEqual(chain, [color]);
+    camera._renderingMultiview = true;
+    camera.outputRenderTarget = { isMultiview: true, renderTarget: outWrapper, getRenderWidth: () => 2032, getRenderHeight: () => 2245 };
+    beforeRenderObs.notifyObservers(scene);
+    assert.deepEqual(chain, []);
+    assert.deepEqual(eyes[0]._postProcesses, []);
+    assert.deepEqual(eyes[1]._postProcesses, []);
+    assert.equal(outWrapper._samples, 4);
+
+    // Scene-level custom RT notification (_settledOutputCamera === null) must NOT run AO or bind the output target.
+    scene._onRenderTargetsRenderedObservable.notifyObservers(scene);
+    assert.equal(directRenderCalls, 0);
+
+    // Camera-level notification inside _renderForCamera (_settledOutputCamera === camera) runs AO once (2 eyes).
+    scene._settledOutputCamera = camera;
+    scene._onRenderTargetsRenderedObservable.notifyObservers(scene);
+    assert.equal(directRenderCalls, 2);
+    group.onBeforeTransparentRendering();
+    scene._settledOutputCamera = null;
+    scene.onAfterCameraRenderObservable.notifyObservers(camera);
+    assert.deepEqual(discards, [[ms, z, resolve]]);
+    assert.ok(statuses.includes("native-xr-portal:multiview-direct=1:clearDeferred=true:samples=4:eyePPs=0/0/0:discard=true:gbufMv=0:aoMv=0"));
+    scene.onDisposeObservable.notifyObservers(scene);
+});
+
+test("multiview stereo with single-pass multiview G-buffer uses 4-pass multiview AO, 4-sampler array combine, WebGPU XY scissor, and Early-Z", () => {
+    const c = install();
+    const statuses = [];
+    const createdEffects = [];
+    const postProcesses = [];
+    c.BABYLON.Matrix = B.Matrix;
+    c.BABYLON.DrawWrapper = class { constructor(e) { this.engine = e; } };
+    c.BABYLON.PostProcess = class {
+        constructor(name, frag, opts) { this.name = name; this.fragment = frag; this.opts = opts; postProcesses.push(this); }
+        dispose() {}
+    };
+    const pass = () => ({ _textures: [], _options: 0.5, onApplyObservable: new B.Observable(), onBeforeRenderObservable: new B.Observable() });
+    const [color, ao, h, v, combine] = Array.from({ length: 5 }, pass);
+    Object.assign(color, { samples: 1, _options: 1, _textureType: B.Constants.TEXTURETYPE_UNSIGNED_BYTE, _textureFormat: B.Constants.TEXTUREFORMAT_RGBA });
+    const chain = [color, ao, h, v, combine];
+    const proj = B.Matrix.Identity();
+    proj.m[11] = 1;
+    proj.m[15] = 0;
+    const eyes = [0, 1].map(() => ({
+        minZ: 0.05,
+        _postProcesses: [],
+        detachPostProcess(p) { const i = this._postProcesses.indexOf(p); if (i >= 0) this._postProcesses.splice(i, 1); },
+        getProjectionMatrix: () => proj,
+        getViewMatrix: () => B.Matrix.Identity(),
+    }));
+    const camera = {
+        mode: B.Camera.PERSPECTIVE_CAMERA,
+        viewport: { x: 0, y: 0, width: 1, height: 1 },
+        _postProcesses: chain,
+        rigCameras: eyes,
+        _renderingMultiview: true,
+        detachPostProcess(p) { const i = chain.indexOf(p); if (i >= 0) chain.splice(i, 1); },
+    };
+    const outWrapper = {
+        width: 2032,
+        height: 2245,
+        samples: 4,
+        _samples: 4,
+        _disableEngineYFlip: true,
+        texture: { _hardwareTexture: { underlyingResource: {}, getMSAATexture: () => ({}) } },
+        _depthStencilTexture: { _hardwareTexture: { getMSAATexture: () => ({}) } },
+    };
+    camera.outputRenderTarget = { isMultiview: true, renderTarget: outWrapper, getRenderWidth: () => 2032, getRenderHeight: () => 2245 };
+    const arrayDepthTex = { getInternalTexture: () => ({ id: "mv-depth" }) };
+    const arrayNormalTex = { getInternalTexture: () => ({ id: "mv-normal" }) };
+    const gbufRt = { width: 1218, height: 1346, _disableEngineYFlip: false };
+    let gbufDraws = 0;
+    const gbuf = {
+        isMultiview: true,
+        renderTarget: gbufRt,
+        customRenderFunction() { gbufDraws++; },
+        textures: [arrayDepthTex, arrayNormalTex],
+        onBeforeBindObservable: { observers: [] },
+        onClearObservable: { observers: [] },
+        onAfterUnbindObservable: { observers: [] },
+    };
+    const gbuffer = {
+        getGBuffer: () => gbuf,
+        getTextureIndex: (t) => t,
+        normalsAreUnsigned: false,
+        generateNormalsInWorldSpace: true,
+    };
+    const bounds = [
+        { x: -0.4, y: -0.2, z: 1 },
+        { x: 0.4, y: 0.6, z: 1 },
+    ];
+    const pipeline = {
+        name: "native-xr-portal-ssao2",
+        maxZ: 100,
+        radius: 0.5,
+        totalStrength: 1.2,
+        base: 0,
+        _geometryBufferRenderer: gbuffer,
+        _originalColorPostProcess: color,
+        _ssaoPostProcess: ao,
+        _blurHPostProcess: h,
+        _blurVPostProcess: v,
+        _ssaoCombinePostProcess: combine,
+        _getPortalReceiverBounds: () => bounds,
+    };
+    const boundTextures = {};
+    const boundFloats = {};
+    const boundRts = [];
+    const scissors = [];
+    const depthFuncs = [];
+    let currentDepthFunc = B.Constants.GEQUAL;
+    const engine = {
+        isWebGPU: true,
+        useReverseDepthBuffer: true,
+        useExactSrgbConversions: false,
+        _currentRenderTarget: outWrapper,
+        _scissorEnabled: false,
+        _scissorCached: { x: 0, y: 0, z: 0, w: 0 },
+        _renderEncoder: { _discardResolvedMSAA: () => true },
+        getCaps: () => ({ multiview: true, multiviewMSAA: true, maxMSAASamples: 4, textureHalfFloat: true }),
+        createEffect: (name, opts) => {
+            const eff = {
+                name, opts,
+                isReady: () => true,
+                _bindTexture: (k, tex) => { boundTextures[name.fragment + ":" + k] = tex; },
+                setFloat: (k, val) => { boundFloats[name.fragment + ":" + k] = val; },
+                setMatrix() {}, setMatrix3x3() {}, setFloat2() {}, dispose() {},
+            };
+            createdEffects.push(eff);
+            return eff;
+        },
+        createRenderTargetTexture: (size, opts) => ({ width: size.width, height: size.height, texture: { label: opts.label, type: opts.type }, dispose() {} }),
+        bindFramebuffer(rt) { boundRts.push(rt.texture.label); },
+        clear() {},
+        enableScissor(...args) { this._scissorEnabled = true; scissors.push(args); },
+        disableScissor() { this._scissorEnabled = false; scissors.push("restore"); },
+        getDepthBuffer: () => true, getDepthWrite: () => true, getAlphaMode: () => 0,
+        getDepthFunction: () => currentDepthFunc,
+        setDepthFunction(fn) { currentDepthFunc = fn; depthFuncs.push(fn); },
+        enableEffect() {}, setState() {}, setDepthBuffer() {}, setDepthWrite() {}, setAlphaMode() {},
+        bindBuffers() {}, drawElementsType() {}, unBindFramebuffer() {},
+    };
+    const group = { onBeforeTransparentRendering: null, _renderOpaque() {}, _renderAlphaTest() {}, _renderTransparent() {} };
+    const beforeRenderObs = new B.Observable();
+    let directRenderCalls = 0;
+    const scene = {
+        activeCamera: camera,
+        _activeCamera: camera,
+        _settledOutputCamera: camera,
+        _clearDeferred: true,
+        materials: [],
+        postProcessesEnabled: true,
+        imageProcessingConfiguration: { isEnabled: false, applyByPostProcess: false },
+        getFrameId: () => 1,
+        getEngine: () => engine,
+        updateTransformMatrix() {},
+        _bindFrameBuffer() {},
+        _renderingManager: { getRenderingGroup: () => group },
+        postProcessManager: { directRender() { directRenderCalls++; }, _prepareBuffers() {}, _vertexBuffers: {}, _indexBuffer: {} },
+        postProcessRenderPipelineManager: { supportedPipelines: [pipeline] },
+        onBeforeRenderObservable: beforeRenderObs,
+        onBeforeCameraRenderObservable: new B.Observable(),
+        onAfterCameraRenderObservable: new B.Observable(),
+        _onRenderTargetsRenderedObservable: new B.Observable(),
+        onDisposeObservable: new B.Observable(),
+    };
+    c.BABYLON.GeometryBufferRenderer = { DEPTH_TEXTURE_TYPE: 0, NORMAL_TEXTURE_TYPE: 1 };
+    assert.equal(c.__nativeArPortalSupportsMultiviewGbuffer, true);
+    c.__nativeArPortalStartProfile(scene, (s) => statuses.push(s));
+    beforeRenderObs.notifyObservers(scene);
+
+    assert.equal(createdEffects.length, 5);
+    assert.deepEqual(Array.from(createdEffects[0].opts.samplers), ["aoSampler", "geometrySampler", "depthSampler", "normalSampler"]);
+    assert.match(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoPixelShader, /var aoSampler: texture_2d_array<f32>;/);
+    assert.match(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoPixelShader, /textureGather\(0, aoSampler, aoSamplerSampler/);
+    assert.match(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoPixelShader, /var depthSampler: texture_2d_array<f32>;/);
+    assert.match(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoPixelShader, /var normalSampler: texture_2d_array<f32>;/);
+
+    // G-buffer customRenderFunction scissors the multiview G-buffer pass to doorway bounds.
+    engine._currentRenderTarget = gbufRt;
+    gbuf.customRenderFunction([], [], [], []);
+    assert.equal(gbufDraws, 1);
+    assert.equal(scissors.length, 2);
+    assert.equal(scissors[1], "restore");
+    engine._currentRenderTarget = outWrapper;
+
+    scene._onRenderTargetsRenderedObservable.notifyObservers(scene);
+    // 4 single-pass multiview AO passes run directly instead of 8 single-view directRender passes.
+    assert.equal(directRenderCalls, 0);
+    assert.deepEqual(boundRts, ["portalMultiviewAoGeom", "portalMultiviewAoRaw", "portalMultiviewAoBlurH", "portalMultiviewAo"]);
+
+    group._renderOpaque([]);
+    group._renderAlphaTest([]);
+    group.onBeforeTransparentRendering();
+    group._renderTransparent([]);
+    assert.equal(boundTextures["portalMultiviewOpaqueAo:depthSampler"].id, "mv-depth");
+    assert.equal(boundTextures["portalMultiviewOpaqueAo:normalSampler"].id, "mv-normal");
+    assert.equal(boundTextures["portalMultiviewOpaqueAo:aoSampler"].label, "portalMultiviewAo");
+    assert.equal(boundTextures["portalMultiviewOpaqueAo:geometrySampler"].label, "portalMultiviewAoGeom");
+    assert.equal(boundTextures["portalMultiviewOpaqueAo:geometrySampler"].type, B.Constants.TEXTURETYPE_HALF_FLOAT);
+    // Reverse depth uses quadZ=0.0 + LESS for hardware Early-Z, then restores GEQUAL.
+    assert.equal(boundFloats["portalMultiviewOpaqueAo:quadZ"], 0.0);
+    assert.deepEqual(depthFuncs, [B.Constants.LESS, B.Constants.GEQUAL]);
+    // WebGPU XY scissor fires for: 1 G-buffer + 4 AO passes + 3 Hill Valley sub-lists + 1 OUT AO combine = 9 pairs (18 entries).
+    assert.equal(scissors.length, 18);
+    const outScissor = scissors[14];
+    assert.ok(outScissor[0] > 0 && outScissor[2] < outWrapper.width);
+    assert.ok(outScissor[1] > 400 && outScissor[1] < 460 && outScissor[3] < outWrapper.height);
+    assert.equal(scissors[15], "restore");
+
+    scene.onAfterCameraRenderObservable.notifyObservers(camera);
+    assert.ok(statuses.some((s) => s.includes("gbufMv=1:aoMv=1")));
+    scene.onDisposeObservable.notifyObservers(scene);
+});

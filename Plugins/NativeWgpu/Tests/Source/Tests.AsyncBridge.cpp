@@ -215,7 +215,8 @@ TEST(NativeWgpuAsyncBridge, AnimationFrameCancellationAndNestingMatchBrowserSema
             }
             cancelAnimationFrame(canceledId);
         })();
-    )JS", "nativewebgpu.animation-frame.test.js");
+    )JS",
+        "nativewebgpu.animation-frame.test.js");
     runtime.Dispatch([](Napi::Env env) {
         Babylon::Plugins::NativeWgpu::TickAnimationFrame(env);
     });
@@ -372,6 +373,63 @@ TEST(NativeWgpuAsyncBridge, RenderBundlesValidateAttachmentLayout)
                 await check("bgra8unorm", true);
                 await check("rgba8unorm", false);
             } finally { texture.destroy(); }
+            __nativeWebGpuTestDone(true, "");
+        })().catch(error => __nativeWebGpuTestDone(false, error.stack || String(error)));
+    )JS");
+}
+
+TEST(NativeWgpuAsyncBridge, MultiviewRenderBundleForwardsViewCount)
+{
+    RunNativeWebGpuAsyncScript(R"JS(
+        (async () => {
+            const adapter = await navigator.gpu.requestAdapter();
+            if (!adapter.features.has("multiview") && !adapter.features.has("wgpu-multiview")) {
+                __nativeWebGpuTestDone(true, "");
+                return;
+            }
+            const requiredFeatures = [adapter.features.has("multiview") ? "multiview" : "wgpu-multiview"];
+            const device = await adapter.requestDevice({ requiredFeatures });
+            const arrayTex = device.createTexture({ size: [2, 2, 2], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+            const singleTex = device.createTexture({ size: [2, 2, 1], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+            try {
+                const mvBundle = device.createRenderBundleEncoder({ colorFormats: ["rgba8unorm"], viewCount: 2 }).finish();
+                device.pushErrorScope("validation");
+                let encoder = device.createCommandEncoder();
+                let pass = encoder.beginRenderPass({
+                    viewCount: 2,
+                    colorAttachments: [{
+                        view: arrayTex.createView({ dimension: "2d-array", baseArrayLayer: 0, arrayLayerCount: 2 }),
+                        clearValue: [0, 0, 0, 1], loadOp: "clear", storeOp: "store",
+                    }],
+                });
+                pass.executeBundles([mvBundle]);
+                pass.end();
+                device.queue.submit([encoder.finish()]);
+                const mvError = await device.popErrorScope();
+                if (mvError !== null) {
+                    throw Error("Expected multiview render bundle with viewCount=2 to succeed, got: " + mvError.message);
+                }
+
+                // A multiview bundle executed in a single-view render pass must fail validation.
+                device.pushErrorScope("validation");
+                encoder = device.createCommandEncoder();
+                pass = encoder.beginRenderPass({
+                    colorAttachments: [{
+                        view: singleTex.createView(),
+                        clearValue: [0, 0, 0, 1], loadOp: "clear", storeOp: "store",
+                    }],
+                });
+                pass.executeBundles([mvBundle]);
+                pass.end();
+                device.queue.submit([encoder.finish()]);
+                const mismatchError = await device.popErrorScope();
+                if (!(mismatchError instanceof GPUValidationError)) {
+                    throw Error("Expected multiview/single-view bundle mismatch to produce GPUValidationError");
+                }
+            } finally {
+                arrayTex.destroy();
+                singleTex.destroy();
+            }
             __nativeWebGpuTestDone(true, "");
         })().catch(error => __nativeWebGpuTestDone(false, error.stack || String(error)));
     )JS");

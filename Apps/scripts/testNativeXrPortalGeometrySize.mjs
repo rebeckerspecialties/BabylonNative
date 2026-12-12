@@ -79,14 +79,14 @@ function fixture(caps = {}) {
     return { scene, calls, sizes };
 }
 
-test("use canvas policy without a complete projection and do not replace borrowed buffers", () => {
+test("use deferred placeholder without a complete projection and do not replace borrowed buffers", () => {
     for (const eyes of [[], [eye(0, 10)], [eye(10, 12), { outputRenderTarget: null }]]) {
         const { scene, calls } = fixture();
         const first = context.createPortalAoGeometryRenderer(scene, { rigCameras: eyes });
-        assert.deepEqual(calls, [[]]);
+        assert.deepEqual([calls[0][0].width, calls[0][0].height], [64, 64]);
         assert.equal(context.createPortalAoGeometryRenderer(scene, { rigCameras: [eye(200, 160)] }), first);
         assert.equal(calls.length, 1);
-        assert.equal(scene.onBeforeRenderObservable.hasObservers(), false);
+        assert.equal(scene.onBeforeRenderObservable.hasObservers(), true);
     }
 });
 
@@ -139,21 +139,25 @@ test("one view and denser AO grids retain the original geometry detail", () => {
     }
 });
 
-test("linear depth loses unused channels but never its default floating-point precision", () => {
+test("linear depth loses unused channels and normals use half-float when supported without losing depth precision", () => {
     const C = BABYLON.Constants;
     const depth = BABYLON.GeometryBufferRenderer.DEPTH_TEXTURE_TYPE;
-    for (const [caps, expected] of [
-        [{ textureFloat: true, textureFloatLinearFiltering: true }, C.TEXTURETYPE_FLOAT],
-        [{ textureHalfFloat: true, textureHalfFloatLinearFiltering: true }, C.TEXTURETYPE_HALF_FLOAT],
-        [{ textureFloat: true }, undefined],
+    const normal = BABYLON.GeometryBufferRenderer.NORMAL_TEXTURE_TYPE;
+    for (const [caps, expectedDepth, expectedNormal] of [
+        [{ textureFloat: true, textureFloatLinearFiltering: true, textureHalfFloat: true, textureHalfFloatLinearFiltering: true }, C.TEXTURETYPE_FLOAT, C.TEXTURETYPE_HALF_FLOAT],
+        [{ textureFloat: true, textureFloatLinearFiltering: true }, C.TEXTURETYPE_FLOAT, C.TEXTURETYPE_FLOAT],
+        [{ textureHalfFloat: true, textureHalfFloatLinearFiltering: true }, C.TEXTURETYPE_HALF_FLOAT, C.TEXTURETYPE_HALF_FLOAT],
+        [{ textureFloat: true }, undefined, undefined],
     ]) {
         const { scene, calls } = fixture(caps);
         context.createPortalAoGeometryRenderer(scene, { rigCameras: [eye(1216, 1344)] });
         const formats = calls[0][2];
-        assert.equal(formats?.[depth].textureType, expected);
-        if (expected !== undefined) {
+        assert.equal(formats?.[depth].textureType, expectedDepth);
+        if (expectedDepth !== undefined) {
             assert.equal(formats[depth].textureFormat, C.TEXTUREFORMAT_R);
-            assert.deepEqual(Object.keys(formats), [String(depth)]);
+            assert.equal(formats[normal].textureFormat, C.TEXTUREFORMAT_RGBA);
+            assert.equal(formats[normal].textureType, expectedNormal);
+            assert.deepEqual(Object.keys(formats), [String(depth), String(normal)]);
         }
     }
 });

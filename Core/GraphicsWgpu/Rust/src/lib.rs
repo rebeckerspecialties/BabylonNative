@@ -6580,8 +6580,7 @@ mod upstream_wgpu_native {
             let ([Some(c)], Some(d)) = (descriptor.color_attachments.as_mut_slice(), descriptor.depth_stencil_attachment.as_mut()) else {
                 return false;
             };
-            if descriptor.multiview_mask.is_some()
-                || color.texture.sample_count() <= 1
+            if color.texture.sample_count() <= 1
                 || depth.texture.sample_count() != color.texture.sample_count()
                 || c.view.texture() != &color.texture
                 || d.view.texture() != &depth.texture
@@ -11280,6 +11279,31 @@ mod upstream_wgpu_native {
             }
             ctx.command_encoder_finish(enc).unwrap();
             assert!(!ctx.discard_resolved_msaa(enc, color, depth, resolve));
+
+            // Multiview 2-layer MSAA passes resolving into a 2-layer target also discard private MSAA attachments.
+            if ctx.runtime.device.features().contains(wgpu::Features::MULTIVIEW | wgpu::Features::MULTISAMPLE_ARRAY) {
+                let mut array_image = |format, samples| ctx.create_texture(&serde_json::json!({
+                    "size":{"width":16,"height":16,"depthOrArrayLayers":2},"format":format,"sampleCount":samples,"usage":16
+                }).to_string()).unwrap();
+                let mv_color = array_image("rgba8unorm", 4);
+                let mv_depth = array_image("depth24plus-stencil8", 4);
+                let mv_resolve = array_image("rgba8unorm", 1);
+                let mv_view_desc = r#"{"dimension":"2d-array","baseArrayLayer":0,"arrayLayerCount":2}"#;
+                let mv_cv = ctx.create_texture_view(mv_color, mv_view_desc).unwrap();
+                let mv_dv = ctx.create_texture_view(mv_depth, mv_view_desc).unwrap();
+                let mv_rv = ctx.create_texture_view(mv_resolve, mv_view_desc).unwrap();
+                let mv_enc = ctx.create_command_encoder().unwrap();
+                for load in ["load", "clear"] {
+                    let desc = serde_json::json!({"viewCount":2,"colorAttachments":[{"view":{"$nativeId":mv_cv},"resolveTarget":{"$nativeId":mv_rv},
+                        "loadOp":load,"storeOp":"store","clearValue":[0.0,0.0,0.0,1.0]}],"depthStencilAttachment":{
+                        "view":{"$nativeId":mv_dv},"depthLoadOp":"clear","depthStoreOp":"store","depthClearValue":1.0,
+                        "stencilLoadOp":"clear","stencilStoreOp":"store","stencilClearValue":0}});
+                    let pass = ctx.command_encoder_begin_render_pass(mv_enc, &desc.to_string()).unwrap();
+                    ctx.render_pass_end(pass).unwrap();
+                    assert_eq!(ctx.discard_resolved_msaa(mv_enc, mv_color, mv_depth, mv_resolve), load == "clear");
+                }
+                ctx.command_encoder_finish(mv_enc).unwrap();
+            }
         }
 
         #[test]
@@ -11408,17 +11432,17 @@ mod upstream_wgpu_native {
             context.queue_submit(&[cmd]).unwrap();
 
             // Read back eye 0 and eye 1 from the 2-layer resolve texture
-            let read_layer = |layer: u32| -> [u8; 4] {
-                let buf = context.runtime.device.create_buffer(&wgpu::BufferDescriptor {
+            let read_layer = |ctx: &super::InteropBackendContext, layer: u32| -> [u8; 4] {
+                let buf = ctx.runtime.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("mv_msaa_readback"),
                     size: 256,
                     usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
                 });
-                let mut encoder = context.runtime.device.create_command_encoder(&Default::default());
+                let mut encoder = ctx.runtime.device.create_command_encoder(&Default::default());
                 encoder.copy_texture_to_buffer(
                     wgpu::TexelCopyTextureInfo {
-                        texture: &context.resources.textures[&resolve_color].texture,
+                        texture: &ctx.resources.textures[&resolve_color].texture,
                         mip_level: 0,
                         origin: wgpu::Origin3d { x: 4, y: 4, z: layer },
                         aspect: wgpu::TextureAspect::All,
@@ -11429,15 +11453,39 @@ mod upstream_wgpu_native {
                     },
                     wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
                 );
-                let idx = context.runtime.queue.submit([encoder.finish()]);
+                let idx = ctx.runtime.queue.submit([encoder.finish()]);
                 let slice = buf.slice(..4);
                 slice.map_async(wgpu::MapMode::Read, |_| {});
-                context.runtime.device.poll(wgpu::PollType::Wait { submission_index: idx, timeout: Some(std::time::Duration::from_secs(5)) }).unwrap();
+                ctx.runtime.device.poll(wgpu::PollType::Wait { submission_index: idx, timeout: Some(std::time::Duration::from_secs(5)) }).unwrap();
                 let data = slice.get_mapped_range().unwrap();
                 [data[0], data[1], data[2], data[3]]
             };
-            assert_eq!(read_layer(0), [255, 0, 0, 255], "eye 0 should resolve to red");
-            assert_eq!(read_layer(1), [0, 0, 255, 255], "eye 1 should resolve to blue");
+            assert_eq!(read_layer(&context, 0), [255, 0, 0, 255], "eye 0 should resolve to red");
+            assert_eq!(read_layer(&context, 1), [0, 0, 255, 255], "eye 1 should resolve to blue");
+
+            // Also verify executing a multiview GPURenderBundle (viewCount=2) inside a multiview MSAA pass
+            // resolves both eyes cleanly without validation errors.
+            let bundle_desc = serde_json::json!({
+                "colorFormats": ["rgba8unorm"],
+                "depthStencilFormat": "depth24plus-stencil8",
+                "sampleCount": 4,
+                "viewCount": 2
+            });
+            let bundle_enc = context.create_bundle_encoder(&bundle_desc.to_string()).unwrap();
+            context.render_pass_set_pipeline(bundle_enc, pipeline).unwrap();
+            context.render_pass_push_command(bundle_enc, super::RenderPassCommand::Draw {
+                vertices: 0..3, instances: 0..1,
+            }).unwrap();
+            let bundle = context.finish_bundle(bundle_enc, "mv_msaa_bundle").unwrap();
+
+            let enc2 = context.create_command_encoder().unwrap();
+            let pass2 = context.command_encoder_begin_render_pass(enc2, &pass_desc.to_string()).unwrap();
+            assert_eq!(context.execute_bundles(pass2, &[bundle]).unwrap(), 1);
+            context.render_pass_end(pass2).unwrap();
+            let cmd2 = context.command_encoder_finish(enc2).unwrap();
+            context.queue_submit(&[cmd2]).unwrap();
+            assert_eq!(read_layer(&context, 0), [255, 0, 0, 255], "bundle eye 0 should resolve to red");
+            assert_eq!(read_layer(&context, 1), [0, 0, 255, 255], "bundle eye 1 should resolve to blue");
         }
 
         #[test]
