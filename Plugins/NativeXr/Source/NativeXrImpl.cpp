@@ -17,7 +17,9 @@
 #include <sstream>
 #include "NativeXrImpl.h"
 #if defined(__ANDROID__) && defined(BABYLON_NATIVE_XR_OPENXR)
+#include "ProjectionReleasePolicy.h"
 #include <mutex>
+#include <sys/system_properties.h>
 #include <time.h>
 #endif
 
@@ -386,10 +388,13 @@ namespace Babylon
                             {
                                 session->EnableImmersiveAr();
                             }
+                            char product[PROP_VALUE_MAX]{};
+                            __system_property_get("ro.product.device", product);
                             // Emit the GPU-side Vulkan write-flush barrier only for immersive-ar
                             // passthrough (Adreno 540 compositor), keeping VR sessions free of
                             // the extra command encoder and VkCommandBuffer submission.
-                            m_sessionState->WaitForProjectionRelease = false;
+                            m_sessionState->ProjectionReleaseWaitMode = static_cast<uint32_t>(
+                                SelectProjectionReleaseWaitMode(immersiveAr, product));
                             m_sessionState->EmitReleaseBarrier = immersiveAr;
 #else
                             static_cast<void>(immersiveAr);
@@ -973,7 +978,7 @@ namespace Babylon
                 if (!babylon_wgpu_native_finish_openxr_images(
                         colorTextures.data(),
                         colorTextures.size(),
-                        m_sessionState->WaitForProjectionRelease,
+                        m_sessionState->ProjectionReleaseWaitMode,
                         m_sessionState->EmitReleaseBarrier))
                 {
                     throw std::runtime_error{"NativeXR failed to prepare its WebGPU color textures for OpenXR release: " + GetLastWgpuError()};

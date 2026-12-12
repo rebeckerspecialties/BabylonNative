@@ -541,6 +541,24 @@ fn log_backend_error(message: &str) {
 #[cfg(not(target_os = "android"))]
 fn log_backend_error(_message: &str) {}
 
+#[cfg(target_os = "android")]
+fn log_backend_info(message: &str) {
+    unsafe extern "C" {
+        fn __android_log_write(prio: i32, tag: *const c_char, text: *const c_char) -> i32;
+    }
+
+    const ANDROID_LOG_INFO: i32 = 4;
+    if let (Ok(tag), Ok(text)) = (CString::new("BabylonNative"), CString::new(message)) {
+        // SAFETY: Strings are NUL-terminated and valid for the call duration.
+        unsafe {
+            let _ = __android_log_write(ANDROID_LOG_INFO, tag.as_ptr(), text.as_ptr());
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn log_backend_info(_message: &str) {}
+
 fn set_last_error(message: &str) {
     let storage = LAST_ERROR.get_or_init(|| Mutex::new(String::new()));
     let mut value = match storage.lock() {
@@ -1037,6 +1055,15 @@ static PRE_SUBMIT_HOOK: std::sync::atomic::AtomicPtr<c_void> =
 pub extern "C" fn babylon_wgpu_native_set_pre_submit_hook(hook: Option<extern "C" fn()>) {
     let ptr = hook.map_or(std::ptr::null_mut(), |f| f as *mut c_void);
     PRE_SUBMIT_HOOK.store(ptr, std::sync::atomic::Ordering::Release);
+    if hook.is_none() {
+        let _guard = lock_context();
+        let context = ACTIVE_CONTEXT.load(Ordering::Acquire);
+        if !context.is_null() {
+            unsafe {
+                (*context).backend.reset_openxr_release_pacer();
+            }
+        }
+    }
 }
 
 #[inline]
@@ -2030,19 +2057,110 @@ pub extern "C" fn babylon_wgpu_native_queue_wait_submitted_work() -> bool {
     })
 }
 
+const OPENXR_RELEASE_WAIT_NONE: u32 = 0;
+const OPENXR_RELEASE_WAIT_CURRENT: u32 = 1;
+const OPENXR_RELEASE_WAIT_ADAPTIVE_PACED: u32 = 2;
+
+const OPENXR_PACER_ENTER_DRAIN_MS: f64 = 82.0;
+const OPENXR_PACER_EXIT_DRAIN_TAIL_MS: f64 = 72.0;
+const OPENXR_PACER_MIN_GPU_BOUND_WAIT_MS: f64 = 1.0;
+const OPENXR_PACER_EXIT_STREAK: u32 = 4;
+
+#[derive(Default)]
+pub(crate) struct OpenXrAdaptivePacer {
+    prev_submission: Option<wgpu::SubmissionIndex>,
+    prev_release_returned: Option<std::time::Instant>,
+    drain_current: bool,
+    below_exit_streak: u32,
+}
+
+impl OpenXrAdaptivePacer {
+    fn reset(&mut self) {
+        self.prev_submission = None;
+        self.prev_release_returned = None;
+        self.drain_current = false;
+        self.below_exit_streak = 0;
+    }
+
+    // Checks whether a pipelined wait on the previous frame's submission crossed the
+    // FenceChecker margin and requires draining the current frame before xrEndFrame.
+    // `fence_ms` matches the Oculus FenceChecker window (from previous xrEndFrame to GPU finish).
+    // `wait_ms` is the actual host wait; if < 1 ms the GPU already finished before the CPU.
+    fn should_drain_on_pipelined_wait(&self, fence_ms: f64, wait_ms: f64) -> bool {
+        wait_ms >= OPENXR_PACER_MIN_GPU_BOUND_WAIT_MS && fence_ms >= OPENXR_PACER_ENTER_DRAIN_MS
+    }
+
+    // Decides whether to stay in synchronous drain mode after draining the current frame
+    // in response to a slow previous frame. `curr_total_ms` is the wall time from submitting
+    // the current frame until it completes on the GPU (an upper bound on its GPU time).
+    // A single-frame spike (e.g. a reflection probe face update) whose follow-up frame still
+    // completes within the exit budget is absorbed without forcing multiple drained frames;
+    // sustained close-up load keeps `drain_current` active.
+    fn record_trigger_drain(&mut self, curr_total_ms: f64) -> bool {
+        self.below_exit_streak = 0;
+        if curr_total_ms > OPENXR_PACER_EXIT_DRAIN_TAIL_MS {
+            self.drain_current = true;
+            true
+        } else {
+            self.drain_current = false;
+            false
+        }
+    }
+
+    // Evaluates a synchronous drain wait on the current frame's submission.
+    // `tail_ms` is the remaining GPU time after CPU frame encoding finished.
+    // Returns true when hysteresis completes and the pacer returns to 1-in-flight pipelining.
+    fn record_drained_wait(&mut self, tail_ms: f64) -> bool {
+        if tail_ms <= OPENXR_PACER_EXIT_DRAIN_TAIL_MS {
+            self.below_exit_streak = self.below_exit_streak.saturating_add(1);
+            if self.below_exit_streak >= OPENXR_PACER_EXIT_STREAK {
+                self.drain_current = false;
+                self.below_exit_streak = 0;
+                return true;
+            }
+        } else {
+            self.below_exit_streak = 0;
+        }
+        false
+    }
+}
+
+fn poll_openxr_submission(device: &wgpu::Device, index: wgpu::SubmissionIndex) -> bool {
+    // Polling can run callbacks. Never poll while holding the global active-context mutex.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        device.poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: None,
+        })
+    })) {
+        Ok(Ok(_)) => true,
+        Ok(Err(error)) => {
+            set_last_error(&format!("Waiting for OpenXR image release: {error}"));
+            false
+        }
+        Err(payload) => {
+            set_last_error(&format!(
+                "Waiting for OpenXR image release: {}",
+                panic_payload_to_string(payload.as_ref())
+            ));
+            false
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn babylon_wgpu_native_prepare_openxr_textures_for_release(
     texture_ids: *const u64,
     count: usize,
 ) -> bool {
-    babylon_wgpu_native_finish_openxr_images(texture_ids, count, false, false)
+    babylon_wgpu_native_finish_openxr_images(texture_ids, count, OPENXR_RELEASE_WAIT_NONE, false)
 }
 
 #[no_mangle]
 pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
     texture_ids: *const u64,
     count: usize,
-    wait_for_completion: bool,
+    wait_mode: u32,
     emit_release_barrier: bool,
 ) -> bool {
     if count == 0 {
@@ -2051,7 +2169,19 @@ pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
     enum Release {
         Failed,
         Submitted,
-        Wait(wgpu::Device, wgpu::SubmissionIndex),
+        WaitCurrent(wgpu::Device, wgpu::SubmissionIndex),
+        AdaptiveDrain {
+            device: wgpu::Device,
+            curr: wgpu::SubmissionIndex,
+            submit_time: std::time::Instant,
+        },
+        AdaptivePipelined {
+            device: wgpu::Device,
+            prev: Option<wgpu::SubmissionIndex>,
+            prev_return: Option<std::time::Instant>,
+            curr: wgpu::SubmissionIndex,
+            submit_time: std::time::Instant,
+        },
     }
     let ticket = run_with_active_backend(
         "NativeXR.prepareOpenXRTexturesForRelease",
@@ -2062,30 +2192,145 @@ pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
             }
             let ids = unsafe { std::slice::from_raw_parts(texture_ids, count) };
             let submitted = backend.prepare_openxr_textures_for_release(ids, emit_release_barrier)?;
-            Ok(match submitted {
-                Some(index) if wait_for_completion => Release::Wait(backend.release_device(), index),
-                _ => Release::Submitted,
-            })
+            let Some(index) = submitted else {
+                return Ok(Release::Submitted);
+            };
+            let submit_time = std::time::Instant::now();
+            match wait_mode {
+                OPENXR_RELEASE_WAIT_CURRENT => {
+                    backend.openxr_pacer_mut().reset();
+                    Ok(Release::WaitCurrent(backend.release_device(), index))
+                }
+                OPENXR_RELEASE_WAIT_ADAPTIVE_PACED => {
+                    let device = backend.release_device();
+                    let pacer = backend.openxr_pacer_mut();
+                    if pacer.drain_current {
+                        pacer.prev_submission = None;
+                        pacer.prev_release_returned = None;
+                        Ok(Release::AdaptiveDrain {
+                            device,
+                            curr: index,
+                            submit_time,
+                        })
+                    } else {
+                        let prev = pacer.prev_submission.take();
+                        let prev_return = pacer.prev_release_returned.take();
+                        Ok(Release::AdaptivePipelined {
+                            device,
+                            prev,
+                            prev_return,
+                            curr: index,
+                            submit_time,
+                        })
+                    }
+                }
+                _ => {
+                    backend.openxr_pacer_mut().reset();
+                    Ok(Release::Submitted)
+                }
+            }
         },
     );
     match ticket {
         Release::Failed => false,
         Release::Submitted => true,
-        Release::Wait(device, index) => {
-            // Polling can run callbacks. Never poll while holding the global active-context mutex.
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(wgpu::PollType::Wait {
-                submission_index: Some(index), timeout: None,
-            }))) {
-                Ok(Ok(_)) => true,
-                Ok(Err(error)) => {
-                    set_last_error(&format!("Waiting for OpenXR image release: {error}"));
-                    false
-                }
-                Err(payload) => {
-                    set_last_error(&format!("Waiting for OpenXR image release: {}", panic_payload_to_string(payload.as_ref())));
-                    false
-                }
+        Release::WaitCurrent(device, index) => poll_openxr_submission(&device, index),
+        Release::AdaptiveDrain {
+            device,
+            curr,
+            submit_time,
+        } => {
+            if !poll_openxr_submission(&device, curr) {
+                return false;
             }
+            let done = std::time::Instant::now();
+            let tail_ms = done.saturating_duration_since(submit_time).as_secs_f64() * 1000.0;
+            let exited = run_with_active_backend(
+                "NativeXR.adaptivePacerUpdate",
+                false,
+                |backend| Ok(backend.openxr_pacer_mut().record_drained_wait(tail_ms)),
+            );
+            if exited {
+                log_backend_info(&format!(
+                    "OpenXR adaptive release pacing: returning to pipelined (tail={tail_ms:.1}ms)"
+                ));
+            }
+            true
+        }
+        Release::AdaptivePipelined {
+            device,
+            prev,
+            prev_return,
+            curr,
+            submit_time,
+        } => {
+            let Some(prev_sub) = prev else {
+                let now = std::time::Instant::now();
+                let _ = run_with_active_backend(
+                    "NativeXR.adaptivePacerUpdate",
+                    (),
+                    |backend| {
+                        let pacer = backend.openxr_pacer_mut();
+                        pacer.prev_submission = Some(curr);
+                        pacer.prev_release_returned = Some(now);
+                        Ok(())
+                    },
+                );
+                return true;
+            };
+            let wait_start = std::time::Instant::now();
+            if !poll_openxr_submission(&device, prev_sub) {
+                return false;
+            }
+            let wait_done = std::time::Instant::now();
+            let wait_ms = wait_done.saturating_duration_since(wait_start).as_secs_f64() * 1000.0;
+            let fence_ms = prev_return.map_or(wait_ms, |t| {
+                wait_done.saturating_duration_since(t).as_secs_f64() * 1000.0
+            });
+            let trigger_drain = run_with_active_backend(
+                "NativeXR.adaptivePacerUpdate",
+                false,
+                |backend| Ok(backend.openxr_pacer_mut().should_drain_on_pipelined_wait(fence_ms, wait_ms)),
+            );
+            if trigger_drain {
+                if !poll_openxr_submission(&device, curr) {
+                    return false;
+                }
+                let drain_done = std::time::Instant::now();
+                let curr_tail_ms = drain_done.saturating_duration_since(wait_done).as_secs_f64() * 1000.0;
+                let curr_total_ms = drain_done.saturating_duration_since(submit_time).as_secs_f64() * 1000.0;
+                let entered_drain = run_with_active_backend(
+                    "NativeXR.adaptivePacerUpdate",
+                    true,
+                    |backend| {
+                        let pacer = backend.openxr_pacer_mut();
+                        pacer.prev_submission = None;
+                        pacer.prev_release_returned = None;
+                        Ok(pacer.record_trigger_drain(curr_total_ms))
+                    },
+                );
+                if entered_drain {
+                    log_backend_info(&format!(
+                        "OpenXR adaptive release pacing: entering drain (prevFence={fence_ms:.1}ms wait={wait_ms:.1}ms currTotal={curr_total_ms:.1}ms currTail={curr_tail_ms:.1}ms)"
+                    ));
+                } else {
+                    log_backend_info(&format!(
+                        "OpenXR adaptive release pacing: absorbed transient spike (prevFence={fence_ms:.1}ms wait={wait_ms:.1}ms currTotal={curr_total_ms:.1}ms currTail={curr_tail_ms:.1}ms)"
+                    ));
+                }
+            } else {
+                let _ = run_with_active_backend(
+                    "NativeXR.adaptivePacerUpdate",
+                    (),
+                    |backend| {
+                        let pacer = backend.openxr_pacer_mut();
+                        pacer.prev_submission = Some(curr);
+                        pacer.prev_release_returned = Some(wait_done);
+                        Ok(())
+                    },
+                );
+            }
+            true
         }
     }
 }
@@ -2811,6 +3056,7 @@ mod upstream_wgpu_native {
         pending_buffer_writes: Vec<PendingBufferWrite>,
         free_buffer_write_data: Vec<Vec<u8>>,
         free_external_image_upload_data: Vec<Vec<u8>>,
+        openxr_pacer: crate::OpenXrAdaptivePacer,
     }
 
     pub struct ScreenshotData {
@@ -4276,6 +4522,7 @@ mod upstream_wgpu_native {
                 pending_buffer_writes: Vec::new(),
                 free_buffer_write_data: Vec::new(),
                 free_external_image_upload_data: Vec::new(),
+                openxr_pacer: crate::OpenXrAdaptivePacer::default(),
             })
         }
 
@@ -8071,6 +8318,14 @@ mod upstream_wgpu_native {
 
         pub(super) fn release_device(&self) -> wgpu::Device {
             self.runtime.device.clone()
+        }
+
+        pub(super) fn openxr_pacer_mut(&mut self) -> &mut crate::OpenXrAdaptivePacer {
+            &mut self.openxr_pacer
+        }
+
+        pub(super) fn reset_openxr_release_pacer(&mut self) {
+            self.openxr_pacer.reset();
         }
 
         pub fn prepare_openxr_textures_for_release(
@@ -11898,6 +12153,60 @@ mod upstream_wgpu_native {
                 assert_eq!(format.block_dimensions(), dimensions, "{name}");
                 assert_eq!(format.block_copy_size(None), Some(bytes), "{name}");
             }
+        }
+
+        #[test]
+        fn openxr_adaptive_pacer_stays_pipelined_at_normal_gpu_load_and_drains_closeup() {
+            let mut pacer = crate::OpenXrAdaptivePacer::default();
+            assert!(!pacer.drain_current);
+
+            // Normal ~1.8 m Quest 1 AR load (~63 ms GPU, ~15 ms host wait) stays 1-in-flight pipelined.
+            for _ in 0..10 {
+                assert!(!pacer.should_drain_on_pipelined_wait(63.0, 15.0));
+                assert!(!pacer.drain_current);
+            }
+
+            // A CPU-bound stall (wait < 1 ms) must not falsely trigger GPU drain mode.
+            assert!(!pacer.should_drain_on_pipelined_wait(95.0, 0.2));
+            assert!(!pacer.drain_current);
+
+            // A single-frame spike (e.g. ReflectionProbe face update) triggers an immediate drain
+            // of the follow-up frame, but stays pipelined when the follow-up completes within budget.
+            assert!(pacer.should_drain_on_pipelined_wait(87.7, 39.7));
+            assert!(!pacer.record_trigger_drain(66.4));
+            assert!(!pacer.drain_current);
+
+            // Sustained close-up load keeps the follow-up frame above the exit budget -> enters drain.
+            assert!(pacer.should_drain_on_pipelined_wait(84.0, 32.0));
+            assert!(pacer.record_trigger_drain(92.0));
+            assert!(pacer.drain_current);
+
+            // Heavy close-up frames stay drained.
+            assert!(!pacer.record_drained_wait(92.0));
+            assert!(pacer.drain_current);
+
+            // Stepping back to normal ~65 ms load requires 4 consecutive frames (hysteresis) to return to pipelined.
+            assert!(!pacer.record_drained_wait(65.0));
+            assert!(!pacer.record_drained_wait(64.0));
+            assert!(!pacer.record_drained_wait(66.0));
+            assert!(pacer.drain_current);
+            // A single spike resets the exit streak.
+            assert!(!pacer.record_drained_wait(78.0));
+            assert!(pacer.drain_current);
+
+            for _ in 0..3 {
+                assert!(!pacer.record_drained_wait(62.0));
+                assert!(pacer.drain_current);
+            }
+            assert!(pacer.record_drained_wait(62.0));
+            assert!(!pacer.drain_current);
+
+            // Session teardown resets drain state cleanly.
+            assert!(pacer.should_drain_on_pipelined_wait(86.0, 34.0));
+            assert!(pacer.record_trigger_drain(98.0));
+            assert!(pacer.drain_current);
+            pacer.reset();
+            assert!(!pacer.drain_current);
         }
     }
 }

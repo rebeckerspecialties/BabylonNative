@@ -2,6 +2,7 @@
 #include "../../../Dependencies/xr/Source/OpenXR/MediaSurfaceLayout.h"
 #include "../../../Plugins/NativeXr/Source/SingleProjectionOrder.h"
 #include "../../../Plugins/NativeXr/Source/InFlightFrameReferences.h"
+#include "../../../Plugins/NativeXr/Source/ProjectionReleasePolicy.h"
 
 #include <gtest/gtest.h>
 #include <stdexcept>
@@ -98,4 +99,14 @@ TEST(NativeXrCompositor, PreservesProjectedDisplayPositionsOnBothSidesOfCenter)
             EXPECT_FLOAT_EQ(xr::CompositorTextureV(clipY) * height, projectedY);
         }
     }
+}
+
+TEST(NativeXrCompositor, UsesAdaptiveProjectionReleasePacingOnlyOnQuest1ImmersiveAr)
+{
+    using Mode = Babylon::Plugins::ProjectionReleaseWaitMode;
+    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, "monterey"), Mode::AdaptivePaced);
+    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(false, "monterey"), Mode::None);
+    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, "sparrow"), Mode::None);
+    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, ""), Mode::None);
+    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(false, "sparrow"), Mode::None);
 }
