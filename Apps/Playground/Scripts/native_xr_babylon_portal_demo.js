@@ -1802,6 +1802,18 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         if (/d1_|delorean/.test(name)) {
             return false;
         }
+        if (mesh.material && isPortalReflectiveMaterial(mesh.material)) {
+            return false;
+        }
+        if (Array.isArray(mesh.subMeshes)) {
+            for (var i = 0; i < mesh.subMeshes.length; i++) {
+                var sub = mesh.subMeshes[i];
+                var mat = sub && typeof sub.getMaterial === "function" ? sub.getMaterial() : null;
+                if (mat && isPortalReflectiveMaterial(mat)) {
+                    return false;
+                }
+            }
+        }
         return true;
     }
 
@@ -1914,6 +1926,22 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             probe.samples = 1;
             probe.refreshRate = BABYLON.RenderTargetTexture && BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE !== undefined ? BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE : 1;
             probe.position.copyFrom(computePortalReflectionProbePosition(meshes, fallbackPosition));
+            if (probe.cubeTexture) {
+                probe.cubeTexture.renderParticles = false;
+                probe.cubeTexture.renderSprites = false;
+                // Avoid triggering async GPU readback (_sphericalPolynomialPromise) that stalls PBRMaterial readiness.
+                var envTex = scene.environmentTexture;
+                if (envTex && envTex.irradianceTexture) {
+                    probe.cubeTexture.irradianceTexture = envTex.irradianceTexture;
+                }
+                if (envTex && envTex.sphericalPolynomial) {
+                    probe.cubeTexture.sphericalPolynomial = envTex.sphericalPolynomial;
+                } else if (BABYLON.SphericalPolynomial) {
+                    probe.cubeTexture.sphericalPolynomial = new BABYLON.SphericalPolynomial();
+                }
+                // Initial capture renders all 6 faces once; subsequent live updates amortize 1 face per tick.
+                probe.cubeTexture._singleCubeFaceIndex = -1;
+            }
 
             var worldRenderMeshes = [];
             for (var meshIndex = 0; meshIndex < meshes.length; meshIndex++) {
@@ -2012,13 +2040,27 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 var clock = typeof globalThis.__nativeArPortalNowMs === "function"
                     ? globalThis.__nativeArPortalNowMs
                     : (typeof performance !== "undefined" && typeof performance.now === "function" ? function () { return performance.now(); } : Date.now);
+                var faceIntervalMs = Math.max(16, Math.round(liveIntervalMs / 6));
+                var nextFace = 0;
+                var initialCaptureDone = false;
                 var lastRefreshMs = clock();
+                if (probe.cubeTexture.onAfterUnbindObservable) {
+                    probe.cubeTexture.onAfterUnbindObservable.addOnce(function () {
+                        initialCaptureDone = true;
+                        lastRefreshMs = clock();
+                    });
+                }
                 refreshObserver = scene.onBeforeRenderObservable.add(function () {
                     if (scene.isDisposed || !probe.cubeTexture) return;
                     var now = clock();
-                    if (now - lastRefreshMs < liveIntervalMs) return;
+                    var interval = initialCaptureDone ? faceIntervalMs : liveIntervalMs;
+                    if (now - lastRefreshMs < interval) return;
                     lastRefreshMs = now;
                     syncProbeRenderList();
+                    if (initialCaptureDone) {
+                        probe.cubeTexture._singleCubeFaceIndex = nextFace;
+                        nextFace = (nextFace + 1) % 6;
+                    }
                     probe.cubeTexture.resetRefreshCounter();
                 });
             }
@@ -2257,8 +2299,19 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var manager = experience.sessionManager;
         var camera = experience.camera;
         var enabled = false;
+        var appliedFoveation = null;
         manager.onXRFrameObservable.add(function (frame) {
             var layers = frame.session.renderState.layers;
+            if (layers && layers.length === 1 && typeof layers[0].fixedFoveation === "number") {
+                var desiredFoveation = globalThis.__nativeArPortalFixedFoveation !== undefined
+                    ? Number(globalThis.__nativeArPortalFixedFoveation)
+                    : (globalThis.__questPortalNative2x ? 1.0 : 0.0);
+                if (Number.isFinite(desiredFoveation) && desiredFoveation >= 0 && appliedFoveation !== desiredFoveation) {
+                    layers[0].fixedFoveation = Math.min(1, desiredFoveation);
+                    appliedFoveation = desiredFoveation;
+                    reportStatus("native-xr-portal:xr-fixed-foveation=" + layers[0].fixedFoveation);
+                }
+            }
             // A compositor consuming depth needs its own depth-range contract.
             var available = !!layers && layers.length === 1 && layers[0].ignoreDepthValues === true;
             if (available !== enabled) {
