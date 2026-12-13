@@ -694,8 +694,17 @@ uniform projection0: mat4x4f;
 uniform projection1: mat4x4f;
 uniform viewportScale0: vec2f;
 uniform viewportScale1: vec2f;
+#ifdef PORTAL_FAST_SAMPLES
+const PORTAL_SLICE_COUNT: u32 = 2u;
+const PORTAL_STEPS_PER_SIDE: u32 = 2u;
+const PORTAL_SLICE_COS: f32 = 0.0;
+const PORTAL_SLICE_SIN: f32 = 1.0;
+#else
 const PORTAL_SLICE_COUNT: u32 = ${sampleLayout.slices}u;
 const PORTAL_STEPS_PER_SIDE: u32 = ${sampleLayout.steps}u;
+const PORTAL_SLICE_COS: f32 = ${sliceCos};
+const PORTAL_SLICE_SIN: f32 = ${sliceSin};
+#endif
 fn portalViewPositionMv(uv: vec2f, depth: f32, depthSign: f32, proj2: vec2f, vpScale: vec2f) -> vec3f {
     let xy = (uv * 2.0 - 1.0 - proj2 * depthSign) * vpScale * depth;
     return vec3f(xy, depth * depthSign);
@@ -816,8 +825,8 @@ ${slabSample(half)}
             }
         }
         occlusion += projectedSquared * inverseProjected * total * f32(countOneBits(mask));
-        let nextTangent = tangent * ${sliceCos} + crossTangent * ${sliceSin};
-        crossTangent = crossTangent * ${sliceCos} - tangent * ${sliceSin};
+        let nextTangent = tangent * PORTAL_SLICE_COS + crossTangent * PORTAL_SLICE_SIN;
+        crossTangent = crossTangent * PORTAL_SLICE_COS - tangent * PORTAL_SLICE_SIN;
         tangent = nextTangent;
     }
     let fade = (1.0 - smoothstep(uniforms.maxZ * 0.75, uniforms.maxZ, depth))${globalThis.__nativeArPortalFilterSubpixelContact === true && sampleLayout.steps === 2 ?
@@ -1141,41 +1150,10 @@ uniform projection0: mat4x4f;
 uniform projection1: mat4x4f;
 uniform viewportScale0: vec2f;
 uniform viewportScale1: vec2f;
-uniform aoReproject0: mat4x4f;
-uniform aoReproject1: mat4x4f;
-uniform aoReprojectValid: f32;
-uniform gbufReproject0: mat4x4f;
-uniform gbufReproject1: mat4x4f;
-uniform gbufReprojectValid: f32;
-uniform aoDepthSign: f32;
 
 fn portalViewPositionMv(uv: vec2f, depth: f32, depthSign: f32, proj2: vec2f, vpScale: vec2f) -> vec3f {
     let xy = (uv * 2.0 - 1.0 - proj2 * depthSign) * vpScale * depth;
     return vec3f(xy, depth * depthSign);
-}
-
-fn portalReprojectUvMv(uv: vec2f, proj2: vec2f, vpScale: vec2f, reproj: mat4x4f, eyeLayer: i32, useParallax: bool) -> vec2f {
-    let depthSign = uniforms.aoDepthSign;
-    let rayDir = vec3f((uv * 2.0 - 1.0 - proj2 * depthSign) * vpScale, depthSign);
-    let rotClip = reproj * vec4f(rayDir, 0.0);
-    if (rotClip.w <= 1e-4) { return vec2f(-1.0); }
-    var ruv = rotClip.xy / rotClip.w * 0.5 + 0.5;
-    if (any(ruv < vec2f(0.0)) || any(ruv >= vec2f(1.0))) { return vec2f(-1.0); }
-    if (useParallax) {
-        let gDim = vec2i(textureDimensions(geometrySampler));
-        let gPix = clamp(vec2i(ruv * vec2f(gDim)), vec2i(0), gDim - 1);
-        let gDepth = abs(textureLoad(geometrySampler, gPix, eyeLayer, 0).a);
-        if (gDepth > 0.0 && gDepth < uniforms.maxZ) {
-            let pClip = reproj * vec4f(rayDir * gDepth, 1.0);
-            if (pClip.w > 1e-4) {
-                let puv = pClip.xy / pClip.w * 0.5 + 0.5;
-                if (all(puv >= vec2f(0.0)) && all(puv < vec2f(1.0))) {
-                    ruv = puv;
-                }
-            }
-        }
-    }
-    return ruv;
 }
 
 @fragment
@@ -1184,33 +1162,17 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
     let eyeLayer = i32(input.vEyeLayer);
     let proj2 = select(uniforms.projection1[2].xy, uniforms.projection0[2].xy, input.vEyeLayer == 0u);
     let vpScale = select(uniforms.viewportScale1, uniforms.viewportScale0, input.vEyeLayer == 0u);
-    var gbufUv = uv;
-    let aoCached = uniforms.aoReprojectValid > 0.5;
-    let gbufCached = uniforms.gbufReprojectValid > 0.5;
-    if (gbufCached) {
-        var gbReproj = uniforms.gbufReproject1;
-        if (input.vEyeLayer == 0u) { gbReproj = uniforms.gbufReproject0; }
-        gbufUv = portalReprojectUvMv(uv, proj2, vpScale, gbReproj, eyeLayer, false);
-        if (gbufUv.x < 0.0) { discard; }
-    }
     let normalDimensions = vec2i(textureDimensions(normalSampler));
-    let normalCoord = clamp(vec2i(gbufUv * vec2f(normalDimensions)), vec2i(0), normalDimensions - 1);
+    let normalCoord = clamp(vec2i(uv * vec2f(normalDimensions)), vec2i(0), normalDimensions - 1);
     let normal = textureLoad(normalSampler, normalCoord, eyeLayer, 0);
     // Empty passthrough / sky pixel: zero normal and zero alpha, no AO or cutout.
     if (dot(normal, normal) < 1e-4) { discard; }
-    var aoUv = uv;
-    if (aoCached) {
-        var aoReproj = uniforms.aoReproject1;
-        if (input.vEyeLayer == 0u) { aoReproj = uniforms.aoReproject0; }
-        aoUv = portalReprojectUvMv(uv, proj2, vpScale, aoReproj, eyeLayer, true);
-        if (aoUv.x < 0.0) { discard; }
-    }
     let coverage = clamp((min(normal.a, 1.0) - length(normal.xyz) - 0.02) / 0.98, 0.0, 1.0);
     var factor = ${cutoutLiteral};
     if (coverage <= 0.999) {
         let dimensions = vec2i(textureDimensions(aoSampler));
         let size = vec2f(dimensions);
-        let coordinate = aoUv * size - 0.5;
+        let coordinate = uv * size - 0.5;
         let base = vec2i(floor(coordinate));
         let hi = dimensions - 1;
         var ao: vec4f;
@@ -1228,27 +1190,18 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         var surfaceAo = 1.0;
         if (aoMin < 0.996) {
             let fraction = coordinate - floor(coordinate);
-            if (aoMax - aoMin < (select(0.04, 0.06, aoCached))) {
+            if (aoMax - aoMin < 0.04) {
                 // Smooth AO region (~80% of pixels): bilinear mix matches plane-aware upsample within <1/255
                 // while skipping depthSampler and 4x geometrySampler loads.
                 surfaceAo = mix(mix(ao.x, ao.y, fraction.x), mix(ao.z, ao.w, fraction.x), fraction.y);
             } else {
-                var signedDepth: f32;
-                var depthCenterUv: vec2f;
-                if (aoCached) {
-                    let gPix = clamp(vec2i(aoUv * size), vec2i(0), hi);
-                    signedDepth = textureLoad(geometrySampler, gPix, eyeLayer, 0).a;
-                    depthCenterUv = (vec2f(gPix) + 0.5) / size;
-                } else {
-                    let depthDimensions = vec2i(textureDimensions(depthSampler));
-                    let depthPixel = clamp(vec2i(uv * vec2f(depthDimensions)), vec2i(0), depthDimensions - 1);
-                    signedDepth = textureLoad(depthSampler, depthPixel, eyeLayer, 0).r;
-                    depthCenterUv = (vec2f(depthPixel) + 0.5) / vec2f(depthDimensions);
-                }
+                let depthDimensions = vec2i(textureDimensions(depthSampler));
+                let depthPixel = clamp(vec2i(uv * vec2f(depthDimensions)), vec2i(0), depthDimensions - 1);
+                let signedDepth = textureLoad(depthSampler, depthPixel, eyeLayer, 0).r;
                 let depth = abs(signedDepth);
                 if (depth > 0.0 && depth < uniforms.maxZ) {
                     let depthSign = sign(signedDepth);
-                    let position = portalViewPositionMv(depthCenterUv, depth, depthSign, proj2, vpScale);
+                    let position = portalViewPositionMv((vec2f(depthPixel) + 0.5) / vec2f(depthDimensions), depth, depthSign, proj2, vpScale);
                     let tolerance = ${planeTolerance} + 0.004 * depth;
                     var occlusion = 0.0;
                     for (var i = 0; i < 4; i++) {
@@ -1535,6 +1488,35 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         });
     }
 
+    // Returns true ONLY when all receiver bounding corners lie outside the same frustum plane
+    // for BOTH eyes. Corners straddling or crossing behind the near plane (standing close to or
+    // inside the portal) mean the portal IS visible and must NOT be treated as offscreen.
+    function isMultiviewReceiverOffscreen(camera, bounds) {
+        var eyes = camera && camera.rigCameras;
+        if (!bounds || !bounds.length || !eyes || eyes.length !== 2) return false;
+        for (var e = 0; e < 2; e++) {
+            var eye = eyes[e];
+            var m = eye.getViewMatrix().multiply(eye.getProjectionMatrix()).m;
+            var allBehind = true, allLeft = true, allRight = true, allBottom = true, allTop = true;
+            for (var i = 0; i < bounds.length; i++) {
+                var p = bounds[i];
+                var cx = p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12];
+                var cy = p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13];
+                var cw = p.x * m[3] + p.y * m[7] + p.z * m[11] + m[15];
+                var pad = 1.05 * cw;
+                if (cw > 0.0) allBehind = false;
+                if (cx >= -pad) allLeft = false;
+                if (cx <= pad) allRight = false;
+                if (cy >= -pad) allBottom = false;
+                if (cy <= pad) allTop = false;
+            }
+            if (!(allBehind || allLeft || allRight || allBottom || allTop)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     function computeMultiviewReceiverNdcBounds(camera, bounds) {
         var view = camera.viewport;
         var eyes = camera.rigCameras;
@@ -1586,10 +1568,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         var samplers = multiviewAo
             ? ["aoSampler", "geometrySampler", "depthSampler", "normalSampler"]
             : ["aoSampler0", "aoSampler1", "geometrySampler0", "geometrySampler1", "depthSampler0", "depthSampler1", "normalSampler0", "normalSampler1"];
-        var effectUniforms = multiviewAo
-            ? ["quadZ", "maxZ", "portalSourceInGammaSpace", "projection0", "projection1", "viewportScale0", "viewportScale1",
-               "aoReproject0", "aoReproject1", "aoReprojectValid", "gbufReproject0", "gbufReproject1", "gbufReprojectValid", "aoDepthSign"]
-            : ["quadZ", "maxZ", "portalSourceInGammaSpace", "projection0", "projection1", "viewportScale0", "viewportScale1"];
+        var effectUniforms = ["quadZ", "maxZ", "portalSourceInGammaSpace", "projection0", "projection1", "viewportScale0", "viewportScale1"];
         var effect = engine.createEffect(
             { vertex: "portalMultiviewOpaqueAo", fragment: "portalMultiviewOpaqueAo" },
             {
@@ -1607,8 +1586,8 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             return dw;
         };
         var drawWrapper = makeDrawWrapper(effect);
-        var mvGeomEffect = null, mvSsaoEffect = null, mvBlurHEffect = null, mvBlurVEffect = null;
-        var mvGeomDraw = null, mvSsaoDraw = null, mvBlurHDraw = null, mvBlurVDraw = null;
+        var mvGeomEffect = null, mvSsaoEffect = null, mvSsaoFastEffect = null, mvBlurHEffect = null, mvBlurVEffect = null;
+        var mvGeomDraw = null, mvSsaoDraw = null, mvSsaoFastDraw = null, mvBlurHDraw = null, mvBlurVDraw = null;
         if (multiviewAo) {
             mvGeomEffect = engine.createEffect(
                 { vertex: "portalMultiviewQuad", fragment: "portalAoGeometryMv" },
@@ -1628,6 +1607,17 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                     uniformsNames: ["radius", "totalStrength", "base", "maxZ", "projection0", "projection1", "viewportScale0", "viewportScale1"],
                     samplers: ["textureSampler"],
                     defines: "#define MULTIVIEW\n#define SSAO",
+                    shaderLanguage: BABYLON.ShaderLanguage.WGSL
+                },
+                engine
+            );
+            mvSsaoFastEffect = engine.createEffect(
+                { vertex: "portalMultiviewQuad", fragment: "portalSsaoMv" },
+                {
+                    attributes: ["position"],
+                    uniformsNames: ["radius", "totalStrength", "base", "maxZ", "projection0", "projection1", "viewportScale0", "viewportScale1"],
+                    samplers: ["textureSampler"],
+                    defines: "#define MULTIVIEW\n#define SSAO\n#define PORTAL_FAST_SAMPLES",
                     shaderLanguage: BABYLON.ShaderLanguage.WGSL
                 },
                 engine
@@ -1656,53 +1646,31 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             );
             mvGeomDraw = makeDrawWrapper(mvGeomEffect);
             mvSsaoDraw = makeDrawWrapper(mvSsaoEffect);
+            mvSsaoFastDraw = makeDrawWrapper(mvSsaoFastEffect);
             mvBlurHDraw = makeDrawWrapper(mvBlurHEffect);
             mvBlurVDraw = makeDrawWrapper(mvBlurVEffect);
         }
         var eyeGeomTargets = [null, null];
         var eyeAoTargets = [null, null];
-        var mvGeomTargets = [null, null];
-        var activeGeomIdx = 0;
-        var writeGeomIdx = 0;
-        var mvSsaoTarget = null, mvBlurHTarget = null, mvAoTarget = null;
+        // Cached live multiview AO pyramids per dynamic resolution tier (0=1.0x, 1=0.72x, 2=0.54x).
+        // Every visible frame refreshes G-buffer + AO synchronously on current-frame depth/normals
+        // (zero temporal reprojection, zero stale cutout after-images, zero tier-switch allocations).
+        var TIER_SCALE_FACTORS = [1.0, 0.72, 0.54];
+        var mvTierTargets = [null, null, null];
+        var activeMvTargets = null;
         var eyeDepthTextures = [null, null];
         var eyeNormalTextures = [null, null];
         var eyeProjections = [new BABYLON.Matrix(), new BABYLON.Matrix()];
         var eyeViewportScales = [new Float32Array(2), new Float32Array(2)];
         var eyeNormalToView = [new Float32Array(9), new Float32Array(9)];
         var eyeNormalMatrix = new BABYLON.Matrix();
-        var gbufCaptureView = [new BABYLON.Matrix(), new BABYLON.Matrix()];
-        var gbufCaptureViewProj = [new BABYLON.Matrix(), new BABYLON.Matrix()];
-        var gbufCaptureProj = [new BABYLON.Matrix(), new BABYLON.Matrix()];
-        var gbufCaptureViewportScales = [new Float32Array(2), new Float32Array(2)];
-        var gbufCaptureNormalToView = [new Float32Array(9), new Float32Array(9)];
-        var gbufCaptureNdc = null;
-        var gbufHasCapture = false;
-        var gbufRefreshedThisFrame = true;
-        var aoCaptureView = [new BABYLON.Matrix(), new BABYLON.Matrix()];
-        var aoCaptureViewProj = [new BABYLON.Matrix(), new BABYLON.Matrix()];
-        function viewMatrixChanged(a, b) {
-            var am = a.m, bm = b.m;
-            for (var k = 0; k < 16; k++) {
-                if (Math.abs(am[k] - bm[k]) > 0.0005) return true;
-            }
-            return false;
-        }
-        var aoCaptureForward = new Float32Array([0, 0, -1]);
-        var aoHasCapture = false;
-        var aoRefreshedThisFrame = false;
-        var currViewInv = new BABYLON.Matrix();
-        var aoReprojectMatrices = [BABYLON.Matrix.Identity(), BABYLON.Matrix.Identity()];
-        var gbufReprojectMatrices = [BABYLON.Matrix.Identity(), BABYLON.Matrix.Identity()];
         var schedEmaGpuMs = 0;
         var schedEmaFrameMs = 0;
         var schedLastFrameTime = 0;
         var schedLastGpuCount = -1;
         var schedTier = 0;
-        var schedCycleStep = 0;
-        var schedWasOffscreen = true;
+        var schedLastTierChangeMs = 0;
         var schedOffscreenThisFrame = false;
-        var schedNeedImmediateRefresh = false;
         var clearZero = { r: 0, g: 0, b: 0, a: 0 };
         var clearOne = { r: 1, g: 1, b: 1, a: 1 };
         var targetWidth = 0, targetHeight = 0;
@@ -1715,179 +1683,6 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         var directDiagLogged = false;
         var gbufMarked = false;
         var gbufWrapped = null, origGbufRender = null;
-
-        function makeSmartArray(cap) {
-            if (typeof BABYLON.SmartArray === "function") return new BABYLON.SmartArray(cap);
-            return { data: new Array(cap), length: 0, push: function (v) { this.data[this.length++] = v; }, reset: function () { this.length = 0; } };
-        }
-        var emptySmartArray = makeSmartArray(0);
-
-        // Static multiview GPURenderBundle replay for frozen Hill Valley opaque meshes.
-        function createStaticTownBundleReplayer(passLabel) {
-            var townMeshes = null;
-            var townStaticOpaqueList = null;
-            var townRootScene = null;
-            var dynamicOpaqueScratch = makeSmartArray(16);
-            var bundlesByKey = new Map();
-            var readyFrames = 0;
-            var hits = 0, builds = 0;
-            var loggedFirstHit = false;
-            var batching = engine._renderPassCommandBatching;
-            var batcher = batching && batching.batcher;
-            var enabled = !!(multiviewAo && batcher && engine._device && typeof engine._device.createRenderBundleEncoder === "function" && globalThis.__nativeArPortalDisableRenderBundles !== true);
-
-            function collectStaticTown() {
-                var rootScene = typeof scene.getTransformNodeByName === "function" ? scene.getTransformNodeByName("rootScene") : null;
-                if (!rootScene || !rootScene.isEnabled()) return null;
-                var children = rootScene.getChildMeshes(false);
-                if (!children || children.length < 10) return null;
-                var meshSet = new Set();
-                var subList = makeSmartArray(children.length);
-                var frozenCount = 0;
-                for (var i = 0; i < children.length; i++) {
-                    var m = children[i];
-                    if (!m || !m.isEnabled() || !m.isVisible || m.visibility <= 0 || !m.subMeshes || !m.subMeshes.length) continue;
-                    if (!m._isWorldMatrixFrozen) continue;
-                    var mat = m.material;
-                    if (!mat || (typeof mat.needAlphaTesting === "function" && mat.needAlphaTesting(m)) || (typeof mat.needAlphaBlendingForMesh === "function" && mat.needAlphaBlendingForMesh(m))) continue;
-                    frozenCount++;
-                    meshSet.add(m);
-                    for (var s = 0; s < m.subMeshes.length; s++) {
-                        subList.push(m.subMeshes[s]);
-                    }
-                }
-                if (frozenCount < 10 || subList.length < 10) return null;
-                return { rootScene: rootScene, meshSet: meshSet, subList: subList };
-            }
-
-            return {
-                renderOpaque: function (subMeshes, origFn, ctx, extraArgs) {
-                    if (!enabled || !camera._renderingMultiview || !subMeshes || subMeshes.length < 10) {
-                        return origFn.apply(ctx, extraArgs);
-                    }
-                    if (!globalThis.__nativeArPortalMaterialsFrozen) {
-                        readyFrames = 0;
-                        return origFn.apply(ctx, extraArgs);
-                    }
-                    if (readyFrames < 6) {
-                        if (scene.isReady()) readyFrames++;
-                        return origFn.apply(ctx, extraArgs);
-                    }
-                    if (!townMeshes) {
-                        var collected = collectStaticTown();
-                        if (!collected) return origFn.apply(ctx, extraArgs);
-                        townRootScene = collected.rootScene;
-                        townMeshes = collected.meshSet;
-                        townStaticOpaqueList = collected.subList;
-                    }
-                    var hasTown = false;
-                    dynamicOpaqueScratch.reset();
-                    for (var i = 0; i < subMeshes.length; i++) {
-                        var sm = subMeshes.data[i];
-                        if (sm && townMeshes.has(sm.getMesh())) {
-                            hasTown = true;
-                        } else if (sm) {
-                            dynamicOpaqueScratch.push(sm);
-                        }
-                    }
-                    if (!hasTown) {
-                        return origFn.apply(ctx, extraArgs);
-                    }
-                    // Render any non-town opaque meshes (e.g. controllers, doorway, occluders) normally.
-                    if (dynamicOpaqueScratch.length > 0) {
-                        var dynArgs = extraArgs.slice();
-                        dynArgs[0] = dynamicOpaqueScratch;
-                        origFn.apply(ctx, dynArgs);
-                    }
-                    scene.finalizeSceneUbo();
-                    engine.applyStates();
-                    engine._flushRenderPassCommands();
-                    var activePass = engine._getCurrentRenderPass();
-                    var ubo = scene.getSceneUniformBuffer().getBuffer();
-                    var colorFormats = engine._cacheRenderPipeline && engine._cacheRenderPipeline.colorFormats;
-                    var depthFormat = engine._depthTextureFormat;
-                    var sampleCount = engine.currentSampleCount || 1;
-                    var viewCount = (engine._cacheRenderPipeline && engine._cacheRenderPipeline.viewCount) || 2;
-                    if (!activePass || !ubo || !colorFormats || !colorFormats.length || viewCount < 2) {
-                        var fullArgs = extraArgs.slice();
-                        fullArgs[0] = townStaticOpaqueList;
-                        return origFn.apply(ctx, fullArgs);
-                    }
-                    var rp = townRootScene && townRootScene.absolutePosition;
-                    var stencilOn = typeof engine.getStencilBuffer === "function" && engine.getStencilBuffer() ? 1 : 0;
-                    var stencilFn = typeof engine.getStencilFunction === "function" ? engine.getStencilFunction() : 0;
-                    var key = colorFormats.join(",") + "|" + (depthFormat || "") + "|" + sampleCount + "|" + viewCount + "|" +
-                        (engine.useReverseDepthBuffer ? 1 : 0) + "|" + stencilOn + "|" + stencilFn + "|" +
-                        (globalThis.__nativeArPortalMaterialGeneration || 0) + "|" + townStaticOpaqueList.length + "|" +
-                        (rp ? (Math.round(rp.x * 100) + "," + Math.round(rp.y * 100) + "," + Math.round(rp.z * 100)) : "");
-                    var uboCache = bundlesByKey.get(key);
-                    if (!uboCache) {
-                        if (bundlesByKey.size >= 8) bundlesByKey.clear();
-                        uboCache = new WeakMap();
-                        bundlesByKey.set(key, uboCache);
-                    }
-                    var cachedBundle = uboCache.get(ubo);
-                    if (cachedBundle) {
-                        engine._applyRenderPassChanges(null);
-                        activePass.executeBundles([cachedBundle]);
-                        if (typeof batcher.reset === "function") batcher.reset();
-                        hits++;
-                        if (!loggedFirstHit && typeof status === "function") {
-                            loggedFirstHit = true;
-                            status("native-xr-portal:render-bundle-hit:" + passLabel + ":submeshes=" + townStaticOpaqueList.length + ":samples=" + sampleCount + ":stencil=" + stencilOn);
-                        }
-                        return;
-                    }
-                    // Record a multiview GPURenderBundle covering all frozen static opaque town submeshes.
-                    var encoder = engine._device.createRenderBundleEncoder({
-                        colorFormats: colorFormats.slice(),
-                        depthStencilFormat: depthFormat,
-                        sampleCount: sampleCount,
-                        viewCount: viewCount
-                    });
-                    var origSubmit = batcher.submit;
-                    var recorded = 0;
-                    var supported = true;
-                    batcher.submit = function (cmd) {
-                        if (!cmd.indexBuffer || cmd.indirectDrawBuffer || !cmd.pipeline) {
-                            supported = false;
-                            return origSubmit.call(this, cmd);
-                        }
-                        encoder.setPipeline(cmd.pipeline);
-                        encoder.setIndexBuffer(cmd.indexBuffer.underlyingResource, cmd.indexFormat, 0);
-                        for (var vi = 0; vi < cmd.vertexBuffers.length; vi++) {
-                            var vb = cmd.vertexBuffers[vi];
-                            if (vb && vb.effectiveBuffer) {
-                                encoder.setVertexBuffer(vi, vb.effectiveBuffer.underlyingResource, vb._validOffsetRange ? 0 : vb.byteOffset);
-                            }
-                        }
-                        for (var bi = 0; bi < cmd.bindGroups.length; bi++) {
-                            encoder.setBindGroup(bi, cmd.bindGroups[bi]);
-                        }
-                        encoder.drawIndexed(cmd.count, cmd.instancesCount || 1, cmd.start, 0, 0);
-                        recorded++;
-                        return origSubmit.call(this, cmd);
-                    };
-                    try {
-                        var recArgs = extraArgs.slice();
-                        recArgs[0] = townStaticOpaqueList;
-                        origFn.apply(ctx, recArgs);
-                    } finally {
-                        batcher.submit = origSubmit;
-                    }
-                    var bundle = encoder.finish();
-                    if (supported && recorded >= 10) {
-                        uboCache.set(ubo, bundle);
-                        builds++;
-                    }
-                },
-                invalidate: function () {
-                    bundlesByKey.clear();
-                }
-            };
-        }
-        var gbufBundleReplayer = createStaticTownBundleReplayer("gbuffer");
-        var colorBundleReplayer = createStaticTownBundleReplayer("color");
 
         function markNonDrawingRtObservers(rt) {
             if (!rt || !scene._observersDrawingIntoCameraTarget) return;
@@ -1907,15 +1702,18 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             for (var i = 0; i < 2; i++) {
                 if (eyeGeomTargets[i]) { eyeGeomTargets[i].dispose(); eyeGeomTargets[i] = null; }
                 if (eyeAoTargets[i]) { eyeAoTargets[i].dispose(); eyeAoTargets[i] = null; }
-                if (mvGeomTargets[i]) { mvGeomTargets[i].dispose(); mvGeomTargets[i] = null; }
             }
-            if (mvSsaoTarget) { mvSsaoTarget.dispose(); mvSsaoTarget = null; }
-            if (mvBlurHTarget) { mvBlurHTarget.dispose(); mvBlurHTarget = null; }
-            if (mvAoTarget) { mvAoTarget.dispose(); mvAoTarget = null; }
+            for (var ti = 0; ti < mvTierTargets.length; ti++) {
+                var bundle = mvTierTargets[ti];
+                if (!bundle) continue;
+                if (bundle.geom) bundle.geom.dispose();
+                if (bundle.ssao) bundle.ssao.dispose();
+                if (bundle.blurH) bundle.blurH.dispose();
+                if (bundle.ao) bundle.ao.dispose();
+                mvTierTargets[ti] = null;
+            }
+            activeMvTargets = null;
             targetWidth = targetHeight = 0;
-            gbufHasCapture = false;
-            aoHasCapture = false;
-            activeGeomIdx = writeGeomIdx = 0;
         }
 
         function createMultiviewAoTarget(w, h, type, format, label) {
@@ -1936,26 +1734,37 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             return rt;
         }
 
-        function ensureEyeTargets(output) {
-            var w = Math.max(1, Math.floor(output.width * aoScale));
-            var h = Math.max(1, Math.floor(output.height * aoScale));
-            if ((multiviewAo ? mvGeomTargets[0] : eyeGeomTargets[0]) && targetWidth === w && targetHeight === h) return;
-            disposeTargets();
-            targetWidth = w;
-            targetHeight = h;
+        function ensureEyeTargets(output, tier) {
+            var baseW = Math.max(1, Math.floor(output.width * aoScale));
+            var baseH = Math.max(1, Math.floor(output.height * aoScale));
+            if (targetWidth !== baseW || targetHeight !== baseH) {
+                disposeTargets();
+                targetWidth = baseW;
+                targetHeight = baseH;
+            }
             var aoFormat = combinePass._textureFormat || BABYLON.Constants.TEXTUREFORMAT_RED;
             if (multiviewAo) {
-                var geomType = (engine.getCaps && engine.getCaps().textureHalfFloat)
-                    ? BABYLON.Constants.TEXTURETYPE_HALF_FLOAT : BABYLON.Constants.TEXTURETYPE_FLOAT;
-                mvGeomTargets[0] = createMultiviewAoTarget(w, h, geomType, BABYLON.Constants.TEXTUREFORMAT_RGBA, "portalMultiviewAoGeom");
-                mvGeomTargets[1] = createMultiviewAoTarget(w, h, geomType, BABYLON.Constants.TEXTUREFORMAT_RGBA, "portalMultiviewAoGeom1");
-                mvSsaoTarget = createMultiviewAoTarget(w, h, BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE, aoFormat, "portalMultiviewAoRaw");
-                mvBlurHTarget = createMultiviewAoTarget(w, h, BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE, aoFormat, "portalMultiviewAoBlurH");
-                mvAoTarget = createMultiviewAoTarget(w, h, BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE, aoFormat, "portalMultiviewAo");
+                var t = Math.max(0, Math.min(TIER_SCALE_FACTORS.length - 1, tier | 0));
+                if (!mvTierTargets[t]) {
+                    var scale = TIER_SCALE_FACTORS[t];
+                    var w = Math.max(1, Math.floor(baseW * scale));
+                    var h = Math.max(1, Math.floor(baseH * scale));
+                    var geomType = (engine.getCaps && engine.getCaps().textureHalfFloat)
+                        ? BABYLON.Constants.TEXTURETYPE_HALF_FLOAT : BABYLON.Constants.TEXTURETYPE_FLOAT;
+                    var labelSuffix = t === 0 ? "" : ("_t" + t);
+                    mvTierTargets[t] = {
+                        geom: createMultiviewAoTarget(w, h, geomType, BABYLON.Constants.TEXTUREFORMAT_RGBA, "portalMultiviewAoGeom" + labelSuffix),
+                        ssao: createMultiviewAoTarget(w, h, BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE, aoFormat, "portalMultiviewAoRaw" + labelSuffix),
+                        blurH: createMultiviewAoTarget(w, h, BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE, aoFormat, "portalMultiviewAoBlurH" + labelSuffix),
+                        ao: createMultiviewAoTarget(w, h, BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE, aoFormat, "portalMultiviewAo" + labelSuffix)
+                    };
+                }
+                activeMvTargets = mvTierTargets[t];
                 return;
             }
+            if (eyeGeomTargets[0]) return;
             for (var i = 0; i < 2; i++) {
-                eyeGeomTargets[i] = engine.createRenderTargetTexture({ width: w, height: h }, {
+                eyeGeomTargets[i] = engine.createRenderTargetTexture({ width: baseW, height: baseH }, {
                     type: BABYLON.Constants.TEXTURETYPE_FLOAT,
                     format: BABYLON.Constants.TEXTUREFORMAT_RGBA,
                     generateMipMaps: false,
@@ -1964,7 +1773,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                     samplingMode: BABYLON.Constants.TEXTURE_NEAREST_SAMPLINGMODE,
                     label: "portalMultiviewAoGeom_" + i
                 });
-                eyeAoTargets[i] = engine.createRenderTargetTexture({ width: w, height: h }, {
+                eyeAoTargets[i] = engine.createRenderTargetTexture({ width: baseW, height: baseH }, {
                     type: BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE,
                     format: aoFormat,
                     generateMipMaps: false,
@@ -2009,8 +1818,9 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             }
         }
 
-        // Dynamic budget-driven effect scheduler: keep every frame below Quest 1's 100 ms
-        // compositor fence window without adding +1 frame of input-to-photon latency.
+        // Dynamic live AO resolution/sample scaler: keeps G-buffer and GT-VBAO 100% live every
+        // visible frame (zero stale after-images or flashing) while adapting AO internal scale
+        // smoothly so Quest 1 stays comfortably below the 100 ms compositor fence window.
         function updateDynamicSchedule(gb) {
             var nowMs = (typeof performance !== "undefined" && typeof performance.now === "function") ? performance.now() : 0;
             if (nowMs > 0) {
@@ -2020,7 +1830,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                         if (schedEmaFrameMs <= 0) {
                             schedEmaFrameMs = frameDt;
                         } else {
-                            var fAlpha = frameDt > schedEmaFrameMs ? 0.30 : 0.15;
+                            var fAlpha = frameDt > schedEmaFrameMs ? 0.25 : 0.12;
                             schedEmaFrameMs = schedEmaFrameMs * (1 - fAlpha) + frameDt * fAlpha;
                         }
                     }
@@ -2035,79 +1845,43 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                     if (schedEmaGpuMs <= 0) {
                         schedEmaGpuMs = gpuMs;
                     } else {
-                        var alpha = gpuMs > schedEmaGpuMs ? 0.35 : 0.15;
+                        var alpha = gpuMs > schedEmaGpuMs ? 0.30 : 0.12;
                         schedEmaGpuMs = schedEmaGpuMs * (1 - alpha) + gpuMs * alpha;
                     }
                 }
             }
             var loadMs = Math.max(schedEmaGpuMs, schedEmaFrameMs * 0.78);
             var forcedTier = globalThis.__nativeArPortalAoScheduleTier;
-            if (typeof forcedTier === "number" && forcedTier >= 0 && forcedTier <= 3) {
+            if (typeof forcedTier === "number" && forcedTier >= 0 && forcedTier <= 2) {
                 schedTier = forcedTier | 0;
-            } else if (!aoHasCapture || !gbufHasCapture) {
-                schedTier = 0;
-            } else {
-                // Hysteresis bands around 46 / 54 / 62 ms effective load (dt ~59 / 69 / 79 ms)
-                // so Pico 4 Ultra (~14-28 ms) stays at Tier 0 while Quest 1 holds 12-15+ FPS
-                // both outside in full view and stepped inside the portal.
-                if (schedTier === 0 && loadMs >= 46) schedTier = 1;
-                else if (schedTier === 1 && loadMs < 38) schedTier = 0;
-                else if (schedTier === 1 && loadMs >= 54) schedTier = 2;
-                else if (schedTier === 2 && loadMs < 46) schedTier = 1;
-                else if (schedTier === 2 && loadMs >= 62) schedTier = 3;
-                else if (schedTier === 3 && loadMs < 54) schedTier = 2;
-            }
-            var cycleLen = schedTier === 0 ? 1 : (schedTier === 1 ? 2 : (schedTier === 2 ? 3 : 4));
-            // Force immediate AO refresh when returning from looking away or rotating rapidly (>15 deg).
-            var boundsNow = receiverBounds ? receiverBounds() : null;
-            var ndcNow = boundsNow ? computeMultiviewReceiverNdcBounds(camera, boundsNow) : null;
-            var offscreenNow = boundsNow !== null && ndcNow === null;
-            var needImmediateRefresh = false;
-            if (schedWasOffscreen && !offscreenNow) {
-                needImmediateRefresh = true;
-            }
-            schedWasOffscreen = offscreenNow;
-            schedOffscreenThisFrame = offscreenNow;
-            if (!offscreenNow && !needImmediateRefresh && aoHasCapture && camera.rigCameras && camera.rigCameras.length === 2) {
-                var vm = camera.rigCameras[0].getViewMatrix().m;
-                var fx = vm[2], fy = vm[6], fz = vm[10];
-                var flen = Math.hypot(fx, fy, fz);
-                if (flen > 1e-6) {
-                    var dot = (fx * aoCaptureForward[0] + fy * aoCaptureForward[1] + fz * aoCaptureForward[2]) / flen;
-                    if (dot < 0.966) {
-                        needImmediateRefresh = true;
-                    }
+            } else if (nowMs === 0 || nowMs - schedLastTierChangeMs >= 1500) {
+                var nextTier = schedTier;
+                if (schedTier === 0 && loadMs >= 46) nextTier = 1;
+                else if (schedTier === 1 && loadMs < 36) nextTier = 0;
+                else if (schedTier === 1 && loadMs >= 56) nextTier = 2;
+                else if (schedTier === 2 && loadMs < 46) nextTier = 1;
+                if (nextTier !== schedTier) {
+                    schedTier = nextTier;
+                    schedLastTierChangeMs = nowMs;
                 }
             }
-            schedNeedImmediateRefresh = needImmediateRefresh;
-            if (needImmediateRefresh && schedCycleStep !== 0) {
-                schedCycleStep = 0;
-            }
-            var runGbufThisFrame = !offscreenNow && (!multiviewAo || schedTier === 0 || schedCycleStep === 0 || needImmediateRefresh);
-            gbufRefreshedThisFrame = runGbufThisFrame;
+            var boundsNow = receiverBounds ? receiverBounds() : null;
+            var offscreenNow = boundsNow !== null && isMultiviewReceiverOffscreen(camera, boundsNow);
+            schedOffscreenThisFrame = offscreenNow;
             if (multiviewAo && gb) {
                 var rttEveryFrame = BABYLON.RenderTargetTexture && BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONEVERYFRAME !== undefined
                     ? BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONEVERYFRAME : 1;
                 var rttOnce = BABYLON.RenderTargetTexture && BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE !== undefined
                     ? BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE : 0;
-                if (offscreenNow) {
-                    gb.refreshRate = rttOnce;
-                } else if (schedTier === 0) {
-                    gb.refreshRate = rttEveryFrame;
-                } else {
-                    gb.refreshRate = rttOnce;
-                    if (runGbufThisFrame && typeof gb.resetRefreshCounter === "function") {
-                        gb.resetRefreshCounter();
-                    }
-                }
+                gb.refreshRate = offscreenNow ? rttOnce : rttEveryFrame;
             }
             globalThis.__nativeArPortalBudget = {
                 emaGpuMs: schedEmaGpuMs,
                 emaFrameMs: schedEmaFrameMs,
                 tier: schedTier,
-                step: schedCycleStep,
-                cycleLen: cycleLen,
-                heavyPassThisFrame: runGbufThisFrame || (schedTier >= 1 && schedCycleStep <= 1)
+                step: 0,
+                cycleLen: 1,
+                heavyPassThisFrame: false
             };
         }
 
@@ -2125,19 +1899,9 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                         var scissored = false;
                         if (camera._renderingMultiview && rt && engine._currentRenderTarget === rt && receiverBounds) {
                             var gNdc = computeMultiviewReceiverNdcBounds(camera, receiverBounds());
-                            scissored = applyMultiviewReceiverScissor(engine, rt, gNdc, schedTier > 0 ? 24 : 8);
+                            scissored = applyMultiviewReceiverScissor(engine, rt, gNdc, 8);
                         }
                         try {
-                            if (camera._renderingMultiview && rt && engine._currentRenderTarget === rt) {
-                                if (depthOnly && depthOnly.length) {
-                                    origGbufRender.call(this, emptySmartArray, emptySmartArray, emptySmartArray, depthOnly);
-                                }
-                                gbufBundleReplayer.renderOpaque(opaque, origGbufRender, this, [opaque, emptySmartArray, emptySmartArray, emptySmartArray]);
-                                if ((alphaTest && alphaTest.length) || (transparent && transparent.length)) {
-                                    origGbufRender.call(this, emptySmartArray, alphaTest, transparent, emptySmartArray);
-                                }
-                                return;
-                            }
                             return origGbufRender.call(this, opaque, alphaTest, transparent, depthOnly);
                         } finally {
                             if (scissored) engine.disableScissor();
@@ -2180,8 +1944,9 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             }
             var gbuf = gbuffer.getGBuffer();
             if (!gbuf || (!multiviewGbuffer && typeof gbuf._useEyeTarget !== "function")) return;
+            if (multiviewAo && schedOffscreenThisFrame) return;
             preparedClearDeferred = !!scene._clearDeferred;
-            ensureEyeTargets(outWrapper);
+            ensureEyeTargets(outWrapper, schedTier);
             var depthIdx = gbuffer.getTextureIndex(BABYLON.GeometryBufferRenderer.DEPTH_TEXTURE_TYPE);
             var normalIdx = gbuffer.getTextureIndex(BABYLON.GeometryBufferRenderer.NORMAL_TEXTURE_TYPE);
             var ndc = receiverBounds ? computeMultiviewReceiverNdcBounds(camera, receiverBounds()) : null;
@@ -2189,13 +1954,14 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             var savedDepth = engine.getDepthBuffer(), savedWrite = engine.getDepthWrite(), savedAlpha = engine.getAlphaMode();
             try {
                 if (multiviewAo) {
-                    if (schedOffscreenThisFrame && aoHasCapture) {
-                        return;
-                    }
+                    var targets = activeMvTargets;
                     eyeDepthTextures[0] = eyeDepthTextures[1] = gbuf.textures[depthIdx] && gbuf.textures[depthIdx].getInternalTexture();
                     eyeNormalTextures[0] = eyeNormalTextures[1] = gbuf.textures[normalIdx] && gbuf.textures[normalIdx].getInternalTexture();
-                    if (!eyeDepthTextures[0] || !eyeNormalTextures[0] || !mvGeomTargets[0] || !mvGeomTargets[1] || !mvSsaoTarget || !mvBlurHTarget || !mvAoTarget ||
-                        !mvGeomEffect.isReady() || !mvSsaoEffect.isReady() || !mvBlurHEffect.isReady() || !mvBlurVEffect.isReady()) return;
+                    var useFastSamples = schedTier >= 1 && mvSsaoFastEffect && mvSsaoFastEffect.isReady();
+                    var ssaoDraw = useFastSamples ? mvSsaoFastDraw : mvSsaoDraw;
+                    var ssaoReady = useFastSamples ? true : (mvSsaoEffect && mvSsaoEffect.isReady());
+                    if (!eyeDepthTextures[0] || !eyeNormalTextures[0] || !targets ||
+                        !mvGeomEffect.isReady() || !ssaoReady || !mvBlurHEffect.isReady() || !mvBlurVEffect.isReady()) return;
                     for (var e = 0; e < 2; e++) {
                         var rigCam = camera.rigCameras[e];
                         var p = rigCam.getProjectionMatrix();
@@ -2210,83 +1976,44 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                             eyeNormalToView[e].set([1, 0, 0, 0, 1, 0, 0, 0, 1]);
                         }
                     }
-                    if (gbufRefreshedThisFrame || !gbufHasCapture) {
-                        for (var ge = 0; ge < 2; ge++) {
-                            var gRig = camera.rigCameras[ge];
-                            var gView = gRig.getViewMatrix();
-                            gbufCaptureView[ge].copyFrom(gView);
-                            gView.multiplyToRef(gRig.getProjectionMatrix(), gbufCaptureViewProj[ge]);
-                            gbufCaptureProj[ge].copyFrom(eyeProjections[ge]);
-                            gbufCaptureViewportScales[ge].set(eyeViewportScales[ge]);
-                            gbufCaptureNormalToView[ge].set(eyeNormalToView[ge]);
-                        }
-                        gbufCaptureNdc = ndc;
-                        gbufHasCapture = true;
-                        gbufRefreshedThisFrame = true;
-                    }
-                    var aoPad = schedTier > 0 ? 24 : 8;
-                    var aoNdc = gbufCaptureNdc || ndc;
-                    var runGeomAndSsao = schedTier === 0 || schedNeedImmediateRefresh || (schedTier === 1 && schedCycleStep === 1) || (schedTier >= 2 && schedCycleStep === 1);
-                    var runBlurAndCommit = schedTier === 0 || schedNeedImmediateRefresh || (schedTier === 1 && schedCycleStep === 1) || (schedTier >= 2 && schedCycleStep === 2);
-                    aoRefreshedThisFrame = false;
-                    if (runGeomAndSsao && gbufHasCapture) {
-                        writeGeomIdx = schedTier === 0 ? activeGeomIdx : (1 - activeGeomIdx);
-                        runMultiviewAoPass(mvGeomTargets[writeGeomIdx], clearZero, mvGeomDraw, function (fx) {
-                            fx._bindTexture("depthSampler", eyeDepthTextures[0]);
-                            fx._bindTexture("normalSampler", eyeNormalTextures[0]);
-                            fx.setFloat("maxZ", pipeline.maxZ);
-                            fx.setMatrix("projection0", gbufCaptureProj[0]);
-                            fx.setMatrix("projection1", gbufCaptureProj[1]);
-                            fx.setFloat2("viewportScale0", gbufCaptureViewportScales[0][0], gbufCaptureViewportScales[0][1]);
-                            fx.setFloat2("viewportScale1", gbufCaptureViewportScales[1][0], gbufCaptureViewportScales[1][1]);
-                            fx.setMatrix3x3("normalToView0", gbufCaptureNormalToView[0]);
-                            fx.setMatrix3x3("normalToView1", gbufCaptureNormalToView[1]);
-                        }, aoNdc, aoPad);
-                        runMultiviewAoPass(mvSsaoTarget, clearOne, mvSsaoDraw, function (fx) {
-                            fx._bindTexture("textureSampler", mvGeomTargets[writeGeomIdx].texture);
-                            fx.setFloat("radius", pipeline.radius);
-                            fx.setFloat("totalStrength", pipeline.totalStrength);
-                            fx.setFloat("base", pipeline.base);
-                            fx.setFloat("maxZ", pipeline.maxZ);
-                            fx.setMatrix("projection0", gbufCaptureProj[0]);
-                            fx.setMatrix("projection1", gbufCaptureProj[1]);
-                            fx.setFloat2("viewportScale0", gbufCaptureViewportScales[0][0], gbufCaptureViewportScales[0][1]);
-                            fx.setFloat2("viewportScale1", gbufCaptureViewportScales[1][0], gbufCaptureViewportScales[1][1]);
-                        }, aoNdc, aoPad);
-                    }
-                    if (runBlurAndCommit && gbufHasCapture) {
-                        runMultiviewAoPass(mvBlurHTarget, clearOne, mvBlurHDraw, function (fx) {
-                            fx._bindTexture("textureSampler", mvSsaoTarget.texture);
-                            fx._bindTexture("depthSampler", mvGeomTargets[writeGeomIdx].texture);
-                            fx.setMatrix("projection0", gbufCaptureProj[0]);
-                            fx.setMatrix("projection1", gbufCaptureProj[1]);
-                            fx.setFloat2("viewportScale0", gbufCaptureViewportScales[0][0], gbufCaptureViewportScales[0][1]);
-                            fx.setFloat2("viewportScale1", gbufCaptureViewportScales[1][0], gbufCaptureViewportScales[1][1]);
-                        }, aoNdc, aoPad);
-                        runMultiviewAoPass(mvAoTarget, clearOne, mvBlurVDraw, function (fx) {
-                            fx._bindTexture("textureSampler", mvBlurHTarget.texture);
-                            fx._bindTexture("depthSampler", mvGeomTargets[writeGeomIdx].texture);
-                            fx.setMatrix("projection0", gbufCaptureProj[0]);
-                            fx.setMatrix("projection1", gbufCaptureProj[1]);
-                            fx.setFloat2("viewportScale0", gbufCaptureViewportScales[0][0], gbufCaptureViewportScales[0][1]);
-                            fx.setFloat2("viewportScale1", gbufCaptureViewportScales[1][0], gbufCaptureViewportScales[1][1]);
-                        }, aoNdc, aoPad);
-                        activeGeomIdx = writeGeomIdx;
-                        aoCaptureView[0].copyFrom(gbufCaptureView[0]);
-                        aoCaptureView[1].copyFrom(gbufCaptureView[1]);
-                        aoCaptureViewProj[0].copyFrom(gbufCaptureViewProj[0]);
-                        aoCaptureViewProj[1].copyFrom(gbufCaptureViewProj[1]);
-                        var fvm = camera.rigCameras[0].getViewMatrix().m;
-                        var fLen = Math.hypot(fvm[2], fvm[6], fvm[10]) || 1;
-                        aoCaptureForward[0] = fvm[2] / fLen;
-                        aoCaptureForward[1] = fvm[6] / fLen;
-                        aoCaptureForward[2] = fvm[10] / fLen;
-                        aoHasCapture = true;
-                        aoRefreshedThisFrame = gbufRefreshedThisFrame;
-                    }
-                    // Advance dynamic stagger step after completing this frame's AO slice.
-                    var cycleLenNow = schedTier === 0 ? 1 : (schedTier === 1 ? 2 : (schedTier === 2 ? 3 : 4));
-                    schedCycleStep = (schedCycleStep + 1) % cycleLenNow;
+                    runMultiviewAoPass(targets.geom, clearZero, mvGeomDraw, function (fx) {
+                        fx._bindTexture("depthSampler", eyeDepthTextures[0]);
+                        fx._bindTexture("normalSampler", eyeNormalTextures[0]);
+                        fx.setFloat("maxZ", pipeline.maxZ);
+                        fx.setMatrix("projection0", eyeProjections[0]);
+                        fx.setMatrix("projection1", eyeProjections[1]);
+                        fx.setFloat2("viewportScale0", eyeViewportScales[0][0], eyeViewportScales[0][1]);
+                        fx.setFloat2("viewportScale1", eyeViewportScales[1][0], eyeViewportScales[1][1]);
+                        fx.setMatrix3x3("normalToView0", eyeNormalToView[0]);
+                        fx.setMatrix3x3("normalToView1", eyeNormalToView[1]);
+                    }, ndc, 8);
+                    runMultiviewAoPass(targets.ssao, clearOne, ssaoDraw, function (fx) {
+                        fx._bindTexture("textureSampler", targets.geom.texture);
+                        fx.setFloat("radius", pipeline.radius);
+                        fx.setFloat("totalStrength", pipeline.totalStrength);
+                        fx.setFloat("base", pipeline.base);
+                        fx.setFloat("maxZ", pipeline.maxZ);
+                        fx.setMatrix("projection0", eyeProjections[0]);
+                        fx.setMatrix("projection1", eyeProjections[1]);
+                        fx.setFloat2("viewportScale0", eyeViewportScales[0][0], eyeViewportScales[0][1]);
+                        fx.setFloat2("viewportScale1", eyeViewportScales[1][0], eyeViewportScales[1][1]);
+                    }, ndc, 8);
+                    runMultiviewAoPass(targets.blurH, clearOne, mvBlurHDraw, function (fx) {
+                        fx._bindTexture("textureSampler", targets.ssao.texture);
+                        fx._bindTexture("depthSampler", targets.geom.texture);
+                        fx.setMatrix("projection0", eyeProjections[0]);
+                        fx.setMatrix("projection1", eyeProjections[1]);
+                        fx.setFloat2("viewportScale0", eyeViewportScales[0][0], eyeViewportScales[0][1]);
+                        fx.setFloat2("viewportScale1", eyeViewportScales[1][0], eyeViewportScales[1][1]);
+                    }, ndc, 8);
+                    runMultiviewAoPass(targets.ao, clearOne, mvBlurVDraw, function (fx) {
+                        fx._bindTexture("textureSampler", targets.blurH.texture);
+                        fx._bindTexture("depthSampler", targets.geom.texture);
+                        fx.setMatrix("projection0", eyeProjections[0]);
+                        fx.setMatrix("projection1", eyeProjections[1]);
+                        fx.setFloat2("viewportScale0", eyeViewportScales[0][0], eyeViewportScales[0][1]);
+                        fx.setFloat2("viewportScale1", eyeViewportScales[1][0], eyeViewportScales[1][1]);
+                    }, ndc, 8);
                 } else {
                     for (var eye = 0; eye < 2; eye++) {
                         var eyeCam = camera.rigCameras[eye];
@@ -2331,7 +2058,6 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
         var wrapGroupSubMeshes = function (prop) {
             var orig = group && typeof group[prop] === "function" ? group[prop] : null;
             if (!orig) return null;
-            var isOpaque = prop === "_renderOpaque";
             var wrapped = function (subMeshes) {
                 var bounded = false;
                 var inMainPass = preparedFrame === scene.getFrameId() && scene.activeCamera === camera && preparedOutput && engine._currentRenderTarget === preparedOutput;
@@ -2339,9 +2065,6 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                     bounded = applyMultiviewReceiverScissor(engine, preparedOutput, preparedNdc, 4);
                 }
                 try {
-                    if (isOpaque && inMainPass && multiviewAo) {
-                        return colorBundleReplayer.renderOpaque(subMeshes, orig, this, [subMeshes]);
-                    }
                     return orig.call(this, subMeshes);
                 } finally {
                     if (bounded) engine.disableScissor();
@@ -2358,7 +2081,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             aoAppliedFrame = frameId;
             if (!effect || !effect.isReady() || !eyeDepthTextures[0] || !eyeNormalTextures[0]) return;
             if (multiviewAo) {
-                if (!aoHasCapture || !mvAoTarget || !mvGeomTargets[activeGeomIdx]) return;
+                if (!activeMvTargets || !activeMvTargets.ao || !activeMvTargets.geom) return;
             } else if (!eyeAoTargets[0] || !eyeAoTargets[1] || !eyeGeomTargets[0] || !eyeGeomTargets[1] || !eyeDepthTextures[1] || !eyeNormalTextures[1]) {
                 return;
             }
@@ -2382,30 +2105,10 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
                 }
                 engine.setAlphaMode(BABYLON.Constants.ALPHA_MULTIPLY);
                 if (multiviewAo) {
-                    effect._bindTexture("aoSampler", mvAoTarget.texture);
-                    effect._bindTexture("geometrySampler", mvGeomTargets[activeGeomIdx].texture);
+                    effect._bindTexture("aoSampler", activeMvTargets.ao.texture);
+                    effect._bindTexture("geometrySampler", activeMvTargets.geom.texture);
                     effect._bindTexture("depthSampler", eyeDepthTextures[0]);
                     effect._bindTexture("normalSampler", eyeNormalTextures[0]);
-                    var needAoReproj = !aoRefreshedThisFrame && (
-                        viewMatrixChanged(camera.rigCameras[0].getViewMatrix(), aoCaptureView[0]) ||
-                        viewMatrixChanged(camera.rigCameras[1].getViewMatrix(), aoCaptureView[1]));
-                    var needGbufReproj = !gbufRefreshedThisFrame && (
-                        viewMatrixChanged(camera.rigCameras[0].getViewMatrix(), gbufCaptureView[0]) ||
-                        viewMatrixChanged(camera.rigCameras[1].getViewMatrix(), gbufCaptureView[1]));
-                    if (needAoReproj || needGbufReproj) {
-                        for (var re = 0; re < 2; re++) {
-                            camera.rigCameras[re].getViewMatrix().invertToRef(currViewInv);
-                            if (needAoReproj) currViewInv.multiplyToRef(aoCaptureViewProj[re], aoReprojectMatrices[re]);
-                            if (needGbufReproj) currViewInv.multiplyToRef(gbufCaptureViewProj[re], gbufReprojectMatrices[re]);
-                        }
-                    }
-                    effect.setMatrix("aoReproject0", aoReprojectMatrices[0]);
-                    effect.setMatrix("aoReproject1", aoReprojectMatrices[1]);
-                    effect.setFloat("aoReprojectValid", needAoReproj ? 1.0 : 0.0);
-                    effect.setMatrix("gbufReproject0", gbufReprojectMatrices[0]);
-                    effect.setMatrix("gbufReproject1", gbufReprojectMatrices[1]);
-                    effect.setFloat("gbufReprojectValid", needGbufReproj ? 1.0 : 0.0);
-                    effect.setFloat("aoDepthSign", scene.useRightHandedSystem ? -1.0 : 1.0);
                 } else {
                     effect._bindTexture("aoSampler0", eyeAoTargets[0].texture);
                     effect._bindTexture("aoSampler1", eyeAoTargets[1].texture);
@@ -2498,6 +2201,7 @@ fn main(input: FragmentInputs) -> FragmentOutputs {
             if (effect && typeof effect.dispose === "function") effect.dispose();
             if (mvGeomEffect && typeof mvGeomEffect.dispose === "function") mvGeomEffect.dispose();
             if (mvSsaoEffect && typeof mvSsaoEffect.dispose === "function") mvSsaoEffect.dispose();
+            if (mvSsaoFastEffect && typeof mvSsaoFastEffect.dispose === "function") mvSsaoFastEffect.dispose();
             if (mvBlurHEffect && typeof mvBlurHEffect.dispose === "function") mvBlurHEffect.dispose();
             if (mvBlurVEffect && typeof mvBlurVEffect.dispose === "function") mvBlurVEffect.dispose();
         });

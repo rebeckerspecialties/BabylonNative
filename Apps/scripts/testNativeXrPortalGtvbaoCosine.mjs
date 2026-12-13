@@ -944,7 +944,7 @@ test("multiview stereo with single-pass multiview G-buffer uses 4-pass multiview
         normalsAreUnsigned: false,
         generateNormalsInWorldSpace: true,
     };
-    const bounds = [
+    let bounds = [
         { x: -0.4, y: -0.2, z: 1 },
         { x: 0.4, y: 0.6, z: 1 },
     ];
@@ -1028,7 +1028,9 @@ test("multiview stereo with single-pass multiview G-buffer uses 4-pass multiview
     c.__nativeArPortalStartProfile(scene, (s) => statuses.push(s));
     beforeRenderObs.notifyObservers(scene);
 
-    assert.equal(createdEffects.length, 5);
+    assert.equal(createdEffects.length, 6);
+    assert.ok(createdEffects.some((e) => e.name.fragment === "portalSsaoMv" && /PORTAL_FAST_SAMPLES/.test(e.opts.defines || "")));
+    assert.doesNotMatch(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoPixelShader, /aoReproject|gbufReproject/);
     assert.deepEqual(Array.from(createdEffects[0].opts.samplers), ["aoSampler", "geometrySampler", "depthSampler", "normalSampler"]);
     assert.match(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoPixelShader, /var aoSampler: texture_2d_array<f32>;/);
     assert.match(c.BABYLON.ShaderStore.ShadersStoreWGSL.portalMultiviewOpaqueAoPixelShader, /textureGather\(0, aoSampler, aoSamplerSampler/);
@@ -1069,5 +1071,34 @@ test("multiview stereo with single-pass multiview G-buffer uses 4-pass multiview
 
     scene.onAfterCameraRenderObservable.notifyObservers(camera);
     assert.ok(statuses.some((s) => s.includes("gbufMv=1:aoMv=1")));
+
+    // Near-plane straddling (standing close to / stepping through the portal) must NOT turn AO off.
+    let frameId = 2;
+    scene.getFrameId = () => frameId;
+    bounds = [
+        { x: -0.5, y: -0.5, z: -0.2 },
+        { x: 0.5, y: 0.5, z: 0.8 },
+    ];
+    boundRts.length = 0;
+    scissors.length = 0;
+    beforeRenderObs.notifyObservers(scene);
+    assert.equal(gbuf.refreshRate, 1);
+    scene._onRenderTargetsRenderedObservable.notifyObservers(scene);
+    assert.deepEqual(boundRts, ["portalMultiviewAoGeom", "portalMultiviewAoRaw", "portalMultiviewAoBlurH", "portalMultiviewAo"]);
+    // Full-screen (no scissor) when corners straddle minZ.
+    assert.equal(scissors.length, 0);
+
+    // Truly offscreen (all corners behind the viewer in both eyes) cleanly skips AO.
+    frameId = 3;
+    bounds = [
+        { x: -0.5, y: -0.5, z: -2.0 },
+        { x: 0.5, y: 0.5, z: -1.0 },
+    ];
+    boundRts.length = 0;
+    beforeRenderObs.notifyObservers(scene);
+    assert.equal(gbuf.refreshRate, 0);
+    scene._onRenderTargetsRenderedObservable.notifyObservers(scene);
+    assert.deepEqual(boundRts, []);
+
     scene.onDisposeObservable.notifyObservers(scene);
 });

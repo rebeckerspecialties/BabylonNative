@@ -2475,6 +2475,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
         var preloadTown = globalThis.__nativeArPortalPreloadTown;
         var dedicatedLaunch = globalThis.__nativeArPortalDedicatedLaunch === true || !!globalThis._playgroundOptions?.xrOnly;
+        var prewarmBeforeXr = globalThis.__nativeArPortalPrewarmBeforeXr === true;
         var townTicket = (preloadTown === true || (preloadTown !== false && dedicatedLaunch && engine.isWebGPU)) ? preloadPortalTown(scene, loadTownContainer) : null;
         var xr;
         try {
@@ -2488,7 +2489,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     : undefined,
                 optionalFeatures: true
             });
-            if (townTicket) await townTicket.ready;
+            if (townTicket && prewarmBeforeXr) await townTicket.ready;
         } catch (error) {
             if (townTicket) townTicket.cancel();
             throw error;
@@ -3477,9 +3478,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             reportStatus("native-xr-portal:xr-state=" + String(state));
         });
 
-        // Attaching meshes and preparing their material variants both execute
-        // on the JS owner thread. Finish before entering the tracked session.
-        if (townTicket) {
+        // Pre-XR warmup is opt-in only so default launches enter live AR passthrough
+        // immediately (~2 s) while the preloaded town finishes in the background.
+        if (townTicket && prewarmBeforeXr) {
             await loadPortalWorld();
             if (scene.isDisposed) return scene;
             await Promise.all([Promise.resolve(environment && environment.ready).then(function () {
