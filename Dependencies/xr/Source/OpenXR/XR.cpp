@@ -522,10 +522,12 @@ namespace xr
 
         std::mutex SwapchainWaitMutex{};
         bool (*WaitForSubmittedWork)(){};
+        bool (*PreWaitFrame)(){};
         std::shared_ptr<DisplayRateSessionGuard> DisplayRateGuard{std::make_shared<DisplayRateSessionGuard>()};
 
         Impl(System::Impl& system, const VulkanGraphicsBinding& graphicsBinding)
             : WaitForSubmittedWork{graphicsBinding.WaitForSubmittedWork}
+            , PreWaitFrame{graphicsBinding.PreWaitFrame}
             , System{system}
         {
             Layers.WaitForSubmittedWork = graphicsBinding.WaitForSubmittedWork;
@@ -945,18 +947,24 @@ namespace xr
                     target.Pose = ToPose(location.pose);
                     return PoseState::Located;
                 };
-                const auto grip = locate(Grip, GripSpaces[i], src.GripSpace);
-                const auto aim = locate(Aim, AimSpaces[i], src.AimSpace);
-                src.SetControllerPoseStates(grip, aim);
-                if (!src.TrackedThisFrame) continue;
-                if (src.InteractionProfileName.empty()) {
-                    auto profile = MakeXr<XrInteractionProfileState>(XR_TYPE_INTERACTION_PROFILE_STATE);
-                    CheckXr(xrGetCurrentInteractionProfile(Session, HandPaths[i], &profile), "xrGetCurrentInteractionProfile");
+                auto profile = MakeXr<XrInteractionProfileState>(XR_TYPE_INTERACTION_PROFILE_STATE);
+                CheckXr(xrGetCurrentInteractionProfile(Session, HandPaths[i], &profile), "xrGetCurrentInteractionProfile");
+                const bool hasInteractionProfile = profile.interactionProfile != XR_NULL_PATH;
+                if (hasInteractionProfile)
+                {
                     const auto match = std::find_if(ControllerProfiles.begin(), ControllerProfiles.end(), [&](const auto& entry) {
                         return entry.first == profile.interactionProfile;
                     });
-                    if (match != ControllerProfiles.end()) src.InteractionProfileName = match->second;
+                    src.InteractionProfileName = match != ControllerProfiles.end() ? match->second : "";
                 }
+                else
+                {
+                    src.InteractionProfileName.clear();
+                }
+                const auto grip = locate(Grip, GripSpaces[i], src.GripSpace);
+                const auto aim = locate(Aim, AimSpaces[i], src.AimSpace);
+                src.SetControllerPoseStates(grip, aim, hasInteractionProfile);
+                if (!src.TrackedThisFrame) continue;
                 const auto axis = [&](XrAction action) {
                     get.action = action;
                     auto state = MakeXr<XrActionStateFloat>(XR_TYPE_ACTION_STATE_FLOAT);
@@ -1154,6 +1162,10 @@ namespace xr
                 return std::make_unique<Session::Frame>(*this);
             }
 
+            if (PreWaitFrame)
+            {
+                PreWaitFrame();
+            }
             auto waitInfo = MakeXr<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
             const auto entered = Timing ? FrameTimingProbe::Clock::now() : FrameTimingProbe::Clock::time_point{};
             CheckXr(xrWaitFrame(Session, &waitInfo, &FrameState), "xrWaitFrame");
