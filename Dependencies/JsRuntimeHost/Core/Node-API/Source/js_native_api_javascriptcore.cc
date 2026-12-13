@@ -10,6 +10,7 @@
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -3366,4 +3367,263 @@ napi_status napi_adjust_external_memory(napi_env env,
   *adjusted_value = change_in_bytes;
 
   return napi_ok;
+}
+
+napi_status napi_create_date(napi_env env,
+                             double time,
+                             napi_value* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, result);
+
+  JSValueRef arg{JSValueMakeNumber(env->context, time)};
+  JSValueRef exception{};
+  JSObjectRef date{JSObjectMakeDate(env->context, 1, &arg, &exception)};
+  CHECK_JSC(env, exception);
+
+  *result = ToNapi(date);
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_is_date(napi_env env,
+                         napi_value value,
+                         bool* is_date) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, value);
+  CHECK_ARG(env, is_date);
+
+  *is_date = JSValueIsDate(env->context, ToJSValue(value));
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_get_date_value(napi_env env,
+                                napi_value value,
+                                double* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, value);
+  CHECK_ARG(env, result);
+
+  if (!JSValueIsDate(env->context, ToJSValue(value))) {
+    return napi_set_last_error(env, napi_date_expected);
+  }
+
+  napi_value global{}, dateCtor{}, dateProto{}, getTimeFn{}, timeValue{};
+  CHECK_NAPI(napi_get_global(env, &global));
+  CHECK_NAPI(napi_get_named_property(env, global, "Date", &dateCtor));
+  CHECK_NAPI(napi_get_named_property(env, dateCtor, "prototype", &dateProto));
+  CHECK_NAPI(napi_get_named_property(env, dateProto, "getTime", &getTimeFn));
+  CHECK_NAPI(napi_call_function(env, value, getTimeFn, 0, nullptr, &timeValue));
+  CHECK_NAPI(napi_get_value_double(env, timeValue, result));
+  return napi_clear_last_error(env);
+}
+
+napi_status napi_get_all_property_names(napi_env env,
+                                        napi_value object,
+                                        napi_key_collection_mode key_mode,
+                                        napi_key_filter key_filter,
+                                        napi_key_conversion key_conversion,
+                                        napi_value* result) {
+  CHECK_ENV(env);
+  CHECK_ARG(env, object);
+  CHECK_ARG(env, result);
+
+  if (key_mode != napi_key_include_prototypes && key_mode != napi_key_own_only) {
+    return napi_set_last_error(env, napi_invalid_arg);
+  }
+  if (key_conversion != napi_key_keep_numbers && key_conversion != napi_key_numbers_to_strings) {
+    return napi_set_last_error(env, napi_invalid_arg);
+  }
+
+  napi_valuetype type{};
+  CHECK_NAPI(napi_typeof(env, object, &type));
+  if (type == napi_null || type == napi_undefined) {
+    return napi_set_last_error(env, napi_object_expected);
+  }
+
+  napi_value global{}, objectCtor{}, getOwnPropertyNames{}, getOwnPropertySymbols{}, getOwnPropertyDescriptor{}, getPrototypeOf{};
+  CHECK_NAPI(napi_get_global(env, &global));
+  CHECK_NAPI(napi_get_reference_value(env, env->property_name_intrinsics.object_constructor, &objectCtor));
+  CHECK_NAPI(napi_get_reference_value(env, env->property_name_intrinsics.own_names, &getOwnPropertyNames));
+  CHECK_NAPI(napi_get_reference_value(env, env->property_name_intrinsics.own_descriptor, &getOwnPropertyDescriptor));
+  CHECK_NAPI(napi_get_reference_value(env, env->property_name_intrinsics.prototype, &getPrototypeOf));
+  const bool includeStrings{(key_filter & napi_key_skip_strings) == 0};
+  const bool includeSymbols{(key_filter & napi_key_skip_symbols) == 0};
+  if (includeSymbols) {
+    CHECK_NAPI(napi_get_named_property(env, objectCtor, "getOwnPropertySymbols", &getOwnPropertySymbols));
+  }
+
+  napi_value current{object};
+  if (type != napi_object && type != napi_function && type != napi_external) {
+    CHECK_NAPI(napi_call_function(env, global, objectCtor, 1, &object, &current));
+  }
+
+  napi_value names{};
+  CHECK_NAPI(napi_create_array(env, &names));
+  uint32_t nameCount{};
+
+  std::unordered_set<std::u16string> shadowedStrings{};
+  std::vector<napi_value> shadowedSymbols{};
+  std::vector<napi_value> visited{};
+
+  auto matchesDescriptorFilter = [&](napi_value descriptor, bool& matches) -> napi_status {
+    auto checkBoolFlag = [&](const char* prop, bool& ok) -> napi_status {
+      napi_value val{};
+      CHECK_NAPI(napi_get_named_property(env, descriptor, prop, &val));
+      napi_valuetype valType{};
+      CHECK_NAPI(napi_typeof(env, val, &valType));
+      if (valType != napi_boolean) {
+        ok = false;
+        return napi_ok;
+      }
+      return napi_get_value_bool(env, val, &ok);
+    };
+    matches = true;
+    if ((key_filter & napi_key_writable) != 0) {
+      bool ok{};
+      CHECK_NAPI(checkBoolFlag("writable", ok));
+      if (!ok) {
+        matches = false;
+        return napi_ok;
+      }
+    }
+    if ((key_filter & napi_key_enumerable) != 0) {
+      bool ok{};
+      CHECK_NAPI(checkBoolFlag("enumerable", ok));
+      if (!ok) {
+        matches = false;
+        return napi_ok;
+      }
+    }
+    if ((key_filter & napi_key_configurable) != 0) {
+      bool ok{};
+      CHECK_NAPI(checkBoolFlag("configurable", ok));
+      if (!ok) {
+        matches = false;
+        return napi_ok;
+      }
+    }
+    return napi_ok;
+  };
+
+  auto tryParseArrayIndex = [](const std::u16string& str, uint32_t& outIndex) -> bool {
+    if (str.empty() || (str.size() > 1 && str[0] == u'0')) {
+      return false;
+    }
+    uint64_t val = 0;
+    for (char16_t ch : str) {
+      if (ch < u'0' || ch > u'9') {
+        return false;
+      }
+      val = val * 10 + static_cast<uint64_t>(ch - u'0');
+      if (val >= 0xFFFFFFFFULL) {
+        return false;
+      }
+    }
+    outIndex = static_cast<uint32_t>(val);
+    return true;
+  };
+
+  while (true) {
+    napi_valuetype curType{};
+    CHECK_NAPI(napi_typeof(env, current, &curType));
+    if (curType != napi_object && curType != napi_function && curType != napi_external) {
+      break;
+    }
+
+    for (napi_value seen : visited) {
+      bool equal{};
+      CHECK_NAPI(napi_strict_equals(env, seen, current, &equal));
+      if (equal) {
+        CHECK_NAPI(napi_throw_range_error(env, nullptr, "Cyclic prototype chain"));
+        return napi_set_last_error(env, napi_pending_exception);
+      }
+    }
+    visited.push_back(current);
+
+    if (includeStrings) {
+      napi_value ownNames{};
+      CHECK_NAPI(napi_call_function(env, global, getOwnPropertyNames, 1, &current, &ownNames));
+      uint32_t ownCount{};
+      CHECK_NAPI(napi_get_array_length(env, ownNames, &ownCount));
+      for (uint32_t i = 0; i < ownCount; ++i) {
+        napi_value keyVal{};
+        CHECK_NAPI(napi_get_element(env, ownNames, i, &keyVal));
+        size_t len{};
+        CHECK_NAPI(napi_get_value_string_utf16(env, keyVal, nullptr, 0, &len));
+        std::u16string keyStr(len + 1, u'\0');
+        size_t copied{};
+        CHECK_NAPI(napi_get_value_string_utf16(env, keyVal, keyStr.data(), keyStr.size(), &copied));
+        keyStr.resize(copied);
+        if (shadowedStrings.find(keyStr) != shadowedStrings.end()) {
+          continue;
+        }
+        napi_value descArgs[]{current, keyVal};
+        napi_value descriptor{};
+        CHECK_NAPI(napi_call_function(env, global, getOwnPropertyDescriptor, 2, descArgs, &descriptor));
+        napi_valuetype descType{};
+        CHECK_NAPI(napi_typeof(env, descriptor, &descType));
+        if (descType == napi_undefined) {
+          continue;
+        }
+        shadowedStrings.insert(keyStr);
+        bool matches{};
+        CHECK_NAPI(matchesDescriptorFilter(descriptor, matches));
+        if (matches) {
+          napi_value outKey{keyVal};
+          uint32_t arrayIndex{};
+          if (key_conversion == napi_key_keep_numbers && tryParseArrayIndex(keyStr, arrayIndex)) {
+            CHECK_NAPI(napi_create_uint32(env, arrayIndex, &outKey));
+          }
+          CHECK_NAPI(napi_set_element(env, names, nameCount++, outKey));
+        }
+      }
+    }
+
+    if (includeSymbols) {
+      napi_value ownSymbols{};
+      CHECK_NAPI(napi_call_function(env, global, getOwnPropertySymbols, 1, &current, &ownSymbols));
+      uint32_t symCount{};
+      CHECK_NAPI(napi_get_array_length(env, ownSymbols, &symCount));
+      for (uint32_t i = 0; i < symCount; ++i) {
+        napi_value symVal{};
+        CHECK_NAPI(napi_get_element(env, ownSymbols, i, &symVal));
+        bool alreadyShadowed = false;
+        for (napi_value seenSym : shadowedSymbols) {
+          bool eq{};
+          CHECK_NAPI(napi_strict_equals(env, seenSym, symVal, &eq));
+          if (eq) {
+            alreadyShadowed = true;
+            break;
+          }
+        }
+        if (alreadyShadowed) {
+          continue;
+        }
+        napi_value descArgs[]{current, symVal};
+        napi_value descriptor{};
+        CHECK_NAPI(napi_call_function(env, global, getOwnPropertyDescriptor, 2, descArgs, &descriptor));
+        napi_valuetype descType{};
+        CHECK_NAPI(napi_typeof(env, descriptor, &descType));
+        if (descType == napi_undefined) {
+          continue;
+        }
+        shadowedSymbols.push_back(symVal);
+        bool matches{};
+        CHECK_NAPI(matchesDescriptorFilter(descriptor, matches));
+        if (matches) {
+          CHECK_NAPI(napi_set_element(env, names, nameCount++, symVal));
+        }
+      }
+    }
+
+    if (key_mode == napi_key_own_only) {
+      break;
+    }
+
+    napi_value next{};
+    CHECK_NAPI(napi_call_function(env, global, getPrototypeOf, 1, &current, &next));
+    current = next;
+  }
+
+  *result = names;
+  return napi_clear_last_error(env);
 }
