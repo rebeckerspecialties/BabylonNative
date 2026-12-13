@@ -3208,6 +3208,7 @@ mod upstream_wgpu_native {
 
     struct ShaderModuleResource {
         module: wgpu::ShaderModule,
+        uses_view_instancing: bool,
     }
 
     struct BindGroupLayoutResource {
@@ -5996,6 +5997,8 @@ mod upstream_wgpu_native {
         }
 
         pub fn create_shader_module(&mut self, code: &str) -> Result<u64, String> {
+            let uses_view_instancing =
+                code.contains("view_instancing") || code.contains("@builtin(view_index)");
             let module = self
                 .runtime
                 .device
@@ -6004,9 +6007,13 @@ mod upstream_wgpu_native {
                     source: wgpu::ShaderSource::Wgsl(code.into()),
                 });
             let id = self.resources.next();
-            self.resources
-                .shader_modules
-                .insert(id, ShaderModuleResource { module });
+            self.resources.shader_modules.insert(
+                id,
+                ShaderModuleResource {
+                    module,
+                    uses_view_instancing,
+                },
+            );
             if profile_pipeline_markers_enabled() {
                 eprintln!("NativeWebGPU shader-profile: id={id} code={}", serde_json::to_string(code).unwrap());
             }
@@ -6196,7 +6203,7 @@ mod upstream_wgpu_native {
 
         fn prepare_render_pipeline(&self, descriptor_json: &str) -> Result<PipelineBuild, String> {
             let descriptor = parse_json(descriptor_json)?;
-            let multiview_mask = xr_view_mask(&descriptor, &self.runtime.device)?;
+            let mut multiview_mask = xr_view_mask(&descriptor, &self.runtime.device)?;
             let layout = descriptor.get("layout").and_then(native_id).and_then(|id| {
                 self.resources
                     .pipeline_layouts
@@ -6211,12 +6218,19 @@ mod upstream_wgpu_native {
                 .get("module")
                 .and_then(native_id)
                 .ok_or_else(|| "GPUVertexState missing shader module".to_string())?;
-            let vertex_module = self
+            let vertex_module_res = self
                 .resources
                 .shader_modules
                 .get(&vertex_module_id)
                 .ok_or_else(|| format!("GPUShaderModule {vertex_module_id} was not found"))?;
-            let vertex_module = vertex_module.module.clone();
+            if multiview_mask.is_none()
+                && vertex_module_res.uses_view_instancing
+                && self.runtime.device.features().contains(wgpu::Features::MULTIVIEW)
+                && self.runtime.device.limits().max_multiview_view_count >= 2
+            {
+                multiview_mask = std::num::NonZeroU32::new(0b11);
+            }
+            let vertex_module = vertex_module_res.module.clone();
             let vertex_entry = json_str(vertex, "entryPoint").unwrap_or("main").to_owned();
 
             let mut attribute_storage: Vec<Vec<wgpu::VertexAttribute>> = Vec::new();

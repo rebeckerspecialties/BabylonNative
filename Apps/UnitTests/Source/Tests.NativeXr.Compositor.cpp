@@ -101,10 +101,10 @@ TEST(NativeXrCompositor, PreservesProjectedDisplayPositionsOnBothSidesOfCenter)
     }
 }
 
-TEST(NativeXrCompositor, UsesAdaptiveProjectionReleasePacingOnlyOnQuest1ImmersiveAr)
+TEST(NativeXrCompositor, DoesNotAddProjectionReleaseWaitLatency)
 {
     using Mode = Babylon::Plugins::ProjectionReleaseWaitMode;
-    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, "monterey"), Mode::AdaptivePaced);
+    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, "monterey"), Mode::None);
     EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(false, "monterey"), Mode::None);
     EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, "sparrow"), Mode::None);
     EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, ""), Mode::None);
