@@ -95,6 +95,16 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
         this.addView(this.xrSurfaceView);
 
         setWillNotDraw(false);
+
+        // Compositor-only (offscreen) views do not need a window Surface to bootstrap
+        // WebGPU/Vulkan or run queued scripts. Attach immediately in onCreate so Vulkan
+        // device pre-init and JS bundle parsing overlap with Android view/surface setup.
+        if (this.presentation == Presentation.OFFSCREEN) {
+            mViewHandle = BabylonNative.viewAttachOffscreen(mRuntimeHandle);
+            if (mViewHandle != 0) {
+                BabylonNative.viewResize(mViewHandle, 1, 1);
+            }
+        }
     }
 
     private void postFrameCallback() {
@@ -156,6 +166,10 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
             removeCallbacks(mXrFrameRunnable);
             mXrFramePosted = false;
         }
+        if (this.presentation == Presentation.OFFSCREEN && mViewHandle != 0) {
+            BabylonNative.viewDetach(mViewHandle);
+            mViewHandle = 0;
+        }
         super.onDetachedFromWindow();
     }
 
@@ -173,6 +187,9 @@ public class BabylonView extends FrameLayout implements SurfaceHolder.Callback2,
      * not normally called or subclassed by clients of BabylonView.
      */
     public void surfaceCreated(SurfaceHolder holder) {
+        if (mViewHandle != 0) {
+            return;
+        }
         mViewHandle = presentation == Presentation.OFFSCREEN
                 ? BabylonNative.viewAttachOffscreen(mRuntimeHandle)
                 : BabylonNative.viewAttach(mRuntimeHandle, holder.getSurface());
