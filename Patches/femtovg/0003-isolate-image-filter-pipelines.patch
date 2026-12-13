@@ -1,8 +1,67 @@
 diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
-index 4fb328cc3580e12af6733bff1d476c2b96247467..406e0ed87feeab7d8e509baea89ab8fb2ac79ce4 100644
+index 4fb328c..1144236 100644
 --- a/src/renderer/wgpu.rs
 +++ b/src/renderer/wgpu.rs
-@@ -2868,6 +2868,7 @@ fn clip_guard(active: bool) -> StencilTest {
+@@ -2865,9 +2865,66 @@ fn clip_guard(active: bool) -> StencilTest {
+     }
+ }
+ 
++struct SplitShaderCacheEntry {
++    key: std::rc::Weak<wgpu::ShaderModule>,
++    ordinary_shader: wgpu::ShaderModule,
++    driver_cache: Option<wgpu::PipelineCache>,
++}
++
++fn with_split_shader_and_cache<R>(
++    device: &wgpu::Device,
++    filter_shader: &Rc<wgpu::ShaderModule>,
++    image_effects: bool,
++    f: impl FnOnce(&wgpu::ShaderModule, Option<&wgpu::PipelineCache>) -> R,
++) -> R {
++    thread_local! {
++        static ENTRIES: RefCell<Vec<SplitShaderCacheEntry>> = const { RefCell::new(Vec::new()) };
++    }
++    ENTRIES.with_borrow_mut(|entries| {
++        entries.retain(|entry| entry.key.strong_count() != 0);
++        let key_ptr = Rc::as_ptr(filter_shader);
++        let idx = if let Some(pos) = entries.iter().position(|entry| entry.key.as_ptr() == key_ptr) {
++            pos
++        } else {
++            let basic_source = include_str!("wgpu/shader.wgsl")
++                .split_once("// FEMTOVG_FILTER_EFFECTS_START")
++                .expect("femtovg shader.wgsl missing filter split marker")
++                .0;
++            let ordinary_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++                label: Some("femtovg-basic"),
++                source: wgpu::ShaderSource::Wgsl(basic_source.into()),
++            });
++            let driver_cache = device.features().contains(wgpu::Features::PIPELINE_CACHE).then(|| {
++                // SAFETY: initial cache is empty; no binary data is imported.
++                unsafe {
++                    device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
++                        label: Some("femtovg pipeline cache"),
++                        data: None,
++                        fallback: true,
++                    })
++                }
++            });
++            entries.push(SplitShaderCacheEntry {
++                key: Rc::downgrade(filter_shader),
++                ordinary_shader,
++                driver_cache,
++            });
++            entries.len() - 1
++        };
++        let entry = &entries[idx];
++        let module = if image_effects {
++            filter_shader.as_ref()
++        } else {
++            &entry.ordinary_shader
++        };
++        f(module, entry.driver_cache.as_ref())
++    })
++}
++
  // Only what materialize() reads belongs in the key; anything else would split the cache for nothing.
  #[derive(Clone, Debug, Hash, PartialEq, Eq)]
  struct PipelineState {
@@ -10,7 +69,7 @@ index 4fb328cc3580e12af6733bff1d476c2b96247467..406e0ed87feeab7d8e509baea89ab8fb
      render_to_texture: bool,
      color_target_state: wgpu::ColorTargetState,
      primitive_topology: wgpu::PrimitiveTopology,
-@@ -2917,6 +2918,7 @@ impl PipelineState {
+@@ -2917,6 +2974,7 @@ impl PipelineState {
              ),
          };
          Self {
@@ -18,7 +77,12 @@ index 4fb328cc3580e12af6733bff1d476c2b96247467..406e0ed87feeab7d8e509baea89ab8fb
              render_to_texture,
              color_target_state,
              primitive_topology,
-@@ -2936,6 +2938,7 @@ impl PipelineState {
+@@ -2932,10 +2990,11 @@ impl PipelineState {
+         &self,
+         device: &wgpu::Device,
+         pipeline_layout: &wgpu::PipelineLayout,
+-        shader_module: &wgpu::ShaderModule,
++        shader_module: &Rc<wgpu::ShaderModule>,
      ) -> wgpu::RenderPipeline {
          // Exhaustively bind the key so adding a field or leaving one unused here is a compile error.
          let Self {
@@ -26,24 +90,114 @@ index 4fb328cc3580e12af6733bff1d476c2b96247467..406e0ed87feeab7d8e509baea89ab8fb
              render_to_texture,
              color_target_state,
              primitive_topology,
-@@ -2972,7 +2975,10 @@ impl PipelineState {
-             fragment: Some(wgpu::FragmentState {
-                 module: shader_module,
-                 entry_point: Some(fragment_entry_point),
+@@ -2949,52 +3008,58 @@ impl PipelineState {
+         } else {
+             "vs_main"
+         };
+-        let fragment_entry_point = match (*clip_shape, *clip_mask) {
+-            (false, false) => "fs_main",
+-            (true, false) => "fs_main_clip",
+-            (false, true) => "fs_main_mask",
+-            (true, true) => "fs_main_clip_mask",
++        let fragment_entry_point = match (*image_effects, *clip_shape, *clip_mask) {
++            (false, false, false) => "fs_main",
++            (false, true, false) => "fs_main_clip",
++            (false, false, true) => "fs_main_mask",
++            (false, true, true) => "fs_main_clip_mask",
++            (true, false, false) => "fs_main_filter",
++            (true, true, false) => "fs_main_filter_clip",
++            (true, false, true) => "fs_main_filter_mask",
++            (true, true, true) => "fs_main_filter_clip_mask",
+         };
+ 
+-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+-            label: None,
+-            layout: Some(pipeline_layout),
+-            vertex: wgpu::VertexState {
+-                module: shader_module,
+-                entry_point: Some(vertex_entry_point),
+-                buffers: &[Some(wgpu::VertexBufferLayout {
+-                    array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+-                    step_mode: wgpu::VertexStepMode::Vertex,
+-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+-                })],
 -                compilation_options: Default::default(),
-+                compilation_options: wgpu::PipelineCompilationOptions {
-+                    constants: &[("image_effects", f64::from(u8::from(*image_effects)))],
+-            },
+-            fragment: Some(wgpu::FragmentState {
+-                module: shader_module,
+-                entry_point: Some(fragment_entry_point),
+-                compilation_options: Default::default(),
+-                targets: &[Some(color_target_state.clone())],
+-            }),
+-            primitive: wgpu::PrimitiveState {
+-                topology: *primitive_topology,
+-                front_face: if *render_to_texture {
+-                    wgpu::FrontFace::Cw
+-                } else {
+-                    wgpu::FrontFace::Ccw
++        with_split_shader_and_cache(device, shader_module, *image_effects, |module, cache| {
++            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++                label: None,
++                layout: Some(pipeline_layout),
++                vertex: wgpu::VertexState {
++                    module,
++                    entry_point: Some(vertex_entry_point),
++                    buffers: &[Some(wgpu::VertexBufferLayout {
++                        array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
++                        step_mode: wgpu::VertexStepMode::Vertex,
++                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
++                    })],
++                    compilation_options: Default::default(),
+                 },
+-                cull_mode: *cull_mode,
+-                ..Default::default()
+-            },
+-            depth_stencil: stencil_state.as_ref().map(|stencil_state| wgpu::DepthStencilState {
+-                format: wgpu::TextureFormat::Stencil8,
+-                depth_write_enabled: Some(false),
+-                depth_compare: Some(wgpu::CompareFunction::Always),
+-                stencil: stencil_state.clone(),
+-                bias: Default::default(),
+-            }),
+-            multisample: wgpu::MultisampleState::default(),
+-            multiview_mask: None,
+-            cache: None,
++                fragment: Some(wgpu::FragmentState {
++                    module,
++                    entry_point: Some(fragment_entry_point),
++                    compilation_options: Default::default(),
++                    targets: &[Some(color_target_state.clone())],
++                }),
++                primitive: wgpu::PrimitiveState {
++                    topology: *primitive_topology,
++                    front_face: if *render_to_texture {
++                        wgpu::FrontFace::Cw
++                    } else {
++                        wgpu::FrontFace::Ccw
++                    },
++                    cull_mode: *cull_mode,
 +                    ..Default::default()
 +                },
-                 targets: &[Some(color_target_state.clone())],
-             }),
-             primitive: wgpu::PrimitiveState {
-@@ -3989,6 +3995,22 @@ impl CommandToPipelineAndBindGroupMapper {
++                depth_stencil: stencil_state.as_ref().map(|stencil_state| wgpu::DepthStencilState {
++                    format: wgpu::TextureFormat::Stencil8,
++                    depth_write_enabled: Some(false),
++                    depth_compare: Some(wgpu::CompareFunction::Always),
++                    stencil: stencil_state.clone(),
++                    bias: Default::default(),
++                }),
++                multisample: wgpu::MultisampleState::default(),
++                multiview_mask: None,
++                cache,
++            })
+         })
+     }
+ }
+@@ -3989,6 +4054,22 @@ impl CommandToPipelineAndBindGroupMapper {
          // to hash, by 1.3 % of the time 600 unclipped fills take to encode.
          pipeline_state.clip_shape = params.clip.is_some();
          pipeline_state.clip_mask = params.clip_mask.is_some();
-+        // Share one ordinary-paint program across text, images, gradients and stencil draws.
-+        // The filter program remains the full shader and handles future paint modes by default.
++        // Share one ordinary-paint shader module across text, images, gradients and stencil draws.
++        // The filter shader module (including blur loops and filters.wgsl) is only compiled lazily.
 +        pipeline_state.image_effects = !matches!(
 +            params.shader_type,
 +            ShaderType::FillColor
@@ -62,63 +216,290 @@ index 4fb328cc3580e12af6733bff1d476c2b96247467..406e0ed87feeab7d8e509baea89ab8fb
          // An unchanged pipeline was looked up, and stamped with this flush, when it was bound.
          if render_pass_builder.current_pipeline_state.as_ref() != Some(&pipeline_state) {
 diff --git a/src/renderer/wgpu/shader.wgsl b/src/renderer/wgpu/shader.wgsl
-index 4f67c6351b8a476e3743af8cfd2dab6986a08ba7..1d9fce3a2a557cb025808be4b2779697cc40b38e 100644
+index 4f67c63..eeed8ff 100644
 --- a/src/renderer/wgpu/shader.wgsl
 +++ b/src/renderer/wgpu/shader.wgsl
-@@ -148,6 +148,9 @@ fn fs_main_clip_mask(vertex: VertexOutput) -> @location(0) vec4<f32> {
-     return shade(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
+@@ -127,33 +127,61 @@ var clip_mask_texture: texture_2d<f32>;
+ 
+ @fragment
+ fn fs_main(vertex: VertexOutput) -> @location(0) vec4<f32> {
+-    return shade(vertex, 1.0);
++    return shade_basic(vertex, 1.0);
  }
  
-+// Set at pipeline creation. A basic paint never needs the filter sampling loops.
-+override image_effects: bool = true;
+ // The entry point of a draw under a clip shape: no other draw evaluates one.
+ @fragment
+ fn fs_main_clip(vertex: VertexOutput) -> @location(0) vec4<f32> {
+-    return shade(vertex, clipMask(vertex.fpos));
++    return shade_basic(vertex, clipMask(vertex.fpos));
+ }
+ 
+ // The entry points of a draw under a coverage mask, and under a mask and a
+ // shape: no other draw reads one.
+ @fragment
+ fn fs_main_mask(vertex: VertexOutput) -> @location(0) vec4<f32> {
+-    return shade(vertex, clipMaskCoverage(vertex.fpos));
++    return shade_basic(vertex, clipMaskCoverage(vertex.fpos));
+ }
+ 
+ @fragment
+ fn fs_main_clip_mask(vertex: VertexOutput) -> @location(0) vec4<f32> {
+-    return shade(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
++    return shade_basic(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
+ }
+ 
+-fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
++fn finishShade(vertex: VertexOutput, clip: f32, shader_type_int: i32, strokeAlpha: f32, baseResult: vec4<f32>) -> vec4<f32> {
++    var result = baseResult;
++    var scissor: f32 = scissorMask(vertex.fpos, params) * clip;
 +
- fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
++    if (params.glyph_texture_type != 0.0) {
++        // Textured tris
++        var mask: vec4<f32> = textureSample(glyph_texture, glyph_sampler, vertex.ftcoord);
++
++        if (params.glyph_texture_type == 1) {
++            mask = vec4<f32>(mask.x);
++        } else {
++            result = vec4<f32>(1, 1, 1, 1);
++            mask = vec4<f32>(mask.xyz * mask.w, mask.w);
++        }
++
++        mask *= scissor;
++        result *= mask;
++    } else if (shader_type_int != SHADER_TYPE_Stencil && shader_type_int != SHADER_TYPE_FilterImage) {
++        // Not stencil fill
++        // Combine alpha
++        result *= strokeAlpha * scissor;
++    }
++
++    return result;
++}
++
++// Ordinary paints live in a dedicated shader module without blur loops or filters.wgsl
++// so mobile Vulkan compilers (e.g. Adreno QGLC) never compile filter loops on cold launch.
++fn shade_basic(vertex: VertexOutput, clip: f32) -> vec4<f32> {
      var result: vec4<f32>;
      let shader_type_int: i32 = i32(params.shader_type);
-@@ -187,7 +190,7 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
+ 
+     var strokeAlpha: f32 = 1.0;
+-    if (shader_type_int != SHADER_TYPE_TextureCopyUnclipped && shader_type_int != SHADER_TYPE_FillColorUnclipped && shader_type_int != SHADER_TYPE_FilterImage) {
++    if (shader_type_int != SHADER_TYPE_TextureCopyUnclipped && shader_type_int != SHADER_TYPE_FillColorUnclipped) {
+         strokeAlpha = strokeMask(vertex, params);
+         if (strokeAlpha < params.stroke_thr) {
+             discard;
+@@ -162,41 +190,27 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
+ 
+     switch (shader_type_int) {
+         case SHADER_TYPE_FillGradient: {
+-            // Gradient
+             result = renderGradient(vertex, params);
          }
-         case SHADER_TYPE_FilterImage: {
-             // Filter Image
+         case SHADER_TYPE_FillImageGradient: {
+-            // Image-based Gradient; sample a texture using the gradient position.
+             result = renderImageGradient(vertex, params);
+         }
+         case SHADER_TYPE_FillImage: {
+-            // Image
+             result = renderImage(vertex, params);
+         }
+         case SHADER_TYPE_FillColor: {
+-            // Plain color fill
+             result = params.inner_col;
+         }
+         case SHADER_TYPE_TextureCopyUnclipped: {
+-            // Plain texture copy, unclipped
+             return renderPlainTextureCopy(vertex, params);
+         }
+         case SHADER_TYPE_Stencil: {
+-            // Stencil fill
+             result = vec4<f32>(1,1,1,1);
+         }
+-        case SHADER_TYPE_FilterImage: {
+-            // Filter Image
 -            return renderFilteredImage(vertex, params);
-+            if (image_effects) { return renderFilteredImage(vertex, params); }
-         }
+-        }
          case SHADER_TYPE_FillColorUnclipped: {
-             // Plain color fill
-@@ -206,7 +209,7 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
+-            // Plain color fill
+             return params.inner_col;
+         }
+         case SHADER_TYPE_FillGradientConic: {
+-            // Set `result` and fall through to the scissor + stroke-AA multiply
+-            // below (like the other gradient cases); returning here would skip
+-            // the clip and antialiasing, so conic fills would ignore scissors.
+             let d = conicAngleFraction(vertex, params);
+             let mixed = ditherGradient(mix(params.inner_col,params.outer_col,d), vertex.position.xy);
+             result = premultiplyGradient(mixed, params);
+@@ -205,61 +219,18 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
+             let d = conicAngleFraction(vertex, params);
              result = ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex.position.xy);
          }
-         case SHADER_TYPE_FilterImageColorMatrix: {
+-        case SHADER_TYPE_FilterImageColorMatrix: {
 -            return renderColorMatrix(vertex, params);
-+            if (image_effects) { return renderColorMatrix(vertex, params); }
-         }
+-        }
          case SHADER_TYPE_FillGradientTwoPointRadial: {
-             // Set `result` and fall through to the scissor + stroke-AA multiply.
-@@ -216,22 +219,22 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
+-            // Set `result` and fall through to the scissor + stroke-AA multiply.
+             result = renderGradientTwoPointRadial(vertex, params);
+         }
+         case SHADER_TYPE_FillImageGradientTwoPointRadial: {
              result = renderImageGradientTwoPointRadial(vertex, params);
          }
-         case SHADER_TYPE_FilterImageTurbulence: {
+-        case SHADER_TYPE_FilterImageTurbulence: {
 -            return renderTurbulence(vertex, params);
-+            if (image_effects) { return renderTurbulence(vertex, params); }
-         }
-         case SHADER_TYPE_FilterImageTransfer: {
+-        }
+-        case SHADER_TYPE_FilterImageTransfer: {
 -            return renderTransfer(vertex, params);
-+            if (image_effects) { return renderTransfer(vertex, params); }
-         }
-         case SHADER_TYPE_FilterImageBlend: {
+-        }
+-        case SHADER_TYPE_FilterImageBlend: {
 -            return renderBlend(vertex, params);
-+            if (image_effects) { return renderBlend(vertex, params); }
-         }
-         case SHADER_TYPE_FilterImageMorphology: {
+-        }
+-        case SHADER_TYPE_FilterImageMorphology: {
 -            return renderMorphology(vertex, params);
-+            if (image_effects) { return renderMorphology(vertex, params); }
-         }
-         case SHADER_TYPE_FilterImageOffset: {
+-        }
+-        case SHADER_TYPE_FilterImageOffset: {
 -            return renderOffset(vertex, params);
-+            if (image_effects) { return renderOffset(vertex, params); }
-         }
-         case SHADER_TYPE_FillBlur: {
+-        }
+-        case SHADER_TYPE_FillBlur: {
 -            result = renderFillBlur(vertex, params);
-+            if (image_effects) { result = renderFillBlur(vertex, params); }
-         }
+-        }
          default: {
              result = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+         }
+     }
+ 
+-    var scissor: f32 = scissorMask(vertex.fpos, params) * clip;
+-
+-    if (params.glyph_texture_type != 0.0) {
+-        // Textured tris
+-        var mask: vec4<f32> = textureSample(glyph_texture, glyph_sampler, vertex.ftcoord);
+-
+-        if (params.glyph_texture_type == 1) {
+-            mask = vec4<f32>(mask.x);
+-        } else {
+-            result = vec4<f32>(1, 1, 1, 1);
+-            mask = vec4<f32>(mask.xyz * mask.w, mask.w);
+-        }
+-
+-        mask *= scissor;
+-        result *= mask;
+-    } else if (shader_type_int != SHADER_TYPE_Stencil && shader_type_int != SHADER_TYPE_FilterImage) {
+-        // Not stencil fill
+-        // Combine alpha
+-        result *= strokeAlpha * scissor;
+-    }
+-
+-    return result;
++    return finishShade(vertex, clip, shader_type_int, strokeAlpha, result);
+ }
+ 
+ fn conicAngleFraction(vertex: VertexOutput, params: Params) -> f32 {
+@@ -531,6 +502,110 @@ fn renderPlainTextureCopy(vertex: VertexOutput, params: Params) -> vec4<f32> {
+     return paintTexel(textureSampleBias(image_texture, image_sampler, vertex.ftcoord, -0.5), params);
+ }
+ 
++// FEMTOVG_FILTER_EFFECTS_START
++// Filter-capable entry points and helpers live after this marker and are only
++// compiled (together with filters.wgsl) when a filter draw is first submitted.
++@fragment
++fn fs_main_filter(vertex: VertexOutput) -> @location(0) vec4<f32> {
++    return shade_filter(vertex, 1.0);
++}
++
++@fragment
++fn fs_main_filter_clip(vertex: VertexOutput) -> @location(0) vec4<f32> {
++    return shade_filter(vertex, clipMask(vertex.fpos));
++}
++
++@fragment
++fn fs_main_filter_mask(vertex: VertexOutput) -> @location(0) vec4<f32> {
++    return shade_filter(vertex, clipMaskCoverage(vertex.fpos));
++}
++
++@fragment
++fn fs_main_filter_clip_mask(vertex: VertexOutput) -> @location(0) vec4<f32> {
++    return shade_filter(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
++}
++
++fn shade_filter(vertex: VertexOutput, clip: f32) -> vec4<f32> {
++    var result: vec4<f32>;
++    let shader_type_int: i32 = i32(params.shader_type);
++
++    var strokeAlpha: f32 = 1.0;
++    if (shader_type_int != SHADER_TYPE_TextureCopyUnclipped && shader_type_int != SHADER_TYPE_FillColorUnclipped && shader_type_int != SHADER_TYPE_FilterImage) {
++        strokeAlpha = strokeMask(vertex, params);
++        if (strokeAlpha < params.stroke_thr) {
++            discard;
++        }
++    }
++
++    switch (shader_type_int) {
++        case SHADER_TYPE_FillGradient: {
++            result = renderGradient(vertex, params);
++        }
++        case SHADER_TYPE_FillImageGradient: {
++            result = renderImageGradient(vertex, params);
++        }
++        case SHADER_TYPE_FillImage: {
++            result = renderImage(vertex, params);
++        }
++        case SHADER_TYPE_FillColor: {
++            result = params.inner_col;
++        }
++        case SHADER_TYPE_TextureCopyUnclipped: {
++            return renderPlainTextureCopy(vertex, params);
++        }
++        case SHADER_TYPE_Stencil: {
++            result = vec4<f32>(1,1,1,1);
++        }
++        case SHADER_TYPE_FilterImage: {
++            return renderFilteredImage(vertex, params);
++        }
++        case SHADER_TYPE_FillColorUnclipped: {
++            return params.inner_col;
++        }
++        case SHADER_TYPE_FillGradientConic: {
++            let d = conicAngleFraction(vertex, params);
++            let mixed = ditherGradient(mix(params.inner_col,params.outer_col,d), vertex.position.xy);
++            result = premultiplyGradient(mixed, params);
++        }
++        case SHADER_TYPE_FillImageGradientConic: {
++            let d = conicAngleFraction(vertex, params);
++            result = ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex.position.xy);
++        }
++        case SHADER_TYPE_FilterImageColorMatrix: {
++            return renderColorMatrix(vertex, params);
++        }
++        case SHADER_TYPE_FillGradientTwoPointRadial: {
++            result = renderGradientTwoPointRadial(vertex, params);
++        }
++        case SHADER_TYPE_FillImageGradientTwoPointRadial: {
++            result = renderImageGradientTwoPointRadial(vertex, params);
++        }
++        case SHADER_TYPE_FilterImageTurbulence: {
++            return renderTurbulence(vertex, params);
++        }
++        case SHADER_TYPE_FilterImageTransfer: {
++            return renderTransfer(vertex, params);
++        }
++        case SHADER_TYPE_FilterImageBlend: {
++            return renderBlend(vertex, params);
++        }
++        case SHADER_TYPE_FilterImageMorphology: {
++            return renderMorphology(vertex, params);
++        }
++        case SHADER_TYPE_FilterImageOffset: {
++            return renderOffset(vertex, params);
++        }
++        case SHADER_TYPE_FillBlur: {
++            result = renderFillBlur(vertex, params);
++        }
++        default: {
++            result = vec4<f32>(0.0, 0.0, 1.0, 1.0);
++        }
++    }
++
++    return finishShade(vertex, clip, shader_type_int, strokeAlpha, result);
++}
++
+ // A blur tap, premultiplied: a straight-alpha source is converted per tap,
+ // so the sum is a sum of premultiplied colors as the blur's definition
+ // wants (converting the sum afterwards squared any alpha the taps lost). A
