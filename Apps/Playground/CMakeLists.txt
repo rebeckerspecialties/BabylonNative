@@ -64,6 +64,7 @@ set(SCRIPTS
     "Scripts/native_xr_portal_fallback_validation.js"
     "Scripts/native_xr_portal_hillvalley_stress.js"
     "Scripts/native_xr_portal_manual_validation.js"
+    "Scripts/native_xr_portal_handheld_prep.js"
     "Scripts/native_xr_portal_profile.js"
     "Scripts/native_xr_portal_profile_calls.js"
     "Scripts/native_xr_portal_profile_ao.js"
