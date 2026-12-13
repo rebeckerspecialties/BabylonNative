@@ -1957,8 +1957,8 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 } else if (BABYLON.SphericalPolynomial) {
                     probe.cubeTexture.sphericalPolynomial = new BABYLON.SphericalPolynomial();
                 }
-                // Initial capture renders all 6 faces once; subsequent live updates amortize 1 face per tick.
-                probe.cubeTexture._singleCubeFaceIndex = -1;
+                // Stagger initial 6 faces 1-per-frame so placement never stalls on 6 faces + 72 mip passes.
+                probe.cubeTexture._singleCubeFaceIndex = 0;
             }
 
             var worldRenderMeshes = [];
@@ -2008,16 +2008,38 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
             var initialList = syncProbeRenderList();
 
-            var materialCount = 0;
+            var reflectiveMaterials = [];
             for (var materialIndex = 0; materialIndex < scene.materials.length; materialIndex++) {
                 var material = scene.materials[materialIndex];
                 if (material && isPortalReflectiveMaterial(material) && "reflectionTexture" in material) {
-                    material.reflectionTexture = probe.cubeTexture;
-                    if ("environmentIntensity" in material) {
-                        material.environmentIntensity = 1.15;
-                    }
-                    materialCount++;
+                    reflectiveMaterials.push(material);
                 }
+            }
+            var materialCount = reflectiveMaterials.length;
+            var probeAttached = false;
+            var probeInCustomTargets = false;
+            function removeProbeFromCustomTargets() {
+                if (!probeInCustomTargets || !Array.isArray(scene.customRenderTargets) || !probe.cubeTexture) return;
+                var idx = scene.customRenderTargets.indexOf(probe.cubeTexture);
+                if (idx >= 0) scene.customRenderTargets.splice(idx, 1);
+                probeInCustomTargets = false;
+            }
+            function attachProbeToReflectiveMaterials() {
+                if (probeAttached) return;
+                probeAttached = true;
+                removeProbeFromCustomTargets();
+                for (var mi = 0; mi < reflectiveMaterials.length; mi++) {
+                    var mat = reflectiveMaterials[mi];
+                    if (!mat) continue;
+                    var wasFrozen = !!mat.isFrozen;
+                    if (wasFrozen && typeof mat.unfreeze === "function") mat.unfreeze();
+                    mat.reflectionTexture = probe.cubeTexture;
+                    if ("environmentIntensity" in mat) {
+                        mat.environmentIntensity = 1.15;
+                    }
+                    if (wasFrozen && typeof mat.freeze === "function") mat.freeze();
+                }
+                globalThis.__nativeArPortalMaterialGeneration = (globalThis.__nativeArPortalMaterialGeneration || 0) + 1;
             }
 
             var xrInput = extras && extras.xr && extras.xr.input;
@@ -2079,40 +2101,83 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             }
 
             var refreshObserver = null;
-            if (liveIntervalMs > 0 && scene.onBeforeRenderObservable && probe.cubeTexture && typeof probe.cubeTexture.resetRefreshCounter === "function") {
+            if (scene.onBeforeRenderObservable && probe.cubeTexture && typeof probe.cubeTexture.resetRefreshCounter === "function") {
                 var clock = typeof globalThis.__nativeArPortalNowMs === "function"
                     ? globalThis.__nativeArPortalNowMs
                     : (typeof performance !== "undefined" && typeof performance.now === "function" ? function () { return performance.now(); } : Date.now);
-                var faceIntervalMs = Math.max(16, Math.round(liveIntervalMs / 6));
-                var nextFace = 0;
+                var hasUnbindObservable = !!probe.cubeTexture.onAfterUnbindObservable;
+                var baseFaceIntervalMs = liveIntervalMs > 0 ? Math.max(250, Math.round(liveIntervalMs / 4)) : 0;
+                var initialFacesCaptured = 0;
+                var nextFace = 1;
                 var initialCaptureDone = false;
                 var lastRefreshMs = clock();
-                if (probe.cubeTexture.onAfterUnbindObservable) {
-                    var probeUnbindObs = probe.cubeTexture.onAfterUnbindObservable.addOnce(function () {
-                        initialCaptureDone = true;
+                var facePending = hasUnbindObservable;
+                if (hasUnbindObservable) {
+                    // Schedule the probe in customRenderTargets until all 6 initial faces finish and
+                    // attachProbeToReflectiveMaterials wires it to reflective materials (which then
+                    // drive subsequent refreshes via Material.getRenderTargetTextures).
+                    if (Array.isArray(scene.customRenderTargets) && scene.customRenderTargets.indexOf(probe.cubeTexture) < 0) {
+                        scene.customRenderTargets.push(probe.cubeTexture);
+                        probeInCustomTargets = true;
+                    }
+                    var probeUnbindObs = probe.cubeTexture.onAfterUnbindObservable.add(function () {
+                        facePending = false;
                         lastRefreshMs = clock();
+                        if (!initialCaptureDone) {
+                            initialFacesCaptured++;
+                            if (initialFacesCaptured >= 6) {
+                                initialCaptureDone = true;
+                                nextFace = 0;
+                                attachProbeToReflectiveMaterials();
+                            }
+                        }
                     });
                     if (scene._observersDrawingIntoCameraTarget) {
                         scene._observersDrawingIntoCameraTarget.set(probeUnbindObs, function () { return false; });
                     }
+                } else {
+                    attachProbeToReflectiveMaterials();
+                    initialCaptureDone = true;
                 }
                 refreshObserver = scene.onBeforeRenderObservable.add(function () {
-                    if (scene.isDisposed || !probe.cubeTexture) return;
+                    if (scene.isDisposed || !probe.cubeTexture || facePending) return;
+                    var budget = globalThis.__nativeArPortalBudget;
+                    if (!initialCaptureDone) {
+                        // Fill faces 1..5 one per frame while skipping heavy AO/GBuf frames after face 0.
+                        if (budget && budget.heavyPassThisFrame && initialFacesCaptured > 0) return;
+                        probe.cubeTexture._singleCubeFaceIndex = initialFacesCaptured;
+                        if (hasUnbindObservable) facePending = true;
+                        probe.cubeTexture.resetRefreshCounter();
+                        return;
+                    }
+                    if (liveIntervalMs <= 0) return;
                     var now = clock();
-                    var interval = initialCaptureDone ? faceIntervalMs : liveIntervalMs;
-                    if (now - lastRefreshMs < interval) return;
+                    var elapsed = now - lastRefreshMs;
+                    var emaGpu = budget && Number.isFinite(budget.emaGpuMs) ? budget.emaGpuMs : 0;
+                    var emaFrame = budget && Number.isFinite(budget.emaFrameMs) ? budget.emaFrameMs : 0;
+                    var loadMs = Math.max(emaGpu, emaFrame * 0.72);
+                    // Cache reflections like an irradiance cache under load: refresh quickly when GPU has
+                    // headroom (<45 ms, e.g. Pico 4 Ultra), or at a low non-stalling cadence on Quest 1.
+                    var unloadedIntervalMs = hasUnbindObservable ? baseFaceIntervalMs : liveIntervalMs;
+                    var dynamicIntervalMs = loadMs >= 54 ? Math.max(liveIntervalMs, 3500) : (loadMs >= 44 ? Math.max(liveIntervalMs, 2200) : unloadedIntervalMs);
+                    if (elapsed < dynamicIntervalMs) return;
+                    // Never stack a cubemap face render onto the same frame as a G-buffer or AO compute pass
+                    // unless the cache is older than 8 s.
+                    if (budget && budget.heavyPassThisFrame && elapsed < 8000) return;
                     lastRefreshMs = now;
                     syncProbeRenderList();
-                    if (initialCaptureDone) {
-                        probe.cubeTexture._singleCubeFaceIndex = nextFace;
-                        nextFace = (nextFace + 1) % 6;
-                    }
+                    probe.cubeTexture._singleCubeFaceIndex = nextFace;
+                    nextFace = (nextFace + 1) % 6;
+                    if (hasUnbindObservable) facePending = true;
                     probe.cubeTexture.resetRefreshCounter();
                 });
+            } else {
+                attachProbeToReflectiveMaterials();
             }
 
             if (scene.onDisposeObservable) {
                 scene.onDisposeObservable.addOnce(function () {
+                    removeProbeFromCustomTargets();
                     if (refreshObserver && scene.onBeforeRenderObservable) {
                         scene.onBeforeRenderObservable.remove(refreshObserver);
                     }
@@ -2576,8 +2641,8 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
         var gl = new BABYLON.GlowLayer("glow", scene, {
             mainTextureSamples: 1,
-            mainTextureFixedSize: 256,
-            blurKernelSize: 64
+            mainTextureFixedSize: 64,
+            blurKernelSize: 20
         });
         gl.neutralColor = new BABYLON.Color4(0, 0, 0, 0);
         gl.isEnabled = false;
@@ -2899,7 +2964,11 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
         function applyMarkerVisibility(visible) {
             emitters.aim(visible ? marker : null);
-            gl.isEnabled = (visible && !(referenceFloor && floorHalo)) || portalAppearded;
+            if (portalAppearded) {
+                gl.isEnabled = !!(doorway && doorway.left && doorway.left.isVisible && isDoorwayInCameraView(scene.activeCamera || xrCamera));
+            } else {
+                gl.isEnabled = visible && !(referenceFloor && floorHalo);
+            }
             if (floorHalo) floorHalo.isVisible = !!referenceFloor && visible;
             if (nativeMarkerVisible === visible) {
                 return;
@@ -3041,11 +3110,16 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 }
             }
 
-            if (globalThis.__nativeArPortalFreezeMaterials === true && staticMaterials.size > 0) {
+            if (globalThis.__nativeArPortalFreezeMaterials !== false && staticMaterials.size > 0) {
                 var settledReadyFrames = 0;
                 var freezeObs = scene.onAfterRenderObservable.add(function () {
                     if (scene.isDisposed) {
                         scene.onAfterRenderObservable.remove(freezeObs);
+                        return;
+                    }
+                    // Wait until the staggered reflection probe has attached before freezing reflective materials.
+                    if (globalThis.__nativeArPortalUseSceneReflectionProbe !== false && !(globalThis.__nativeArPortalMaterialGeneration > 0)) {
+                        settledReadyFrames = 0;
                         return;
                     }
                     settledReadyFrames = scene.isReady() ? settledReadyFrames + 1 : 0;
@@ -3058,6 +3132,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                             frozenMaterialCount++;
                         }
                     });
+                    globalThis.__nativeArPortalMaterialsFrozen = true;
                     reportStatus("native-xr-portal:static-materials-frozen=" + String(frozenMaterialCount));
                 });
             }
@@ -3195,10 +3270,45 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
 
         var doorway;
+        var glowCullMatrix = new BABYLON.Matrix();
+        function isDoorwayInCameraView(cam) {
+            if (!doorway || !doorway.left || !doorway.left.isVisible || !cam) return false;
+            var corners = doorway.left.getBoundingInfo().boundingBox.vectorsWorld;
+            if (!corners || !corners.length) return true;
+            var rigs = cam.rigCameras && cam.rigCameras.length === 2 ? cam.rigCameras : [cam];
+            for (var r = 0; r < rigs.length; r++) {
+                var rc = rigs[r];
+                rc.getViewMatrix().multiplyToRef(rc.getProjectionMatrix(), glowCullMatrix);
+                var m = glowCullMatrix.m;
+                var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, inFront = false, behind = false;
+                for (var i = 0; i < corners.length; i++) {
+                    var p = corners[i];
+                    var w = p.x * m[3] + p.y * m[7] + p.z * m[11] + m[15];
+                    if (w > 0.05) {
+                        inFront = true;
+                        var x = (p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12]) / w;
+                        var y = (p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13]) / w;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    } else {
+                        behind = true;
+                    }
+                }
+                if (inFront && (behind || (maxX >= -1.35 && minX <= 1.35 && maxY >= -1.35 && minY <= 1.35))) {
+                    return true;
+                }
+            }
+            return false;
+        }
         function prepareDoorway() {
             if (doorway) return;
             doorway = createPortalDoorway(scene, rootPilar);
             doorwayMesh = doorway.left;
+            // Keep the single 3-bar doorway mesh always active so looking down then up
+            // never pops the portal frame in after a frustum-cull delay.
+            doorway.left.alwaysSelectAsActiveMesh = true;
             registerGlowMesh(doorway.left);
             doorway.left.material = neonMaterial;
         }
@@ -3207,6 +3317,14 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             doorway.left.isVisible = true;
             emitters.place([doorway.top, doorway.left, doorway.right]);
         }
+        scene.onBeforeRenderObservable.add(function () {
+            if (!portalAppearded || !doorway || !doorway.left || !doorway.left.isVisible) return;
+            var cam = scene.activeCamera || xrCamera;
+            var wantGlow = isDoorwayInCameraView(cam);
+            if (gl.isEnabled !== wantGlow) {
+                gl.isEnabled = wantGlow;
+            }
+        });
 
         scene.onPointerDown = function () {
             if (hitTest && xr.baseExperience.state === BABYLON.WebXRState.IN_XR && !portalAppearded) {
