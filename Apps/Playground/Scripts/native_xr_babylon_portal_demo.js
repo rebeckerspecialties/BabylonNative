@@ -43,7 +43,7 @@ setNativeArPortalDefault("__nativeArPortalDebugBrightHillValley", false);
 setNativeArPortalDefault("__nativeArPortalUseGpuParticles", true);
 setNativeArPortalDefault("__nativeArPortalUseWebGPUFastPath", false);
 setNativeArPortalDefault("__nativeArPortalUseSceneStaticFastPath", false);
-setNativeArPortalDefault("__nativeArPortalFreezeMaterials", false);
+setNativeArPortalDefault("__nativeArPortalFreezeMaterials", true);
 setNativeArPortalDefault("__nativeArPortalLogMeshDiagnostics", false);
 setNativeArPortalDefault("__nativeArPortalUseOfficialCrossingTest", true);
 setNativeArPortalDefault("__nativeArPortalEnablePlaneDetection", true);
@@ -59,8 +59,8 @@ setNativeArPortalDefault("__nativeArPortalUseImportedPunctualLights", false);
 setNativeArPortalDefault("__nativeArPortalUseDirectionalFillLight", false);
 setNativeArPortalDefault("__nativeArPortalUseSceneReflectionProbe", true);
 setNativeArPortalDefault("__nativeArPortalUseEnvironmentReflectionOverride", true);
-setNativeArPortalDefault("__nativeArPortalReflectionProbeSize", 128);
-setNativeArPortalDefault("__nativeArPortalReflectionProbeHz", 1.5);
+setNativeArPortalDefault("__nativeArPortalReflectionProbeSize", globalThis.__questPortalNative2x ? 64 : 128);
+setNativeArPortalDefault("__nativeArPortalReflectionProbeHz", globalThis.__questPortalNative2x ? 0.5 : 1.0);
 setNativeArPortalDefault("__nativeArPortalUseSSAO2", true);
 setNativeArPortalDefault("__nativeArPortalUseIblShadows", false);
 setNativeArPortalDefault("__nativeArPortalForceNonXrStress", false);
@@ -769,28 +769,45 @@ function createPortalAoGeometryRenderer(scene, camera, aoRatio) {
         size.height = height;
         return true;
     }
-    if (!updateSize()) return scene.enableGeometryBufferRenderer();
+    var initialSizeFound = updateSize();
+    if (!initialSizeFound) {
+        size.width = 64;
+        size.height = 64;
+    }
 
-    // Preserve GeometryBufferRenderer's floating-point precision. AO only reads
-    // the red component of linear depth; storing three extra channels wastes bandwidth.
-    var engine = scene.getEngine();
-    var caps = engine.getCaps();
-    var type = caps.textureFloat && caps.textureFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_FLOAT :
-        caps.textureHalfFloat && caps.textureHalfFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_HALF_FLOAT : null;
+    // Preserve GeometryBufferRenderer's floating-point depth precision while using
+    // R32F/R16F for scalar linear depth and RGBA16F for unit normals (saving 50-75% bandwidth).
+    var engine = scene.getEngine && scene.getEngine();
+    var caps = engine && engine.getCaps ? engine.getCaps() : null;
+    var type = caps && caps.textureFloat && caps.textureFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_FLOAT :
+        caps && caps.textureHalfFloat && caps.textureHalfFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_HALF_FLOAT : null;
+    var halfType = caps && caps.textureHalfFloat && caps.textureHalfFloatLinearFiltering ? BABYLON.Constants.TEXTURETYPE_HALF_FLOAT : type;
     var formats;
-    if (engine.isWebGPU && type !== null) {
+    if (engine && engine.isWebGPU && type !== null) {
         formats = {};
         formats[BABYLON.GeometryBufferRenderer.DEPTH_TEXTURE_TYPE] = { textureFormat: BABYLON.Constants.TEXTUREFORMAT_R, textureType: type };
+        if (BABYLON.GeometryBufferRenderer.NORMAL_TEXTURE_TYPE !== undefined && BABYLON.Constants.TEXTUREFORMAT_RGBA !== undefined && halfType !== null) {
+            formats[BABYLON.GeometryBufferRenderer.NORMAL_TEXTURE_TYPE] = { textureFormat: BABYLON.Constants.TEXTUREFORMAT_RGBA, textureType: halfType };
+        }
     }
     var renderer = scene.enableGeometryBufferRenderer(size, undefined, formats);
     if (renderer) {
+        var isStereoCamera = !!(camera && (camera._renderingMultiview || (camera.outputRenderTarget && camera.outputRenderTarget.isMultiview) || (camera.rigCameras && camera.rigCameras.length === 2)));
+        if ("enableMultiview" in renderer && isStereoCamera && engine && engine.isWebGPU && caps && caps.multiview && caps.multiviewMSAA &&
+            globalThis.__nativeArPortalSupportsMultiviewGbuffer === true &&
+            globalThis.__nativeArPortalUseMultiview !== false &&
+            globalThis.__nativeArPortalMultiviewGeometryBuffer !== false) {
+            renderer.enableMultiview = true;
+        }
         // Blended glass and foliage do not supply an opaque depth surface.
         // Cutouts and the portal's explicit depth-only mask are separate lists.
-        if (camera.rigCameras.length === 2 && aoRatio > 0) renderer.renderTransparentMeshes = false;
-        var observer = scene.onBeforeRenderObservable.add(function () {
-            if (scene.geometryBufferRenderer !== renderer) scene.onBeforeRenderObservable.remove(observer);
-            else if (updateSize()) renderer.getGBuffer().resize(size);
-        });
+        if ((camera.rigCameras && camera.rigCameras.length === 2 || !initialSizeFound) && aoRatio > 0) renderer.renderTransparentMeshes = false;
+        if (scene.onBeforeRenderObservable) {
+            var observer = scene.onBeforeRenderObservable.add(function () {
+                if (scene.geometryBufferRenderer !== renderer) scene.onBeforeRenderObservable.remove(observer);
+                else if (updateSize()) renderer.getGBuffer().resize(size);
+            });
+        }
     }
     return renderer;
 }
@@ -1020,6 +1037,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 ":passes=" + passes +
                 ":draws=" + draws +
                 ":cmdStreams=" + commandStreams + "/" + commandWords +
+                ":cmdDis=" + Number(stats.renderPassCommandStreamDisabledCount || 0) +
                 ":multiDraw=" + multiDrawCalls + "/" + multiDraws +
                 ":pipelines=" + pipelines +
                 ":bindGroups=" + bindGroups +
@@ -1802,6 +1820,18 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         if (/d1_|delorean/.test(name)) {
             return false;
         }
+        if (mesh.material && isPortalReflectiveMaterial(mesh.material)) {
+            return false;
+        }
+        if (Array.isArray(mesh.subMeshes)) {
+            for (var i = 0; i < mesh.subMeshes.length; i++) {
+                var sub = mesh.subMeshes[i];
+                var mat = sub && typeof sub.getMaterial === "function" ? sub.getMaterial() : null;
+                if (mat && isPortalReflectiveMaterial(mat)) {
+                    return false;
+                }
+            }
+        }
         return true;
     }
 
@@ -1906,14 +1936,30 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
 
         try {
-            var size = Math.max(64, Math.min(256, Number(globalThis.__nativeArPortalReflectionProbeSize || 128)));
+            var size = Math.max(64, Math.min(256, Number(globalThis.__nativeArPortalReflectionProbeSize || (globalThis.__questPortalNative2x ? 64 : 128))));
             var hz = Number(globalThis.__nativeArPortalReflectionProbeHz);
-            if (!Number.isFinite(hz) || hz < 0) hz = 1.5;
+            if (!Number.isFinite(hz) || hz < 0) hz = 1.0;
             var liveIntervalMs = hz > 0 ? Math.round(1000 / Math.max(0.5, Math.min(4, hz))) : 0;
             var probe = new BABYLON.ReflectionProbe("native-xr-portal-scene-probe", size, scene, true);
             probe.samples = 1;
             probe.refreshRate = BABYLON.RenderTargetTexture && BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE !== undefined ? BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE : 1;
             probe.position.copyFrom(computePortalReflectionProbePosition(meshes, fallbackPosition));
+            if (probe.cubeTexture) {
+                probe.cubeTexture.renderParticles = false;
+                probe.cubeTexture.renderSprites = false;
+                // Avoid triggering async GPU readback (_sphericalPolynomialPromise) that stalls PBRMaterial readiness.
+                var envTex = scene.environmentTexture;
+                if (envTex && envTex.irradianceTexture) {
+                    probe.cubeTexture.irradianceTexture = envTex.irradianceTexture;
+                }
+                if (envTex && envTex.sphericalPolynomial) {
+                    probe.cubeTexture.sphericalPolynomial = envTex.sphericalPolynomial;
+                } else if (BABYLON.SphericalPolynomial) {
+                    probe.cubeTexture.sphericalPolynomial = new BABYLON.SphericalPolynomial();
+                }
+                // Stagger initial 6 faces 1-per-frame so placement never stalls on 6 faces + 72 mip passes.
+                probe.cubeTexture._singleCubeFaceIndex = 0;
+            }
 
             var worldRenderMeshes = [];
             for (var meshIndex = 0; meshIndex < meshes.length; meshIndex++) {
@@ -1948,26 +1994,52 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             // Reveal the exterior playspace floor proxy only while capturing probe faces so it never
             // occludes AR passthrough or writes into main eye depth/AO passes.
             if (playspaceFloor && probe.cubeTexture && probe.cubeTexture.onBeforeRenderObservable && probe.cubeTexture.onAfterRenderObservable) {
-                probe.cubeTexture.onBeforeRenderObservable.add(function () {
+                var probeBeforeObs = probe.cubeTexture.onBeforeRenderObservable.add(function () {
                     if (playspaceFloor && !playspaceFloor.isDisposed()) playspaceFloor.isVisible = true;
                 });
-                probe.cubeTexture.onAfterRenderObservable.add(function () {
+                var probeAfterObs = probe.cubeTexture.onAfterRenderObservable.add(function () {
                     if (playspaceFloor && !playspaceFloor.isDisposed()) playspaceFloor.isVisible = false;
                 });
+                if (scene._observersDrawingIntoCameraTarget) {
+                    scene._observersDrawingIntoCameraTarget.set(probeBeforeObs, function () { return false; });
+                    scene._observersDrawingIntoCameraTarget.set(probeAfterObs, function () { return false; });
+                }
             }
 
             var initialList = syncProbeRenderList();
 
-            var materialCount = 0;
+            var reflectiveMaterials = [];
             for (var materialIndex = 0; materialIndex < scene.materials.length; materialIndex++) {
                 var material = scene.materials[materialIndex];
                 if (material && isPortalReflectiveMaterial(material) && "reflectionTexture" in material) {
-                    material.reflectionTexture = probe.cubeTexture;
-                    if ("environmentIntensity" in material) {
-                        material.environmentIntensity = 1.15;
-                    }
-                    materialCount++;
+                    reflectiveMaterials.push(material);
                 }
+            }
+            var materialCount = reflectiveMaterials.length;
+            var probeAttached = false;
+            var probeInCustomTargets = false;
+            function removeProbeFromCustomTargets() {
+                if (!probeInCustomTargets || !Array.isArray(scene.customRenderTargets) || !probe.cubeTexture) return;
+                var idx = scene.customRenderTargets.indexOf(probe.cubeTexture);
+                if (idx >= 0) scene.customRenderTargets.splice(idx, 1);
+                probeInCustomTargets = false;
+            }
+            function attachProbeToReflectiveMaterials() {
+                if (probeAttached) return;
+                probeAttached = true;
+                removeProbeFromCustomTargets();
+                for (var mi = 0; mi < reflectiveMaterials.length; mi++) {
+                    var mat = reflectiveMaterials[mi];
+                    if (!mat) continue;
+                    var wasFrozen = !!mat.isFrozen;
+                    if (wasFrozen && typeof mat.unfreeze === "function") mat.unfreeze();
+                    mat.reflectionTexture = probe.cubeTexture;
+                    if ("environmentIntensity" in mat) {
+                        mat.environmentIntensity = 1.15;
+                    }
+                    if (wasFrozen && typeof mat.freeze === "function") mat.freeze();
+                }
+                globalThis.__nativeArPortalMaterialGeneration = (globalThis.__nativeArPortalMaterialGeneration || 0) + 1;
             }
 
             var xrInput = extras && extras.xr && extras.xr.input;
@@ -2003,28 +2075,109 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                 }
             }
 
+            // Mark all internal ReflectionProbe observers as non-drawing so cubemap face updates
+            // never cancel Scene's deferred camera clear or split the multiview MSAA swapchain pass.
+            if (probe.cubeTexture && scene._observersDrawingIntoCameraTarget) {
+                var probeObservables = [
+                    probe.cubeTexture.onBeforeBindObservable,
+                    probe.cubeTexture.onBeforeRenderObservable,
+                    probe.cubeTexture.onAfterRenderObservable,
+                    probe.cubeTexture.onClearObservable,
+                    probe.cubeTexture.onAfterUnbindObservable
+                ];
+                for (var poi = 0; poi < probeObservables.length; poi++) {
+                    var pObsList = probeObservables[poi] && probeObservables[poi].observers;
+                    if (!pObsList) continue;
+                    for (var pj = 0; pj < pObsList.length; pj++) {
+                        if (!scene._observersDrawingIntoCameraTarget.has(pObsList[pj])) {
+                            scene._observersDrawingIntoCameraTarget.set(pObsList[pj], function () { return false; });
+                        }
+                    }
+                }
+            }
+
             if (probe.cubeTexture && typeof probe.cubeTexture.resetRefreshCounter === "function") {
                 probe.cubeTexture.resetRefreshCounter();
             }
 
             var refreshObserver = null;
-            if (liveIntervalMs > 0 && scene.onBeforeRenderObservable && probe.cubeTexture && typeof probe.cubeTexture.resetRefreshCounter === "function") {
+            if (scene.onBeforeRenderObservable && probe.cubeTexture && typeof probe.cubeTexture.resetRefreshCounter === "function") {
                 var clock = typeof globalThis.__nativeArPortalNowMs === "function"
                     ? globalThis.__nativeArPortalNowMs
                     : (typeof performance !== "undefined" && typeof performance.now === "function" ? function () { return performance.now(); } : Date.now);
+                var hasUnbindObservable = !!probe.cubeTexture.onAfterUnbindObservable;
+                var baseFaceIntervalMs = liveIntervalMs > 0 ? Math.max(250, Math.round(liveIntervalMs / 4)) : 0;
+                var initialFacesCaptured = 0;
+                var nextFace = 1;
+                var initialCaptureDone = false;
                 var lastRefreshMs = clock();
+                var facePending = hasUnbindObservable;
+                if (hasUnbindObservable) {
+                    // Schedule the probe in customRenderTargets until all 6 initial faces finish and
+                    // attachProbeToReflectiveMaterials wires it to reflective materials (which then
+                    // drive subsequent refreshes via Material.getRenderTargetTextures).
+                    if (Array.isArray(scene.customRenderTargets) && scene.customRenderTargets.indexOf(probe.cubeTexture) < 0) {
+                        scene.customRenderTargets.push(probe.cubeTexture);
+                        probeInCustomTargets = true;
+                    }
+                    var probeUnbindObs = probe.cubeTexture.onAfterUnbindObservable.add(function () {
+                        facePending = false;
+                        lastRefreshMs = clock();
+                        if (!initialCaptureDone) {
+                            initialFacesCaptured++;
+                            if (initialFacesCaptured >= 6) {
+                                initialCaptureDone = true;
+                                nextFace = 0;
+                                attachProbeToReflectiveMaterials();
+                            }
+                        }
+                    });
+                    if (scene._observersDrawingIntoCameraTarget) {
+                        scene._observersDrawingIntoCameraTarget.set(probeUnbindObs, function () { return false; });
+                    }
+                } else {
+                    attachProbeToReflectiveMaterials();
+                    initialCaptureDone = true;
+                }
                 refreshObserver = scene.onBeforeRenderObservable.add(function () {
-                    if (scene.isDisposed || !probe.cubeTexture) return;
+                    if (scene.isDisposed || !probe.cubeTexture || facePending) return;
+                    var budget = globalThis.__nativeArPortalBudget;
+                    if (!initialCaptureDone) {
+                        // Fill faces 1..5 one per frame while skipping heavy AO/GBuf frames after face 0.
+                        if (budget && budget.heavyPassThisFrame && initialFacesCaptured > 0) return;
+                        probe.cubeTexture._singleCubeFaceIndex = initialFacesCaptured;
+                        if (hasUnbindObservable) facePending = true;
+                        probe.cubeTexture.resetRefreshCounter();
+                        return;
+                    }
+                    if (liveIntervalMs <= 0) return;
                     var now = clock();
-                    if (now - lastRefreshMs < liveIntervalMs) return;
+                    var elapsed = now - lastRefreshMs;
+                    var emaGpu = budget && Number.isFinite(budget.emaGpuMs) ? budget.emaGpuMs : 0;
+                    var emaFrame = budget && Number.isFinite(budget.emaFrameMs) ? budget.emaFrameMs : 0;
+                    var loadMs = Math.max(emaGpu, emaFrame * 0.72);
+                    // Cache reflections like an irradiance cache under load: refresh quickly when GPU has
+                    // headroom (<45 ms, e.g. Pico 4 Ultra), or at a low non-stalling cadence on Quest 1.
+                    var unloadedIntervalMs = hasUnbindObservable ? baseFaceIntervalMs : liveIntervalMs;
+                    var dynamicIntervalMs = loadMs >= 54 ? Math.max(liveIntervalMs, 3500) : (loadMs >= 44 ? Math.max(liveIntervalMs, 2200) : unloadedIntervalMs);
+                    if (elapsed < dynamicIntervalMs) return;
+                    // Never stack a cubemap face render onto the same frame as a G-buffer or AO compute pass
+                    // unless the cache is older than 8 s.
+                    if (budget && budget.heavyPassThisFrame && elapsed < 8000) return;
                     lastRefreshMs = now;
                     syncProbeRenderList();
+                    probe.cubeTexture._singleCubeFaceIndex = nextFace;
+                    nextFace = (nextFace + 1) % 6;
+                    if (hasUnbindObservable) facePending = true;
                     probe.cubeTexture.resetRefreshCounter();
                 });
+            } else {
+                attachProbeToReflectiveMaterials();
             }
 
             if (scene.onDisposeObservable) {
                 scene.onDisposeObservable.addOnce(function () {
+                    removeProbeFromCustomTargets();
                     if (refreshObserver && scene.onBeforeRenderObservable) {
                         scene.onBeforeRenderObservable.remove(refreshObserver);
                     }
@@ -2257,8 +2410,19 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var manager = experience.sessionManager;
         var camera = experience.camera;
         var enabled = false;
+        var appliedFoveation = null;
         manager.onXRFrameObservable.add(function (frame) {
             var layers = frame.session.renderState.layers;
+            if (layers && layers.length === 1 && typeof layers[0].fixedFoveation === "number") {
+                var desiredFoveation = globalThis.__nativeArPortalFixedFoveation !== undefined
+                    ? Number(globalThis.__nativeArPortalFixedFoveation)
+                    : (globalThis.__questPortalNative2x ? 1.0 : 0.0);
+                if (Number.isFinite(desiredFoveation) && desiredFoveation >= 0 && appliedFoveation !== desiredFoveation) {
+                    layers[0].fixedFoveation = Math.min(1, desiredFoveation);
+                    appliedFoveation = desiredFoveation;
+                    reportStatus("native-xr-portal:xr-fixed-foveation=" + layers[0].fixedFoveation);
+                }
+            }
             // A compositor consuming depth needs its own depth-range contract.
             var available = !!layers && layers.length === 1 && layers[0].ignoreDepthValues === true;
             if (available !== enabled) {
@@ -2311,6 +2475,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
         var preloadTown = globalThis.__nativeArPortalPreloadTown;
         var dedicatedLaunch = globalThis.__nativeArPortalDedicatedLaunch === true || !!globalThis._playgroundOptions?.xrOnly;
+        var prewarmBeforeXr = globalThis.__nativeArPortalPrewarmBeforeXr === true;
         var townTicket = (preloadTown === true || (preloadTown !== false && dedicatedLaunch && engine.isWebGPU)) ? preloadPortalTown(scene, loadTownContainer) : null;
         var xr;
         try {
@@ -2324,7 +2489,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     : undefined,
                 optionalFeatures: true
             });
-            if (townTicket) await townTicket.ready;
+            if (townTicket && prewarmBeforeXr) await townTicket.ready;
         } catch (error) {
             if (townTicket) townTicket.cancel();
             throw error;
@@ -2477,8 +2642,8 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
         var gl = new BABYLON.GlowLayer("glow", scene, {
             mainTextureSamples: 1,
-            mainTextureFixedSize: 256,
-            blurKernelSize: 64
+            mainTextureFixedSize: 64,
+            blurKernelSize: 20
         });
         gl.neutralColor = new BABYLON.Color4(0, 0, 0, 0);
         gl.isEnabled = false;
@@ -2614,7 +2779,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             if (preparedEffects) return;
             preparedEffects = true;
             overlapPortalStereoEyes(scene, xrCamera);
-            var stereoAo = scene.getEngine().isWebGPU && xrCamera.rigCameras.length === 2 && globalThis.__nativeArPortalSSAOUsePrePass !== true;
+            var stereoAo = scene.getEngine().isWebGPU && (xrCamera.rigCameras.length === 2 || !globalThis.__nativeArPortalDedicatedLaunch) && globalThis.__nativeArPortalSSAOUsePrePass !== true;
             // Recurring mesh draws may wait for a pipeline; Babylon handles both eyes and keeps one-shot passes synchronous.
             if (stereoAo && (referenceFloor || detectedFloorAim) && "asynchronousPipelineCreation" in scene.getEngine()) {
                 scene.getEngine().asynchronousPipelineCreation = true;
@@ -2800,7 +2965,11 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
         function applyMarkerVisibility(visible) {
             emitters.aim(visible ? marker : null);
-            gl.isEnabled = (visible && !(referenceFloor && floorHalo)) || portalAppearded;
+            if (portalAppearded) {
+                gl.isEnabled = !!(doorway && doorway.left && doorway.left.isVisible && isDoorwayInCameraView(scene.activeCamera || xrCamera));
+            } else {
+                gl.isEnabled = visible && !(referenceFloor && floorHalo);
+            }
             if (floorHalo) floorHalo.isVisible = !!referenceFloor && visible;
             if (nativeMarkerVisible === visible) {
                 return;
@@ -2917,26 +3086,59 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
 
         function freezeStaticPortalMeshes() {
+            scene.skipPointerMovePicking = true;
             var staticRoots = [rootScene, rootOccluder, rootPilar];
+            var frozenMatrixCount = 0;
+            var staticMaterials = new Set();
             for (var rootIndex = 0; rootIndex < staticRoots.length; rootIndex++) {
                 var root = staticRoots[rootIndex];
                 var meshes = root && typeof root.getChildMeshes === "function" ? root.getChildMeshes(false) : [];
                 for (var meshIndex = 0; meshIndex < meshes.length; meshIndex++) {
-                    prepareStaticMeshForFastPath(meshes[meshIndex]);
-                }
-            }
-
-            var frozenMaterialCount = 0;
-            if (globalThis.__nativeArPortalFreezeMaterials === true) {
-                for (var materialIndex = 0; materialIndex < scene.materials.length; materialIndex++) {
-                    if (scene.materials[materialIndex] && typeof scene.materials[materialIndex].freeze === "function") {
-                        scene.materials[materialIndex].freeze();
-                        frozenMaterialCount++;
+                    var m = meshes[meshIndex];
+                    prepareStaticMeshForFastPath(m);
+                    if (root === rootScene && globalThis.__nativeArPortalApplyAnchorUpdates !== true &&
+                        !m.skeleton && !m.morphTargetManager && (!m.animations || m.animations.length === 0)) {
+                        if (typeof m.computeWorldMatrix === "function") m.computeWorldMatrix(true);
+                        if (typeof m.freezeWorldMatrix === "function") {
+                            m.freezeWorldMatrix();
+                            frozenMatrixCount++;
+                        }
+                        m.doNotSyncBoundingInfo = true;
+                        if (m.material && m.material !== neonMaterial) {
+                            staticMaterials.add(m.material);
+                        }
                     }
                 }
             }
 
-            reportStatus("native-xr-portal:static-meshes-frozen:materials=" + String(frozenMaterialCount));
+            if (globalThis.__nativeArPortalFreezeMaterials !== false && staticMaterials.size > 0) {
+                var settledReadyFrames = 0;
+                var freezeObs = scene.onAfterRenderObservable.add(function () {
+                    if (scene.isDisposed) {
+                        scene.onAfterRenderObservable.remove(freezeObs);
+                        return;
+                    }
+                    // Wait until the staggered reflection probe has attached before freezing reflective materials.
+                    if (globalThis.__nativeArPortalUseSceneReflectionProbe !== false && !(globalThis.__nativeArPortalMaterialGeneration > 0)) {
+                        settledReadyFrames = 0;
+                        return;
+                    }
+                    settledReadyFrames = scene.isReady() ? settledReadyFrames + 1 : 0;
+                    if (settledReadyFrames < 10) return;
+                    scene.onAfterRenderObservable.remove(freezeObs);
+                    var frozenMaterialCount = 0;
+                    staticMaterials.forEach(function (mat) {
+                        if (mat && typeof mat.freeze === "function" && !mat.isFrozen) {
+                            mat.freeze();
+                            frozenMaterialCount++;
+                        }
+                    });
+                    globalThis.__nativeArPortalMaterialsFrozen = true;
+                    reportStatus("native-xr-portal:static-materials-frozen=" + String(frozenMaterialCount));
+                });
+            }
+
+            reportStatus("native-xr-portal:static-meshes-frozen:matrices=" + String(frozenMatrixCount) + ":candidateMaterials=" + String(staticMaterials.size));
         }
 
         function logPortalMeshDiagnostics(label) {
@@ -3069,10 +3271,45 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         }
 
         var doorway;
+        var glowCullMatrix = new BABYLON.Matrix();
+        function isDoorwayInCameraView(cam) {
+            if (!doorway || !doorway.left || !doorway.left.isVisible || !cam) return false;
+            var corners = doorway.left.getBoundingInfo().boundingBox.vectorsWorld;
+            if (!corners || !corners.length) return true;
+            var rigs = cam.rigCameras && cam.rigCameras.length === 2 ? cam.rigCameras : [cam];
+            for (var r = 0; r < rigs.length; r++) {
+                var rc = rigs[r];
+                rc.getViewMatrix().multiplyToRef(rc.getProjectionMatrix(), glowCullMatrix);
+                var m = glowCullMatrix.m;
+                var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, inFront = false, behind = false;
+                for (var i = 0; i < corners.length; i++) {
+                    var p = corners[i];
+                    var w = p.x * m[3] + p.y * m[7] + p.z * m[11] + m[15];
+                    if (w > 0.05) {
+                        inFront = true;
+                        var x = (p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12]) / w;
+                        var y = (p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13]) / w;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    } else {
+                        behind = true;
+                    }
+                }
+                if (inFront && (behind || (maxX >= -1.35 && minX <= 1.35 && maxY >= -1.35 && minY <= 1.35))) {
+                    return true;
+                }
+            }
+            return false;
+        }
         function prepareDoorway() {
             if (doorway) return;
             doorway = createPortalDoorway(scene, rootPilar);
             doorwayMesh = doorway.left;
+            // Keep the single 3-bar doorway mesh always active so looking down then up
+            // never pops the portal frame in after a frustum-cull delay.
+            doorway.left.alwaysSelectAsActiveMesh = true;
             registerGlowMesh(doorway.left);
             doorway.left.material = neonMaterial;
         }
@@ -3081,6 +3318,14 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             doorway.left.isVisible = true;
             emitters.place([doorway.top, doorway.left, doorway.right]);
         }
+        scene.onBeforeRenderObservable.add(function () {
+            if (!portalAppearded || !doorway || !doorway.left || !doorway.left.isVisible) return;
+            var cam = scene.activeCamera || xrCamera;
+            var wantGlow = isDoorwayInCameraView(cam);
+            if (gl.isEnabled !== wantGlow) {
+                gl.isEnabled = wantGlow;
+            }
+        });
 
         scene.onPointerDown = function () {
             if (hitTest && xr.baseExperience.state === BABYLON.WebXRState.IN_XR && !portalAppearded) {
@@ -3233,9 +3478,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             reportStatus("native-xr-portal:xr-state=" + String(state));
         });
 
-        // Attaching meshes and preparing their material variants both execute
-        // on the JS owner thread. Finish before entering the tracked session.
-        if (townTicket) {
+        // Pre-XR warmup is opt-in only so default launches enter live AR passthrough
+        // immediately (~2 s) while the preloaded town finishes in the background.
+        if (townTicket && prewarmBeforeXr) {
             await loadPortalWorld();
             if (scene.isDisposed) return scene;
             await Promise.all([Promise.resolve(environment && environment.ready).then(function () {
