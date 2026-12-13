@@ -522,10 +522,12 @@ namespace xr
 
         std::mutex SwapchainWaitMutex{};
         bool (*WaitForSubmittedWork)(){};
+        bool (*PreWaitFrame)(){};
         std::shared_ptr<DisplayRateSessionGuard> DisplayRateGuard{std::make_shared<DisplayRateSessionGuard>()};
 
         Impl(System::Impl& system, const VulkanGraphicsBinding& graphicsBinding)
             : WaitForSubmittedWork{graphicsBinding.WaitForSubmittedWork}
+            , PreWaitFrame{graphicsBinding.PreWaitFrame}
             , System{system}
         {
             Layers.WaitForSubmittedWork = graphicsBinding.WaitForSubmittedWork;
@@ -1160,6 +1162,10 @@ namespace xr
                 return std::make_unique<Session::Frame>(*this);
             }
 
+            if (PreWaitFrame)
+            {
+                PreWaitFrame();
+            }
             auto waitInfo = MakeXr<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
             const auto entered = Timing ? FrameTimingProbe::Clock::now() : FrameTimingProbe::Clock::time_point{};
             CheckXr(xrWaitFrame(Session, &waitInfo, &FrameState), "xrWaitFrame");
