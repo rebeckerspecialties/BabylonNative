@@ -2258,7 +2258,7 @@ namespace Babylon::Plugins::NativeWgpu
             {
                 return featureInfo.xr_stereo_multiview != 0;
             }
-            if (feature == "multisample-array")
+            if (feature == "multisample-array" || feature == "multisampled-array-textures")
             {
                 return featureInfo.multisample_array != 0;
             }
@@ -2322,6 +2322,7 @@ namespace Babylon::Plugins::NativeWgpu
                 if (featureInfo.multisample_array)
                 {
                     AddSetValue(env, set, "multisample-array");
+                    AddSetValue(env, set, "multisampled-array-textures");
                 }
             }
             return set;
@@ -4248,7 +4249,7 @@ namespace Babylon::Plugins::NativeWgpu
                     else formats.Set(index++, format.ToString());
                 });
                 fields.Set("colorFormats", formats);
-                for (const char* name : {"label", "depthStencilFormat", "depthReadOnly", "stencilReadOnly", "sampleCount", "_xrViewCount"})
+                for (const char* name : {"label", "depthStencilFormat", "depthReadOnly", "stencilReadOnly", "sampleCount", "viewCount", "multiviewMask", "viewMask", "_xrViewCount"})
                 {
                     auto value = descriptor.Get(name);
                     if (!value.IsUndefined()) fields.Set(name, value);
