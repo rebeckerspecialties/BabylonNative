@@ -43,7 +43,7 @@ This branch is a durable WebGPU/wgpu-native fork, not an upstream bgfx replaceme
 - Babylon.js fork checkout used for staged upstream fixes: `/Users/matt/src/Babylon.js` on branch `codex/webgpu-wgsl-gui3d-particles`.
 - Prefer the canonical checkouts above. Codex worktrees under `/Users/matt/.codex/worktrees/...` may be detached and stale.
 - Runtime changes, tests and handoffs for JsRuntimeHost, AndroidExtensions and UrlLib belong in this monorepo. The old forks are for provenance only. The [handoff ledger](Documentation/QuestRuntimeHandoff.md) maps their historical PRs to the maintained ones.
-- Keep one active Quest installation per app. Before replacing a differently signed package, confirm which app's data may be cleared. Retain CI run links, APK hashes and compact device receipts; remove superseded local APKs and test-only installs after qualification.
+- Replace Quest test builds from scratch, even when signers match. Verify the APK's application ID, uninstall that exact test package without retaining data, confirm it is absent, then install without `-r`. Do not create another variant to bypass a signer mismatch or remove unrelated packages. Retain the CI run, APK hash and compact device receipts; remove superseded artifacts and test-only installs after qualification.
 - Use Rust through rustup, especially `/Users/matt/.rustup/toolchains/1.94.1-aarch64-apple-darwin/bin`, so Rust LLVM stays aligned with the Xcode 26.5/LTO work.
 - Do not commit build outputs or generated dependency trees. Build artifacts should stay under top-level build directories.
 
@@ -531,6 +531,44 @@ Open NativeXR portal questions for the next optimization session:
 - A true SpringBoard/display-compositor screenshot path is still needed for AR
   camera passthrough validation. BabylonNative's in-app framebuffer readback is
   not enough evidence for physical camera composition.
+
+## Android XR & wgpu 31.0.1 Measurements (December 2026)
+
+### Pico 4 Ultra `gprobe` GPU Profiling
+
+- Enable the daemon **before** launching the target app:
+  `adb -s PA92Y0MGJ8170280G shell gprobe -e`
+- Launch the app, wait for its PID to exist, then attach by package:
+  `adb -s PA92Y0MGJ8170280G shell gprobe -s <PACKAGE>`
+- Always disable before uninstrumented timing runs:
+  `adb -s PA92Y0MGJ8170280G shell gprobe -d`
+- Zero trace contexts or a connection reset means the capture failed; never draw GMEM spill or GPU PMU claims from a dropped probe.
+
+### Quest 1 (Adreno 540, Vulkan 1.1) Runtime & App Findings
+
+- **Adapter capabilities:** Exposes `timestamp-query`, `texture-compression-astc`, `view-instancing`, `multisample-array`, and `multisampled-array-textures`. Does **not** expose `subgroups` (do not build Quest 1 optimizations around WGSL subgroups).
+- **View-instancing multiview MSAA:** Exposing `multisampled-array-textures` and inferring `multiview_mask = 0b11` for WGSL `enable view_instancing` / `@builtin(view_index)` pipelines (`5d358e8e`) unlocks single-pass multiview 4× MSAA in standard WebXR WebGPU apps (including `input-selection-benchmark`). Note that `NativeWgpu` caches only one descriptor-keyed `createView(desc)` slot per texture: single-pass multiview (`2d-array`) hits 100%, whereas two-pass stereo (`layer 0` / `layer 1`) thrashes that slot per eye and misses `wgpu-hal`'s Vulkan framebuffer cache.
+- **OpenXR controller filtering:** Ignore controllers with an empty interaction profile (`XR_NULL_PATH`) and `PoseState::Unlocated` (`e417171d`), eliminating the phantom Oculus Go generic wand at `(0,0,0)` when only one Touch controller is connected (`controllerMeshes`: `13 → 6`).
+- **AR Portal (`com.android.babylonnative.playground`, `7ffd979d`, Babylon.js `93b0673995`, `2032×2245` 2-slice 4× MSAA + `fixedFoveation=1` + GT-VBAO + live reflection probe + GlowLayer + GPU particles, zero `+1` frame release wait, 0 `FenceChecker` timeouts):**
+  - Outside `1.8 m`: `13–15/60 FPS` (`14–16 FPS` at `1.4 m`, `Prd=107–112 ms`, `js=14–20 ms`, `bundles=2`).
+  - Full-view `0.85 m`: `6.6 FPS` (`gpu=77 ms`) → `12–14/60 FPS` (`dt=66–84 ms`, `js=15–18 ms`, `gpu=59–67 ms`, `bundles=2`).
+  - Stepped inside `-0.6 m`: `5.2–6.0 FPS` (`passes=23`) → `12–14/60 FPS` sustained / `15–18 FPS` non-AO (`passes=2`, `gl=0`, `js=14–20 ms`).
+  - Look-down (doorway offscreen): `10 FPS` (8 `FenceChecker` timeouts) → `20/60 FPS` (`passes=2`, `gl=0`, `Prd=82 ms`, 0 timeouts).
+  - Effective optimizations: (1) dynamic staggered/reprojected GT-VBAO driven by `Math.max(emaGpuMs, emaFrameMs * 0.78)`; (2) static multiview `GPURenderBundle` replay for frozen town meshes (`jsCpu`: `30–38 → 13–18 ms`; call `applyStates()`, `_flushRenderPassCommands()`, `_getCurrentRenderPass()` before reading attachment formats, and `batcher.reset()` after `executeBundles`); (3) irradiance-cache-style 6-face initial `ReflectionProbe` via temporary `scene.customRenderTargets` entry + amortized single-face updates (`_singleCubeFaceIndex`); (4) view-gating `GlowLayer` in `applyMarkerVisibility()` (`passes` inside portal: `12 → 2`, `64 px` / kernel `20` + zero-contribution `ALPHA_ADD` discard); (5) skipping G-buffer + 4× AO passes when `receiverBounds() !== null && ndc === null` (doorway offscreen).
+- **WebXR Samples (`com.rebeckerspecialties.xrsamples`, `885378b` / `7ffd979d`, `1216×1344`):**
+  - Menu: `72/72 FPS` (`App=8.3 ms`, `Stale=0`, stereo-correct laser).
+  - Tracked Input Selection 3×3 (`Fov=3`, `passes=1` single-pass multiview 4× MSAA): `36/72 FPS` locked (`App=22.8–23.2 ms`, `CPU&GPU=26.0–26.6 ms`, `eyeMs=20.7 ms`) vs two-pass `24–36 FPS` (`App=25.7–32.8 ms`, `CPU&GPU=28.7–37.4 ms`). Tracked 2×2: `45–56/72 FPS` (`App=17.0–18.2 ms`).
+  - Space Warp scored benchmark: `2 shapes held 35.7 fps` (`ASW=72`, `Stale=0`), `3 shapes measured 28.9 fps`.
+  - Gates: `test-roundtrip.py` 3/3 PASS; `test-layers.py` `[25,26,27,28,3,4,5,6,101]` 9/9 PASS; `validateDensity` (`sampleCount=4`) `240/240/240/240 → 240/0/240/0 → 240/240/240/240` PASS.
+
+### What Did Not Help or Did Not Stack Well (Do Not Reintroduce)
+
+- **`OpenXrAdaptivePacer` (+1 frame pipelining + synchronous drain at `xrEndFrame`):** added unacceptable `+1` frame input-to-photon latency (`Prd=128 ms`) and collapsed Portal to `5–7 FPS` whenever GPU exceeded 82 ms. Keep `ProjectionReleaseWaitMode::None` and budget effects inside the app frame.
+- **Unconditional `WaitCurrent` projection release wait:** serialized CPU/GPU and dropped Quest 1 Portal to `5–8 FPS`.
+- **Shared prepass vs separate geometry buffer on Quest 1:** added 4 passes with mismatched sample counts and no speedup; keep separate geometry buffer default.
+- **Unthrottled 128 px / 64-tap `GlowLayer` & 333 ms `ReflectionProbe` cadence:** burned 10 GlowLayer passes/frame inside the portal (and when looking away) and injected 20–30 ms periodic probe spikes.
+- **Driving dynamic AO scheduling from `engine.getGPUFrameTimeCounter()` alone:** measures only one command encoder, missing wall-clock cost across split encoders and leaving Portal below 8 FPS.
+- **Adding `GPUTextureUsage.COPY_SRC` during timing runs (`--ez validateDensity true`):** disables Adreno UBWC compression and adds ~8–12 ms/frame (`26 → 34–41 ms` on tracked 3×3); keep density verification separate from timing runs.
 
 ## Error Handling Expectations
 
