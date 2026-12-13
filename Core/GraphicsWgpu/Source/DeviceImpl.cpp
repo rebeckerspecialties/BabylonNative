@@ -392,6 +392,7 @@ namespace Babylon::Graphics
         std::queue<std::function<void(ScreenShotData)>> pendingScreenShots{};
         std::shared_ptr<arcana::cancellation_source> cancellationSource{};
         std::shared_future<std::shared_ptr<WgpuNative>> pendingWgpu{};
+        std::shared_ptr<WgpuNative> retiredWgpu{};
 
         {
             std::scoped_lock lock{m_state.Mutex};
@@ -419,7 +420,7 @@ namespace Babylon::Graphics
 
             cancellationSource = m_cancellationSource;
 
-            m_wgpu.reset();
+            retiredWgpu = std::move(m_wgpu);
             m_pendingWgpu = {};
             m_cancellationSource.reset();
             m_rendering = false;
@@ -435,6 +436,13 @@ namespace Babylon::Graphics
         {
             cancellationSource->cancel();
         }
+
+        // Release queued render continuations (such as NativeXr teardown tasks holding OpenXR
+        // sessions/swapchains) while retiredWgpu and its Vulkan VkDevice are still alive.
+        m_beforeRenderDispatcher.clear();
+        m_afterRenderDispatcher.clear();
+        m_frameStartDispatcher.clear();
+        retiredWgpu.reset();
 
         while (!pendingScreenShots.empty())
         {

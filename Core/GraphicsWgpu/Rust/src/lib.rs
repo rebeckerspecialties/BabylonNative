@@ -2544,6 +2544,25 @@ pub extern "C" fn babylon_wgpu_get_info(
 }
 
 #[no_mangle]
+pub extern "C" fn babylon_wgpu_get_active_info(output_info: *mut BabylonWgpuInfo) -> bool {
+    if output_info.is_null() {
+        return false;
+    }
+
+    let _guard = lock_context();
+    let context = ACTIVE_CONTEXT.load(Ordering::Acquire);
+    if context.is_null() {
+        set_last_error("WGPU info requested before backend context creation.");
+        return false;
+    }
+
+    let context_ref = unsafe { &*context };
+    let output_info_ref = unsafe { &mut *output_info };
+    *output_info_ref = context_ref.info;
+    true
+}
+
+#[no_mangle]
 pub extern "C" fn babylon_wgpu_get_feature_info(output_info: *mut BabylonWgpuFeatureInfo) -> bool {
     if output_info.is_null() {
         return false;
