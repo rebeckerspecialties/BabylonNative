@@ -575,3 +575,70 @@ TEST(NodeApi, ReferenceSentinelCanFinalizeAfterDetach)
     JSGarbageCollect(context);
     JSGlobalContextRelease(context);
 }
+
+TEST_F(JscNodeApi, DateAndGetAllPropertyNames)
+{
+    napi_value date{};
+    constexpr double timestamp{1700000000123.0};
+    ASSERT_EQ(napi_create_date(env, timestamp, &date), napi_ok);
+    bool isDate{};
+    ASSERT_EQ(napi_is_date(env, date, &isDate), napi_ok);
+    EXPECT_TRUE(isDate);
+    double roundTrip{};
+    ASSERT_EQ(napi_get_date_value(env, date, &roundTrip), napi_ok);
+    EXPECT_DOUBLE_EQ(roundTrip, timestamp);
+
+    napi_value notDate{Eval("42")};
+    ASSERT_EQ(napi_is_date(env, notDate, &isDate), napi_ok);
+    EXPECT_FALSE(isDate);
+    EXPECT_EQ(napi_get_date_value(env, notDate, &roundTrip), napi_date_expected);
+
+    const auto obj{Eval(R"JS(
+        (() => {
+            const sym = Symbol('s');
+            const proto = { inherited: 1 };
+            const o = Object.create(proto);
+            o[2] = 'two';
+            o.own = 'a';
+            Object.defineProperty(o, 'hidden', { value: 3, enumerable: false });
+            o[sym] = 'sym';
+            return o;
+        })()
+    )JS")};
+
+    napi_value ownEnumStrings{};
+    ASSERT_EQ(
+        napi_get_all_property_names(
+            env,
+            obj,
+            napi_key_own_only,
+            static_cast<napi_key_filter>(napi_key_enumerable | napi_key_skip_symbols),
+            napi_key_keep_numbers,
+            &ownEnumStrings),
+        napi_ok);
+    uint32_t len{};
+    ASSERT_EQ(napi_get_array_length(env, ownEnumStrings, &len), napi_ok);
+    ASSERT_EQ(len, 2u);
+    napi_value first{}, second{};
+    ASSERT_EQ(napi_get_element(env, ownEnumStrings, 0, &first), napi_ok);
+    ASSERT_EQ(napi_get_element(env, ownEnumStrings, 1, &second), napi_ok);
+    uint32_t firstIndex{};
+    ASSERT_EQ(napi_get_value_uint32(env, first, &firstIndex), napi_ok);
+    EXPECT_EQ(firstIndex, 2u);
+    EXPECT_EQ(Napi::Value(env, second).As<Napi::String>().Utf8Value(), "own");
+
+    napi_value withProtoAndSymbols{};
+    ASSERT_EQ(
+        napi_get_all_property_names(
+            env,
+            obj,
+            napi_key_include_prototypes,
+            napi_key_enumerable,
+            napi_key_numbers_to_strings,
+            &withProtoAndSymbols),
+        napi_ok);
+    ASSERT_EQ(napi_get_array_length(env, withProtoAndSymbols, &len), napi_ok);
+    EXPECT_EQ(len, 4u);
+    ASSERT_EQ(napi_get_element(env, withProtoAndSymbols, 0, &first), napi_ok);
+    EXPECT_EQ(Napi::Value(env, first).As<Napi::String>().Utf8Value(), "2");
+}
