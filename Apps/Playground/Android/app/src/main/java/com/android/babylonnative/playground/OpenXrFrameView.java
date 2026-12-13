@@ -18,18 +18,34 @@ final class OpenXrFrameView extends SurfaceView implements SurfaceHolder.Callbac
     private final HandlerThread thread = new HandlerThread("OpenXRFrame", Process.THREAD_PRIORITY_DISPLAY);
     private final Handler owner;
     private final long runtime;
+    private final boolean offscreen;
     // Everything below is accessed only on the owner thread.
     private long view;
     private boolean ready, resumed, scheduled, logged;
     private final Runnable tick = this::frame;
     private final Choreographer.FrameCallback vsync = time -> frame();
 
-    OpenXrFrameView(Context context, long runtime) {
+    OpenXrFrameView(Context context, long runtime, boolean offscreen) {
         super(context);
         this.runtime = runtime;
+        this.offscreen = offscreen;
         thread.start();
         owner = new Handler(thread.getLooper());
         getHolder().addCallback(this);
+        // Compositor-only OpenXR launches do not need a window Surface before starting
+        // WebGPU/Vulkan init and queued JS bundle parsing. Attach offscreen immediately.
+        if (offscreen) {
+            owner.post(() -> {
+                if (view == 0) {
+                    view = BabylonNative.viewAttachOffscreen(runtime);
+                    if (view != 0) {
+                        BabylonNative.viewResize(view, 1, 1);
+                        ready = true;
+                        schedule(false);
+                    }
+                }
+            });
+        }
     }
 
     // Surface destruction must finish detaching before Android reclaims its ANativeWindow.
@@ -75,14 +91,22 @@ final class OpenXrFrameView extends SurfaceView implements SurfaceHolder.Callbac
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
+        if (offscreen) return;
         onOwner(() -> view = BabylonNative.viewAttach(runtime, holder.getSurface()));
     }
 
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         onOwner(() -> {
-            BabylonNative.viewResize(view, width, height);
-            ready = true;
-            schedule(false);
+            if (view == 0) {
+                view = offscreen
+                        ? BabylonNative.viewAttachOffscreen(runtime)
+                        : BabylonNative.viewAttach(runtime, holder.getSurface());
+            }
+            if (view != 0) {
+                BabylonNative.viewResize(view, width, height);
+                ready = true;
+                schedule(false);
+            }
         });
     }
 
@@ -93,7 +117,10 @@ final class OpenXrFrameView extends SurfaceView implements SurfaceHolder.Callbac
         view = 0;
     }
 
-    @Override public void surfaceDestroyed(SurfaceHolder holder) { onOwner(this::detach); }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        if (offscreen) return;
+        onOwner(this::detach);
+    }
 
     void resumeRuntime() {
         onOwner(() -> { BabylonNative.resume(); resumed = true; schedule(false); });
