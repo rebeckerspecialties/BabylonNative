@@ -2060,11 +2060,15 @@ pub extern "C" fn babylon_wgpu_native_queue_wait_submitted_work() -> bool {
 const OPENXR_RELEASE_WAIT_NONE: u32 = 0;
 const OPENXR_RELEASE_WAIT_CURRENT: u32 = 1;
 const OPENXR_RELEASE_WAIT_ADAPTIVE_PACED: u32 = 2;
+const OPENXR_RELEASE_WAIT_PRE_WAIT_FRAME: u32 = 3;
 
 const OPENXR_PACER_ENTER_DRAIN_MS: f64 = 82.0;
 const OPENXR_PACER_EXIT_DRAIN_TAIL_MS: f64 = 72.0;
 const OPENXR_PACER_MIN_GPU_BOUND_WAIT_MS: f64 = 1.0;
 const OPENXR_PACER_EXIT_STREAK: u32 = 4;
+const OPENXR_PRE_WAIT_HEAVY_ENTER_MS: f64 = 42.0;
+const OPENXR_PRE_WAIT_HEAVY_EXIT_MS: f64 = 36.0;
+const OPENXR_PRE_WAIT_LIGHT_STREAK: u32 = 4;
 
 #[derive(Default)]
 pub(crate) struct OpenXrAdaptivePacer {
@@ -2072,6 +2076,10 @@ pub(crate) struct OpenXrAdaptivePacer {
     prev_release_returned: Option<std::time::Instant>,
     drain_current: bool,
     below_exit_streak: u32,
+    in_flight: std::collections::VecDeque<(wgpu::SubmissionIndex, std::time::Instant)>,
+    last_gpu_finish: Option<std::time::Instant>,
+    heavy_queue_cap: bool,
+    light_streak: u32,
 }
 
 impl OpenXrAdaptivePacer {
@@ -2080,6 +2088,44 @@ impl OpenXrAdaptivePacer {
         self.prev_release_returned = None;
         self.drain_current = false;
         self.below_exit_streak = 0;
+        self.in_flight.clear();
+        self.last_gpu_finish = None;
+        self.heavy_queue_cap = false;
+        self.light_streak = 0;
+    }
+
+    fn take_pre_wait_submission(&mut self) -> Option<(wgpu::SubmissionIndex, std::time::Instant)> {
+        let max_pending = if self.heavy_queue_cap { 0 } else { 1 };
+        if self.in_flight.len() > max_pending {
+            self.in_flight.pop_front()
+        } else {
+            None
+        }
+    }
+
+    fn record_pre_wait_completion(
+        &mut self,
+        submit_time: std::time::Instant,
+        finish_time: std::time::Instant,
+    ) {
+        let gpu_start = match self.last_gpu_finish {
+            Some(prev) if prev > submit_time => prev,
+            _ => submit_time,
+        };
+        let gpu_ms = finish_time.saturating_duration_since(gpu_start).as_secs_f64() * 1000.0;
+        self.last_gpu_finish = Some(finish_time);
+        if gpu_ms >= OPENXR_PRE_WAIT_HEAVY_ENTER_MS {
+            self.heavy_queue_cap = true;
+            self.light_streak = 0;
+        } else if gpu_ms <= OPENXR_PRE_WAIT_HEAVY_EXIT_MS {
+            self.light_streak = self.light_streak.saturating_add(1);
+            if self.light_streak >= OPENXR_PRE_WAIT_LIGHT_STREAK {
+                self.heavy_queue_cap = false;
+                self.light_streak = 0;
+            }
+        } else {
+            self.light_streak = 0;
+        }
     }
 
     // Checks whether a pipelined wait on the previous frame's submission crossed the
@@ -2145,6 +2191,37 @@ fn poll_openxr_submission(device: &wgpu::Device, index: wgpu::SubmissionIndex) -
             ));
             false
         }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_wait_previous_openxr_frame() -> bool {
+    loop {
+        let pending = run_with_active_backend(
+            "NativeXR.waitPreviousOpenXrFrame",
+            None,
+            |backend| {
+                let next = backend.openxr_pacer_mut().take_pre_wait_submission();
+                Ok(next.map(|(index, submit_time)| (backend.release_device(), index, submit_time)))
+            },
+        );
+        let Some((device, index, submit_time)) = pending else {
+            return true;
+        };
+        if !poll_openxr_submission(&device, index) {
+            return false;
+        }
+        let finish_time = std::time::Instant::now();
+        run_with_active_backend(
+            "NativeXR.recordPreWaitCompletion",
+            (),
+            |backend| {
+                backend
+                    .openxr_pacer_mut()
+                    .record_pre_wait_completion(submit_time, finish_time);
+                Ok(())
+            },
+        );
     }
 }
 
@@ -2223,6 +2300,15 @@ pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
                             submit_time,
                         })
                     }
+                }
+                OPENXR_RELEASE_WAIT_PRE_WAIT_FRAME => {
+                    let pacer = backend.openxr_pacer_mut();
+                    pacer.prev_submission = None;
+                    pacer.prev_release_returned = None;
+                    pacer.drain_current = false;
+                    pacer.below_exit_streak = 0;
+                    pacer.in_flight.push_back((index, submit_time));
+                    Ok(Release::Submitted)
                 }
                 _ => {
                     backend.openxr_pacer_mut().reset();

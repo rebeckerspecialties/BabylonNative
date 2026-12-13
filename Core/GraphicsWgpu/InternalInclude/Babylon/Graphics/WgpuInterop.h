@@ -407,8 +407,10 @@ extern "C"
         BabylonWgpuOpenXrReleaseWaitNone = 0,
         BabylonWgpuOpenXrReleaseWaitCurrent = 1,
         BabylonWgpuOpenXrReleaseWaitAdaptivePaced = 2,
+        BabylonWgpuOpenXrReleaseWaitPreWaitFrame = 3,
     };
 
+    bool babylon_wgpu_native_wait_previous_openxr_frame();
     bool babylon_wgpu_native_prepare_openxr_textures_for_release(const uint64_t* texture_ids, size_t count);
     bool babylon_wgpu_native_finish_openxr_images(
         const uint64_t* texture_ids,

@@ -372,6 +372,7 @@ namespace Babylon
                         nativeVulkanBinding.queue_index,
                         nativeVulkanBinding.max_texture_dimension_2d,
                         babylon_wgpu_native_queue_wait_submitted_work,
+                        babylon_wgpu_native_wait_previous_openxr_frame,
                         nativeVulkanBinding.fragment_density_map != 0});
                     void* graphicsDevice = vulkanBinding.get();
                     void* graphicsQueue = nullptr;
@@ -395,7 +396,8 @@ namespace Babylon
                             // the extra command encoder and VkCommandBuffer submission.
                             m_sessionState->ProjectionReleaseWaitMode = static_cast<uint32_t>(
                                 SelectProjectionReleaseWaitMode(immersiveAr, product));
-                            m_sessionState->EmitReleaseBarrier = immersiveAr;
+                            m_sessionState->EmitReleaseBarrier =
+                                SelectEmitReleaseBarrier(immersiveAr, product);
 #else
                             static_cast<void>(immersiveAr);
 #endif

@@ -101,12 +101,17 @@ TEST(NativeXrCompositor, PreservesProjectedDisplayPositionsOnBothSidesOfCenter)
     }
 }
 
-TEST(NativeXrCompositor, DoesNotAddProjectionReleaseWaitLatency)
+TEST(NativeXrCompositor, SelectsZeroLatencyPreWaitFramePacingAndReleaseBarrierForMonterey)
 {
     using Mode = Babylon::Plugins::ProjectionReleaseWaitMode;
-    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, "monterey"), Mode::None);
-    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(false, "monterey"), Mode::None);
+    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, "monterey"), Mode::PreWaitFrame);
+    EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(false, "monterey"), Mode::PreWaitFrame);
     EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, "sparrow"), Mode::None);
     EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(true, ""), Mode::None);
     EXPECT_EQ(Babylon::Plugins::SelectProjectionReleaseWaitMode(false, "sparrow"), Mode::None);
+
+    EXPECT_TRUE(Babylon::Plugins::SelectEmitReleaseBarrier(true, "monterey"));
+    EXPECT_TRUE(Babylon::Plugins::SelectEmitReleaseBarrier(false, "monterey"));
+    EXPECT_TRUE(Babylon::Plugins::SelectEmitReleaseBarrier(true, "sparrow"));
+    EXPECT_FALSE(Babylon::Plugins::SelectEmitReleaseBarrier(false, "sparrow"));
 }

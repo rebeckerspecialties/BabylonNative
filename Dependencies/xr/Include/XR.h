@@ -93,6 +93,7 @@ namespace xr
         uint32_t QueueIndex{};
         uint32_t MaxTextureDimension2D{};
         bool (*WaitForSubmittedWork)(){};
+        bool (*PreWaitFrame)(){};
         bool SupportsNonSubsampledDensityMaps{};
     };
 
