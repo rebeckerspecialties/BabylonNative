@@ -292,3 +292,23 @@ Drive the independent texture decoder from monotonic playing time in that case
 only. Preserve the MediaPlayer position for audio-bearing clips and direct
 compositor surfaces. Samples cases 109/110 run a real, silent 24 fps stereo
 remux at 72 Hz; verify actual left/right source content, not just currentTime.
+
+## Quest 1 & Pico 4 Ultra handoff (2026-12-13, wgpu 31.0.1)
+
+- **Stack:** `wgpu` `48775081a` (v31.0.1 patch stack), `wgpu-native` `34452f83`, Babylon.js `93b0673995`, BabylonNative `7ffd979d` (`integration/quest-wgpu-31.0.1`), WebXR Samples `885378b`.
+- **Pico 4 Ultra `gprobe` sequence:** run `adb -s PA92Y0MGJ8170280G shell gprobe -e` before launch, attach with `gprobe -s <PACKAGE>` after the PID exists, and finish with `gprobe -d` before uninstrumented timing. Zero trace contexts or a connection reset invalidates the capture.
+- **Installed Quest 1 (`1PASH9B73E0193`) Release APKs:**
+  - AR Portal (`com.android.babylonnative.playground`): SHA-256 `e1ed20d8dadfe2ee1ccfab914adb976b0894081ab07f4e6715b0aaf89825a16a` (`:app:verifyReleasePortalApk` passed against `93b0673995`).
+  - WebXR Samples (`com.rebeckerspecialties.xrsamples`): SHA-256 `47f79b8c530aab337f2afa8d2309a31ec2dcdcd0bc55bd9dc37e35efc52dabfa` (`android/check-apk.py` passed).
+- **AR Portal (Quest 1, `2032×2245` 2-slice 4× MSAA, `fixedFoveation=1`, GT-VBAO + live reflection probe + GlowLayer + GPU particles, `ProjectionReleaseWaitMode::None`, 0 `FenceChecker` timeouts):**
+  - Phantom Oculus Go generic wand fixed (`e417171d`: `controllerMeshes` `13 → 6` with 1 Touch controller).
+  - Outside `1.8 m`: `13–15/60 FPS` (`14–16 FPS` at `1.4 m`, `Prd=107–112 ms`, `bundles=2`).
+  - Full-view `0.85 m`: `6.6 → 12–14/60 FPS` (`gpu=59–67 ms`, `js=15–18 ms`).
+  - Stepped inside `-0.6 m`: `5.2–6.0 → 12–14/60 FPS` sustained / `15–18 FPS` non-AO (`passes=2`, `gl=0`).
+  - Look-down (doorway offscreen): `10 → 20/60 FPS` (`passes=2`, `gl=0`, `Prd=82 ms`, 0 timeouts).
+- **WebXR Samples (Quest 1, `1216×1344`, single-pass multiview 4× MSAA unlocked by `5d358e8e`):**
+  - Menu: `72/72 FPS` (`App=8.3 ms`, `Stale=0`, stereo-correct laser).
+  - Tracked Input Selection 3×3 (`Fov=3`, `passes=1`): `36/72 FPS` locked (`App=22.8–23.2 ms`, `CPU&GPU=26.0–26.6 ms`, `eyeMs=20.7 ms`), up from two-pass `24–36 FPS` (`28.7–37.4 ms`). Tracked 2×2: `45–56/72 FPS` (`App=17.0–18.2 ms`).
+  - Space Warp scored benchmark: `2 shapes held 35.7 fps` (`ASW=72`, `Stale=0`), `3 shapes measured 28.9 fps`.
+  - Qualification: `test-roundtrip.py` 3/3 PASS; `test-layers.py` `[25,26,27,28,3,4,5,6,101]` 9/9 PASS; `validateDensity` (`sampleCount=4`) PASS (`240/0/240` peripheral collapse).
+- **Rejected / non-stacking experiments:** `OpenXrAdaptivePacer` (+1 frame latency `Prd=128 ms`, 5–7 FPS cliff), unconditional `WaitCurrent` (5–8 FPS), shared prepass vs separate geometry buffer (+4 passes, mismatched MSAA), unthrottled 128 px GlowLayer / 333 ms probe cadence, `getGPUFrameTimeCounter()`-only AO scheduling, `COPY_SRC` density-validation flag during timing (`+8–12 ms/frame` UBWC loss), and Quest 1 WGSL `subgroups` (unsupported on Adreno 540).
