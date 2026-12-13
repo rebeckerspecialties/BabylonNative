@@ -4248,7 +4248,7 @@ namespace Babylon::Plugins::NativeWgpu
                     else formats.Set(index++, format.ToString());
                 });
                 fields.Set("colorFormats", formats);
-                for (const char* name : {"label", "depthStencilFormat", "depthReadOnly", "stencilReadOnly", "sampleCount", "_xrViewCount"})
+                for (const char* name : {"label", "depthStencilFormat", "depthReadOnly", "stencilReadOnly", "sampleCount", "viewCount", "multiviewMask", "viewMask", "_xrViewCount"})
                 {
                     auto value = descriptor.Get(name);
                     if (!value.IsUndefined()) fields.Set(name, value);
