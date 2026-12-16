@@ -80,7 +80,7 @@ setNativeArPortalDefault("__nativeArPortalExitDelayMs", 70000);
 // Plane hit tests may include an infinite extension. Auto-placement must remain
 // inside the observed floor polygon, with only a small edge-noise allowance.
 // Intersect WebXR's -Z target ray with local-floor, then map the result to scene space.
-function portalReferenceFloorPoint(aim, floor, rightHanded, useViewerHeading) {
+function portalReferenceFloorPoint(aim, floor, rightHanded, useViewerHeading, out) {
     if (!aim || !floor || aim.emulatedPosition || floor.emulatedPosition) return null;
     var ray = aim.transform.matrix;
     var distance = ray[13] / ray[9];
@@ -92,18 +92,21 @@ function portalReferenceFloorPoint(aim, floor, rightHanded, useViewerHeading) {
     }
     var x = ray[12] - ray[8] * distance, z = ray[14] - ray[10] * distance;
     var m = floor.transform.matrix;
-    var result = new BABYLON.Vector3(x * m[0] + z * m[8] + m[12],
-        x * m[1] + z * m[9] + m[13], x * m[2] + z * m[10] + m[14]);
-    if (!rightHanded) result.z = -result.z;
-    return Number.isFinite(result.x) && Number.isFinite(result.y) && Number.isFinite(result.z) ? result : null;
+    var rx = x * m[0] + z * m[8] + m[12];
+    var ry = x * m[1] + z * m[9] + m[13];
+    var rz = x * m[2] + z * m[10] + m[14];
+    if (!rightHanded) rz = -rz;
+    if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) return null;
+    if (out) return out.set(rx, ry, rz);
+    return new BABYLON.Vector3(rx, ry, rz);
 }
 
-function portalTrackedFloorPoint(frame, ray, floor, space, rightHanded, floorSnapshot, useViewerHeading) {
+function portalTrackedFloorPoint(frame, ray, floor, space, rightHanded, floorSnapshot, useViewerHeading, out) {
     var origin = frame.getPose(floor, space);
     if (!origin || origin.emulatedPosition) return null;
     // Some native XR frame adapters reuse one pose for every getPose call.
     floorSnapshot.transform.matrix.set(origin.transform.matrix);
-    return portalReferenceFloorPoint(frame.getPose(ray, floor), floorSnapshot, rightHanded, useViewerHeading);
+    return portalReferenceFloorPoint(frame.getPose(ray, floor), floorSnapshot, rightHanded, useViewerHeading, out);
 }
 
 // A held aim can jitter, but slow continuous motion must not count as settling.
@@ -519,7 +522,7 @@ async function preparePortalStereoPasses(scene, camera, prepare, draw, manager, 
         return renderer;
     }
     function release() {
-        if (manager && manager._takePreparedProjectionRenderer === take) delete manager._takePreparedProjectionRenderer;
+        if (manager && manager._takePreparedProjectionRenderer === take) manager._takePreparedProjectionRenderer = undefined;
         for (var observer of cleanup.splice(0)) observer.remove();
         available.clear();
         for (var renderer of renderers.splice(0)) renderer.dispose();
@@ -1971,6 +1974,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
             var playspaceFloor = extras && extras.rootPortal ? createPlayspaceFloorReflectionProxy(scene, extras.rootPortal) : null;
             var doorFrameCount = 0;
             var controllerMeshCount = 0;
+            var probeRenderListDirty = false;
 
             function syncProbeRenderList() {
                 var list = worldRenderMeshes.slice();
@@ -1988,6 +1992,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     if (list.indexOf(ctrlMeshes[c]) < 0) list.push(ctrlMeshes[c]);
                 }
                 probe.renderList = list;
+                probeRenderListDirty = false;
                 return list;
             }
 
@@ -2165,7 +2170,9 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     // unless the cache is older than 8 s.
                     if (budget && budget.heavyPassThisFrame && elapsed < 8000) return;
                     lastRefreshMs = now;
-                    syncProbeRenderList();
+                    if (probeRenderListDirty || (extras && extras.doorway && doorFrameCount === 0)) {
+                        syncProbeRenderList();
+                    }
                     probe.cubeTexture._singleCubeFaceIndex = nextFace;
                     nextFace = (nextFace + 1) % 6;
                     if (hasUnbindObservable) facePending = true;
@@ -3272,36 +3279,60 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
 
         var doorway;
         var glowCullMatrix = new BABYLON.Matrix();
+        var glowCullSingleRig = [null];
+        var glowCullCachedRenderId = -1;
+        var glowCullCachedCamera = null;
+        var glowCullCachedResult = false;
         function isDoorwayInCameraView(cam) {
             if (!doorway || !doorway.left || !doorway.left.isVisible || !cam) return false;
+            var renderId = typeof scene.getRenderId === "function" ? scene.getRenderId() : -1;
+            if (renderId >= 0 && renderId === glowCullCachedRenderId && cam === glowCullCachedCamera) {
+                return glowCullCachedResult;
+            }
             var corners = doorway.left.getBoundingInfo().boundingBox.vectorsWorld;
-            if (!corners || !corners.length) return true;
-            var rigs = cam.rigCameras && cam.rigCameras.length === 2 ? cam.rigCameras : [cam];
-            for (var r = 0; r < rigs.length; r++) {
-                var rc = rigs[r];
-                rc.getViewMatrix().multiplyToRef(rc.getProjectionMatrix(), glowCullMatrix);
-                var m = glowCullMatrix.m;
-                var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, inFront = false, behind = false;
-                for (var i = 0; i < corners.length; i++) {
-                    var p = corners[i];
-                    var w = p.x * m[3] + p.y * m[7] + p.z * m[11] + m[15];
-                    if (w > 0.05) {
-                        inFront = true;
-                        var x = (p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12]) / w;
-                        var y = (p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13]) / w;
-                        if (x < minX) minX = x;
-                        if (x > maxX) maxX = x;
-                        if (y < minY) minY = y;
-                        if (y > maxY) maxY = y;
-                    } else {
-                        behind = true;
+            var result = false;
+            if (!corners || !corners.length) {
+                result = true;
+            } else {
+                var rigs;
+                if (cam.rigCameras && cam.rigCameras.length === 2) {
+                    rigs = cam.rigCameras;
+                } else {
+                    glowCullSingleRig[0] = cam;
+                    rigs = glowCullSingleRig;
+                }
+                for (var r = 0; r < rigs.length; r++) {
+                    var rc = rigs[r];
+                    rc.getViewMatrix().multiplyToRef(rc.getProjectionMatrix(), glowCullMatrix);
+                    var m = glowCullMatrix.m;
+                    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, inFront = false, behind = false;
+                    for (var i = 0; i < corners.length; i++) {
+                        var p = corners[i];
+                        var w = p.x * m[3] + p.y * m[7] + p.z * m[11] + m[15];
+                        if (w > 0.05) {
+                            inFront = true;
+                            var x = (p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12]) / w;
+                            var y = (p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13]) / w;
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        } else {
+                            behind = true;
+                        }
+                    }
+                    if (inFront && (behind || (maxX >= -1.35 && minX <= 1.35 && maxY >= -1.35 && minY <= 1.35))) {
+                        result = true;
+                        break;
                     }
                 }
-                if (inFront && (behind || (maxX >= -1.35 && minX <= 1.35 && maxY >= -1.35 && minY <= 1.35))) {
-                    return true;
-                }
             }
-            return false;
+            if (renderId >= 0) {
+                glowCullCachedRenderId = renderId;
+                glowCullCachedCamera = cam;
+                glowCullCachedResult = result;
+            }
+            return result;
         }
         function prepareDoorway() {
             if (doorway) return;
@@ -3400,6 +3431,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
         var boundedHit = { position: new BABYLON.Vector3(), floorPlaneId: null };
         var floorAim = { source: null, origin: new BABYLON.Vector3(), last: 0, since: 0 };
         var floorSnapshot = { transform: { matrix: new Float32Array(16) } };
+        var trackedFloorPointScratch = new BABYLON.Vector3();
         var sessionManager = xr.baseExperience.sessionManager;
         function aimFloorPoint(frame, raySpace, useViewerHeading) {
             if (!raySpace || !sessionManager.referenceSpace) return null;
@@ -3408,7 +3440,7 @@ function selectPortalFloorHit(results, floors, frame, referenceSpace, rightHande
                     nativeFloorPlanes, scene.useRightHandedSystem, boundedHit) : null;
             }
             return referenceFloor ? portalTrackedFloorPoint(frame, raySpace, referenceFloor, sessionManager.referenceSpace,
-                scene.useRightHandedSystem, floorSnapshot, useViewerHeading) : null;
+                scene.useRightHandedSystem, floorSnapshot, useViewerHeading, trackedFloorPointScratch) : null;
         }
         function controllerFloorPoint(frame, source) {
             return source && source.targetRayMode === "tracked-pointer" ? aimFloorPoint(frame, source.targetRaySpace, false) : null;

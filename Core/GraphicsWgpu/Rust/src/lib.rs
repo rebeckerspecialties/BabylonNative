@@ -3627,6 +3627,16 @@ mod upstream_wgpu_native {
         *ENABLED.get_or_init(|| std::env::var_os("BABYLON_NATIVE_WEBGPU_PROFILE_PIPELINE_MARKERS").is_some())
     }
 
+    fn webgpu_trace_enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var_os("BABYLON_NATIVE_WEBGPU_TRACE").is_some())
+    }
+
+    fn staging_trace_enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var_os("BABYLON_NATIVE_WEBGPU_STAGING_TRACE").is_some())
+    }
+
     fn elapsed_us(start: Instant, end: Instant) -> u128 {
         end.duration_since(start).as_micros()
     }
@@ -4719,7 +4729,7 @@ mod upstream_wgpu_native {
                 let trace_after_encode = trace_start.as_ref().map(|_| Instant::now());
                 self.staging_belt.finish();
                 let trace_after_finish = trace_start.as_ref().map(|_| Instant::now());
-                if std::env::var_os("BABYLON_NATIVE_WEBGPU_STAGING_TRACE").is_some() {
+                if staging_trace_enabled() {
                     eprintln!("NativeWebGPU staging submit: {label}");
                 }
                 self.runtime.queue.submit(Some(encoder.finish()));
@@ -4812,7 +4822,7 @@ mod upstream_wgpu_native {
                     .current_canvas_texture
                     .as_ref()
                     .or_else(|| self.offscreen_texture.as_ref());
-                if std::env::var_os("BABYLON_NATIVE_WEBGPU_TRACE").is_some() {
+                if webgpu_trace_enabled() {
                     eprintln!(
                         "NativeWebGPU trace screenshotSource: currentCanvasId={:?} hasCurrent={} hasOffscreen={} size={}x{}",
                         self.current_canvas_texture_id,
@@ -7924,7 +7934,7 @@ mod upstream_wgpu_native {
                         self.execute_encoder_command(encoder, &EncoderCommand::RenderPass { descriptor: part, commands: batch });
                         return;
                     }
-                    if std::env::var_os("BABYLON_NATIVE_WEBGPU_TRACE").is_some()
+                    if webgpu_trace_enabled()
                         && descriptor
                             .label
                             .as_deref()
@@ -8009,14 +8019,35 @@ mod upstream_wgpu_native {
                             command_labels
                         );
                     }
-                    let color_attachments: Vec<_> =
+                    let mut color_attachments_stack: [Option<wgpu::RenderPassColorAttachment<'_>>; 8] =
+                        [None, None, None, None, None, None, None, None];
+                    let mut color_attachments_heap: Vec<Option<wgpu::RenderPassColorAttachment<'_>>> =
+                        Vec::new();
+                    let color_attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>] =
                         if descriptor.color_attachments.iter().all(Option::is_none) {
-                            Vec::new()
+                            &[]
+                        } else if descriptor.color_attachments.len() <= color_attachments_stack.len()
+                        {
+                            for (dst, attachment) in color_attachments_stack
+                                .iter_mut()
+                                .zip(descriptor.color_attachments.iter())
+                            {
+                                *dst = attachment.as_ref().map(|attachment| {
+                                    wgpu::RenderPassColorAttachment {
+                                        view: &attachment.view,
+                                        depth_slice: attachment.depth_slice,
+                                        resolve_target: attachment.resolve_target.as_ref(),
+                                        ops: wgpu::Operations {
+                                            load: attachment.load,
+                                            store: attachment.store,
+                                        },
+                                    }
+                                });
+                            }
+                            &color_attachments_stack[..descriptor.color_attachments.len()]
                         } else {
-                            descriptor
-                                .color_attachments
-                                .iter()
-                                .map(|attachment| {
+                            color_attachments_heap.extend(descriptor.color_attachments.iter().map(
+                                |attachment| {
                                     attachment.as_ref().map(|attachment| {
                                         wgpu::RenderPassColorAttachment {
                                             view: &attachment.view,
@@ -8028,8 +8059,9 @@ mod upstream_wgpu_native {
                                             },
                                         }
                                     })
-                                })
-                                .collect()
+                                },
+                            ));
+                            &color_attachments_heap
                         };
                     let depth_stencil_attachment = descriptor
                         .depth_stencil_attachment

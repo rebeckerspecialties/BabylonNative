@@ -251,11 +251,14 @@ test("live reflection probe refreshes at 1-2 fps and includes door frame, exteri
     assert.ok(probe.renderList.includes(rightControllerBody), "includes dynamically added right controller mesh");
 
     // Throttled 1.5 Hz refresh (~667 ms interval): 126 frames at 60 fps (~2.1 s) trigger 3 live refreshes (total = 4)
+    // Steady-state refreshes must reuse the existing probe.renderList without reallocating when no controllers changed.
+    const stableRenderList = probe.renderList;
     for (let frame = 1; frame <= 126; frame++) {
         nowMs = 1000 + frame * (1000 / 60);
         scene.onBeforeRenderObservable.notify();
     }
     assert.equal(probe.refreshCount, 4, "1 initial + 3 throttled refreshes over ~2.1 seconds at 1.5 Hz");
+    assert.equal(probe.renderList, stableRenderList, "steady-state probe refresh reuses renderList without slicing");
     assert.ok(statuses.some(s => s.includes("hz=1.50") && s.includes("doorFrame=1") && s.includes("playspaceFloor=1") && s.includes("controllerMeshes=1")));
 
     // Disposal cleans up observers and exterior floor proxy
