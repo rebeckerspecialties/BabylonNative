@@ -317,3 +317,11 @@ test("non-finite hits and plane vertices cannot create a placement", () => {
     }
     assert.equal(findFloor(point(0, 0, 0), { floor: plane([[0, 0], [NaN, 1], [1, 0]]) }), null);
 });
+
+test("portalReferenceFloorPoint writes into a caller-supplied scratch Vector3 without allocating", () => {
+    const out = point(99, 99, 99);
+    const floor = pose(BABYLON.Matrix.Identity());
+    const hit = context.portalReferenceFloorPoint(downwardAim, floor, true, false, out);
+    assert.equal(hit, out);
+    assert.ok(out.equalsWithEpsilon(point(0, 0, -1)));
+});

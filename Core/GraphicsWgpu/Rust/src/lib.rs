@@ -217,6 +217,7 @@ pub struct BabylonWgpuFeatureInfo {
     pub max_subgroup_size: u32,
     pub timestamp_query: u32,
     pub xr_stereo_multiview: u32,
+    pub multisample_array: u32,
 }
 
 #[repr(C)]
@@ -539,6 +540,24 @@ fn log_backend_error(message: &str) {
 
 #[cfg(not(target_os = "android"))]
 fn log_backend_error(_message: &str) {}
+
+#[cfg(target_os = "android")]
+fn log_backend_info(message: &str) {
+    unsafe extern "C" {
+        fn __android_log_write(prio: i32, tag: *const c_char, text: *const c_char) -> i32;
+    }
+
+    const ANDROID_LOG_INFO: i32 = 4;
+    if let (Ok(tag), Ok(text)) = (CString::new("BabylonNative"), CString::new(message)) {
+        // SAFETY: Strings are NUL-terminated and valid for the call duration.
+        unsafe {
+            let _ = __android_log_write(ANDROID_LOG_INFO, tag.as_ptr(), text.as_ptr());
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn log_backend_info(_message: &str) {}
 
 fn set_last_error(message: &str) {
     let storage = LAST_ERROR.get_or_init(|| Mutex::new(String::new()));
@@ -1036,6 +1055,15 @@ static PRE_SUBMIT_HOOK: std::sync::atomic::AtomicPtr<c_void> =
 pub extern "C" fn babylon_wgpu_native_set_pre_submit_hook(hook: Option<extern "C" fn()>) {
     let ptr = hook.map_or(std::ptr::null_mut(), |f| f as *mut c_void);
     PRE_SUBMIT_HOOK.store(ptr, std::sync::atomic::Ordering::Release);
+    if hook.is_none() {
+        let _guard = lock_context();
+        let context = ACTIVE_CONTEXT.load(Ordering::Acquire);
+        if !context.is_null() {
+            unsafe {
+                (*context).backend.reset_openxr_release_pacer();
+            }
+        }
+    }
 }
 
 #[inline]
@@ -2029,19 +2057,187 @@ pub extern "C" fn babylon_wgpu_native_queue_wait_submitted_work() -> bool {
     })
 }
 
+const OPENXR_RELEASE_WAIT_NONE: u32 = 0;
+const OPENXR_RELEASE_WAIT_CURRENT: u32 = 1;
+const OPENXR_RELEASE_WAIT_ADAPTIVE_PACED: u32 = 2;
+const OPENXR_RELEASE_WAIT_PRE_WAIT_FRAME: u32 = 3;
+
+const OPENXR_PACER_ENTER_DRAIN_MS: f64 = 82.0;
+const OPENXR_PACER_EXIT_DRAIN_TAIL_MS: f64 = 72.0;
+const OPENXR_PACER_MIN_GPU_BOUND_WAIT_MS: f64 = 1.0;
+const OPENXR_PACER_EXIT_STREAK: u32 = 4;
+const OPENXR_PRE_WAIT_HEAVY_ENTER_MS: f64 = 42.0;
+const OPENXR_PRE_WAIT_HEAVY_EXIT_MS: f64 = 36.0;
+const OPENXR_PRE_WAIT_LIGHT_STREAK: u32 = 4;
+
+#[derive(Default)]
+pub(crate) struct OpenXrAdaptivePacer {
+    prev_submission: Option<wgpu::SubmissionIndex>,
+    prev_release_returned: Option<std::time::Instant>,
+    drain_current: bool,
+    below_exit_streak: u32,
+    in_flight: std::collections::VecDeque<(wgpu::SubmissionIndex, std::time::Instant)>,
+    last_gpu_finish: Option<std::time::Instant>,
+    heavy_queue_cap: bool,
+    light_streak: u32,
+}
+
+impl OpenXrAdaptivePacer {
+    fn reset(&mut self) {
+        self.prev_submission = None;
+        self.prev_release_returned = None;
+        self.drain_current = false;
+        self.below_exit_streak = 0;
+        self.in_flight.clear();
+        self.last_gpu_finish = None;
+        self.heavy_queue_cap = false;
+        self.light_streak = 0;
+    }
+
+    fn take_pre_wait_submission(&mut self) -> Option<(wgpu::SubmissionIndex, std::time::Instant)> {
+        let max_pending = if self.heavy_queue_cap { 0 } else { 1 };
+        if self.in_flight.len() > max_pending {
+            self.in_flight.pop_front()
+        } else {
+            None
+        }
+    }
+
+    fn record_pre_wait_completion(
+        &mut self,
+        submit_time: std::time::Instant,
+        finish_time: std::time::Instant,
+    ) {
+        let gpu_start = match self.last_gpu_finish {
+            Some(prev) if prev > submit_time => prev,
+            _ => submit_time,
+        };
+        let gpu_ms = finish_time.saturating_duration_since(gpu_start).as_secs_f64() * 1000.0;
+        self.last_gpu_finish = Some(finish_time);
+        if gpu_ms >= OPENXR_PRE_WAIT_HEAVY_ENTER_MS {
+            self.heavy_queue_cap = true;
+            self.light_streak = 0;
+        } else if gpu_ms <= OPENXR_PRE_WAIT_HEAVY_EXIT_MS {
+            self.light_streak = self.light_streak.saturating_add(1);
+            if self.light_streak >= OPENXR_PRE_WAIT_LIGHT_STREAK {
+                self.heavy_queue_cap = false;
+                self.light_streak = 0;
+            }
+        } else {
+            self.light_streak = 0;
+        }
+    }
+
+    // Checks whether a pipelined wait on the previous frame's submission crossed the
+    // FenceChecker margin and requires draining the current frame before xrEndFrame.
+    // `fence_ms` matches the Oculus FenceChecker window (from previous xrEndFrame to GPU finish).
+    // `wait_ms` is the actual host wait; if < 1 ms the GPU already finished before the CPU.
+    fn should_drain_on_pipelined_wait(&self, fence_ms: f64, wait_ms: f64) -> bool {
+        wait_ms >= OPENXR_PACER_MIN_GPU_BOUND_WAIT_MS && fence_ms >= OPENXR_PACER_ENTER_DRAIN_MS
+    }
+
+    // Decides whether to stay in synchronous drain mode after draining the current frame
+    // in response to a slow previous frame. `curr_total_ms` is the wall time from submitting
+    // the current frame until it completes on the GPU (an upper bound on its GPU time).
+    // A single-frame spike (e.g. a reflection probe face update) whose follow-up frame still
+    // completes within the exit budget is absorbed without forcing multiple drained frames;
+    // sustained close-up load keeps `drain_current` active.
+    fn record_trigger_drain(&mut self, curr_total_ms: f64) -> bool {
+        self.below_exit_streak = 0;
+        if curr_total_ms > OPENXR_PACER_EXIT_DRAIN_TAIL_MS {
+            self.drain_current = true;
+            true
+        } else {
+            self.drain_current = false;
+            false
+        }
+    }
+
+    // Evaluates a synchronous drain wait on the current frame's submission.
+    // `tail_ms` is the remaining GPU time after CPU frame encoding finished.
+    // Returns true when hysteresis completes and the pacer returns to 1-in-flight pipelining.
+    fn record_drained_wait(&mut self, tail_ms: f64) -> bool {
+        if tail_ms <= OPENXR_PACER_EXIT_DRAIN_TAIL_MS {
+            self.below_exit_streak = self.below_exit_streak.saturating_add(1);
+            if self.below_exit_streak >= OPENXR_PACER_EXIT_STREAK {
+                self.drain_current = false;
+                self.below_exit_streak = 0;
+                return true;
+            }
+        } else {
+            self.below_exit_streak = 0;
+        }
+        false
+    }
+}
+
+fn poll_openxr_submission(device: &wgpu::Device, index: wgpu::SubmissionIndex) -> bool {
+    // Polling can run callbacks. Never poll while holding the global active-context mutex.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        device.poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: None,
+        })
+    })) {
+        Ok(Ok(_)) => true,
+        Ok(Err(error)) => {
+            set_last_error(&format!("Waiting for OpenXR image release: {error}"));
+            false
+        }
+        Err(payload) => {
+            set_last_error(&format!(
+                "Waiting for OpenXR image release: {}",
+                panic_payload_to_string(payload.as_ref())
+            ));
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn babylon_wgpu_native_wait_previous_openxr_frame() -> bool {
+    loop {
+        let pending = run_with_active_backend(
+            "NativeXR.waitPreviousOpenXrFrame",
+            None,
+            |backend| {
+                let next = backend.openxr_pacer_mut().take_pre_wait_submission();
+                Ok(next.map(|(index, submit_time)| (backend.release_device(), index, submit_time)))
+            },
+        );
+        let Some((device, index, submit_time)) = pending else {
+            return true;
+        };
+        if !poll_openxr_submission(&device, index) {
+            return false;
+        }
+        let finish_time = std::time::Instant::now();
+        run_with_active_backend(
+            "NativeXR.recordPreWaitCompletion",
+            (),
+            |backend| {
+                backend
+                    .openxr_pacer_mut()
+                    .record_pre_wait_completion(submit_time, finish_time);
+                Ok(())
+            },
+        );
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn babylon_wgpu_native_prepare_openxr_textures_for_release(
     texture_ids: *const u64,
     count: usize,
 ) -> bool {
-    babylon_wgpu_native_finish_openxr_images(texture_ids, count, false, false)
+    babylon_wgpu_native_finish_openxr_images(texture_ids, count, OPENXR_RELEASE_WAIT_NONE, false)
 }
 
 #[no_mangle]
 pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
     texture_ids: *const u64,
     count: usize,
-    wait_for_completion: bool,
+    wait_mode: u32,
     emit_release_barrier: bool,
 ) -> bool {
     if count == 0 {
@@ -2050,7 +2246,19 @@ pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
     enum Release {
         Failed,
         Submitted,
-        Wait(wgpu::Device, wgpu::SubmissionIndex),
+        WaitCurrent(wgpu::Device, wgpu::SubmissionIndex),
+        AdaptiveDrain {
+            device: wgpu::Device,
+            curr: wgpu::SubmissionIndex,
+            submit_time: std::time::Instant,
+        },
+        AdaptivePipelined {
+            device: wgpu::Device,
+            prev: Option<wgpu::SubmissionIndex>,
+            prev_return: Option<std::time::Instant>,
+            curr: wgpu::SubmissionIndex,
+            submit_time: std::time::Instant,
+        },
     }
     let ticket = run_with_active_backend(
         "NativeXR.prepareOpenXRTexturesForRelease",
@@ -2061,30 +2269,154 @@ pub extern "C" fn babylon_wgpu_native_finish_openxr_images(
             }
             let ids = unsafe { std::slice::from_raw_parts(texture_ids, count) };
             let submitted = backend.prepare_openxr_textures_for_release(ids, emit_release_barrier)?;
-            Ok(match submitted {
-                Some(index) if wait_for_completion => Release::Wait(backend.release_device(), index),
-                _ => Release::Submitted,
-            })
+            let Some(index) = submitted else {
+                return Ok(Release::Submitted);
+            };
+            let submit_time = std::time::Instant::now();
+            match wait_mode {
+                OPENXR_RELEASE_WAIT_CURRENT => {
+                    backend.openxr_pacer_mut().reset();
+                    Ok(Release::WaitCurrent(backend.release_device(), index))
+                }
+                OPENXR_RELEASE_WAIT_ADAPTIVE_PACED => {
+                    let device = backend.release_device();
+                    let pacer = backend.openxr_pacer_mut();
+                    if pacer.drain_current {
+                        pacer.prev_submission = None;
+                        pacer.prev_release_returned = None;
+                        Ok(Release::AdaptiveDrain {
+                            device,
+                            curr: index,
+                            submit_time,
+                        })
+                    } else {
+                        let prev = pacer.prev_submission.take();
+                        let prev_return = pacer.prev_release_returned.take();
+                        Ok(Release::AdaptivePipelined {
+                            device,
+                            prev,
+                            prev_return,
+                            curr: index,
+                            submit_time,
+                        })
+                    }
+                }
+                OPENXR_RELEASE_WAIT_PRE_WAIT_FRAME => {
+                    let pacer = backend.openxr_pacer_mut();
+                    pacer.prev_submission = None;
+                    pacer.prev_release_returned = None;
+                    pacer.drain_current = false;
+                    pacer.below_exit_streak = 0;
+                    pacer.in_flight.push_back((index, submit_time));
+                    Ok(Release::Submitted)
+                }
+                _ => {
+                    backend.openxr_pacer_mut().reset();
+                    Ok(Release::Submitted)
+                }
+            }
         },
     );
     match ticket {
         Release::Failed => false,
         Release::Submitted => true,
-        Release::Wait(device, index) => {
-            // Polling can run callbacks. Never poll while holding the global active-context mutex.
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(wgpu::PollType::Wait {
-                submission_index: Some(index), timeout: None,
-            }))) {
-                Ok(Ok(_)) => true,
-                Ok(Err(error)) => {
-                    set_last_error(&format!("Waiting for OpenXR image release: {error}"));
-                    false
-                }
-                Err(payload) => {
-                    set_last_error(&format!("Waiting for OpenXR image release: {}", panic_payload_to_string(payload.as_ref())));
-                    false
-                }
+        Release::WaitCurrent(device, index) => poll_openxr_submission(&device, index),
+        Release::AdaptiveDrain {
+            device,
+            curr,
+            submit_time,
+        } => {
+            if !poll_openxr_submission(&device, curr) {
+                return false;
             }
+            let done = std::time::Instant::now();
+            let tail_ms = done.saturating_duration_since(submit_time).as_secs_f64() * 1000.0;
+            let exited = run_with_active_backend(
+                "NativeXR.adaptivePacerUpdate",
+                false,
+                |backend| Ok(backend.openxr_pacer_mut().record_drained_wait(tail_ms)),
+            );
+            if exited {
+                log_backend_info(&format!(
+                    "OpenXR adaptive release pacing: returning to pipelined (tail={tail_ms:.1}ms)"
+                ));
+            }
+            true
+        }
+        Release::AdaptivePipelined {
+            device,
+            prev,
+            prev_return,
+            curr,
+            submit_time,
+        } => {
+            let Some(prev_sub) = prev else {
+                let now = std::time::Instant::now();
+                let _ = run_with_active_backend(
+                    "NativeXR.adaptivePacerUpdate",
+                    (),
+                    |backend| {
+                        let pacer = backend.openxr_pacer_mut();
+                        pacer.prev_submission = Some(curr);
+                        pacer.prev_release_returned = Some(now);
+                        Ok(())
+                    },
+                );
+                return true;
+            };
+            let wait_start = std::time::Instant::now();
+            if !poll_openxr_submission(&device, prev_sub) {
+                return false;
+            }
+            let wait_done = std::time::Instant::now();
+            let wait_ms = wait_done.saturating_duration_since(wait_start).as_secs_f64() * 1000.0;
+            let fence_ms = prev_return.map_or(wait_ms, |t| {
+                wait_done.saturating_duration_since(t).as_secs_f64() * 1000.0
+            });
+            let trigger_drain = run_with_active_backend(
+                "NativeXR.adaptivePacerUpdate",
+                false,
+                |backend| Ok(backend.openxr_pacer_mut().should_drain_on_pipelined_wait(fence_ms, wait_ms)),
+            );
+            if trigger_drain {
+                if !poll_openxr_submission(&device, curr) {
+                    return false;
+                }
+                let drain_done = std::time::Instant::now();
+                let curr_tail_ms = drain_done.saturating_duration_since(wait_done).as_secs_f64() * 1000.0;
+                let curr_total_ms = drain_done.saturating_duration_since(submit_time).as_secs_f64() * 1000.0;
+                let entered_drain = run_with_active_backend(
+                    "NativeXR.adaptivePacerUpdate",
+                    true,
+                    |backend| {
+                        let pacer = backend.openxr_pacer_mut();
+                        pacer.prev_submission = None;
+                        pacer.prev_release_returned = None;
+                        Ok(pacer.record_trigger_drain(curr_total_ms))
+                    },
+                );
+                if entered_drain {
+                    log_backend_info(&format!(
+                        "OpenXR adaptive release pacing: entering drain (prevFence={fence_ms:.1}ms wait={wait_ms:.1}ms currTotal={curr_total_ms:.1}ms currTail={curr_tail_ms:.1}ms)"
+                    ));
+                } else {
+                    log_backend_info(&format!(
+                        "OpenXR adaptive release pacing: absorbed transient spike (prevFence={fence_ms:.1}ms wait={wait_ms:.1}ms currTotal={curr_total_ms:.1}ms currTail={curr_tail_ms:.1}ms)"
+                    ));
+                }
+            } else {
+                let _ = run_with_active_backend(
+                    "NativeXR.adaptivePacerUpdate",
+                    (),
+                    |backend| {
+                        let pacer = backend.openxr_pacer_mut();
+                        pacer.prev_submission = Some(curr);
+                        pacer.prev_release_returned = Some(wait_done);
+                        Ok(())
+                    },
+                );
+            }
+            true
         }
     }
 }
@@ -2543,6 +2875,25 @@ pub extern "C" fn babylon_wgpu_get_info(
 }
 
 #[no_mangle]
+pub extern "C" fn babylon_wgpu_get_active_info(output_info: *mut BabylonWgpuInfo) -> bool {
+    if output_info.is_null() {
+        return false;
+    }
+
+    let _guard = lock_context();
+    let context = ACTIVE_CONTEXT.load(Ordering::Acquire);
+    if context.is_null() {
+        set_last_error("WGPU info requested before backend context creation.");
+        return false;
+    }
+
+    let context_ref = unsafe { &*context };
+    let output_info_ref = unsafe { &mut *output_info };
+    *output_info_ref = context_ref.info;
+    true
+}
+
+#[no_mangle]
 pub extern "C" fn babylon_wgpu_get_feature_info(output_info: *mut BabylonWgpuFeatureInfo) -> bool {
     if output_info.is_null() {
         return false;
@@ -2679,6 +3030,7 @@ mod upstream_wgpu_native {
             timestamp_query: (features.contains(wgpu::Features::TIMESTAMP_QUERY)
                 && timestamp_period_ns == 1.0) as u32,
             xr_stereo_multiview: features.contains(wgpu::Features::MULTIVIEW) as u32,
+            multisample_array: features.contains(wgpu::Features::MULTISAMPLE_ARRAY) as u32,
         }
     }
 
@@ -2790,6 +3142,7 @@ mod upstream_wgpu_native {
         pending_buffer_writes: Vec<PendingBufferWrite>,
         free_buffer_write_data: Vec<Vec<u8>>,
         free_external_image_upload_data: Vec<Vec<u8>>,
+        openxr_pacer: crate::OpenXrAdaptivePacer,
     }
 
     pub struct ScreenshotData {
@@ -2941,6 +3294,7 @@ mod upstream_wgpu_native {
 
     struct ShaderModuleResource {
         module: wgpu::ShaderModule,
+        uses_view_instancing: bool,
     }
 
     struct BindGroupLayoutResource {
@@ -3271,6 +3625,16 @@ mod upstream_wgpu_native {
     fn profile_pipeline_markers_enabled() -> bool {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         *ENABLED.get_or_init(|| std::env::var_os("BABYLON_NATIVE_WEBGPU_PROFILE_PIPELINE_MARKERS").is_some())
+    }
+
+    fn webgpu_trace_enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var_os("BABYLON_NATIVE_WEBGPU_TRACE").is_some())
+    }
+
+    fn staging_trace_enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var_os("BABYLON_NATIVE_WEBGPU_STAGING_TRACE").is_some())
     }
 
     fn elapsed_us(start: Instant, end: Instant) -> u128 {
@@ -4255,6 +4619,7 @@ mod upstream_wgpu_native {
                 pending_buffer_writes: Vec::new(),
                 free_buffer_write_data: Vec::new(),
                 free_external_image_upload_data: Vec::new(),
+                openxr_pacer: crate::OpenXrAdaptivePacer::default(),
             })
         }
 
@@ -4364,7 +4729,7 @@ mod upstream_wgpu_native {
                 let trace_after_encode = trace_start.as_ref().map(|_| Instant::now());
                 self.staging_belt.finish();
                 let trace_after_finish = trace_start.as_ref().map(|_| Instant::now());
-                if std::env::var_os("BABYLON_NATIVE_WEBGPU_STAGING_TRACE").is_some() {
+                if staging_trace_enabled() {
                     eprintln!("NativeWebGPU staging submit: {label}");
                 }
                 self.runtime.queue.submit(Some(encoder.finish()));
@@ -4457,7 +4822,7 @@ mod upstream_wgpu_native {
                     .current_canvas_texture
                     .as_ref()
                     .or_else(|| self.offscreen_texture.as_ref());
-                if std::env::var_os("BABYLON_NATIVE_WEBGPU_TRACE").is_some() {
+                if webgpu_trace_enabled() {
                     eprintln!(
                         "NativeWebGPU trace screenshotSource: currentCanvasId={:?} hasCurrent={} hasOffscreen={} size={}x{}",
                         self.current_canvas_texture_id,
@@ -5728,6 +6093,8 @@ mod upstream_wgpu_native {
         }
 
         pub fn create_shader_module(&mut self, code: &str) -> Result<u64, String> {
+            let uses_view_instancing =
+                code.contains("view_instancing") || code.contains("@builtin(view_index)");
             let module = self
                 .runtime
                 .device
@@ -5736,9 +6103,13 @@ mod upstream_wgpu_native {
                     source: wgpu::ShaderSource::Wgsl(code.into()),
                 });
             let id = self.resources.next();
-            self.resources
-                .shader_modules
-                .insert(id, ShaderModuleResource { module });
+            self.resources.shader_modules.insert(
+                id,
+                ShaderModuleResource {
+                    module,
+                    uses_view_instancing,
+                },
+            );
             if profile_pipeline_markers_enabled() {
                 eprintln!("NativeWebGPU shader-profile: id={id} code={}", serde_json::to_string(code).unwrap());
             }
@@ -5928,7 +6299,7 @@ mod upstream_wgpu_native {
 
         fn prepare_render_pipeline(&self, descriptor_json: &str) -> Result<PipelineBuild, String> {
             let descriptor = parse_json(descriptor_json)?;
-            let multiview_mask = xr_view_mask(&descriptor, &self.runtime.device)?;
+            let mut multiview_mask = xr_view_mask(&descriptor, &self.runtime.device)?;
             let layout = descriptor.get("layout").and_then(native_id).and_then(|id| {
                 self.resources
                     .pipeline_layouts
@@ -5943,12 +6314,19 @@ mod upstream_wgpu_native {
                 .get("module")
                 .and_then(native_id)
                 .ok_or_else(|| "GPUVertexState missing shader module".to_string())?;
-            let vertex_module = self
+            let vertex_module_res = self
                 .resources
                 .shader_modules
                 .get(&vertex_module_id)
                 .ok_or_else(|| format!("GPUShaderModule {vertex_module_id} was not found"))?;
-            let vertex_module = vertex_module.module.clone();
+            if multiview_mask.is_none()
+                && vertex_module_res.uses_view_instancing
+                && self.runtime.device.features().contains(wgpu::Features::MULTIVIEW)
+                && self.runtime.device.limits().max_multiview_view_count >= 2
+            {
+                multiview_mask = std::num::NonZeroU32::new(0b11);
+            }
+            let vertex_module = vertex_module_res.module.clone();
             let vertex_entry = json_str(vertex, "entryPoint").unwrap_or("main").to_owned();
 
             let mut attribute_storage: Vec<Vec<wgpu::VertexAttribute>> = Vec::new();
@@ -6559,8 +6937,7 @@ mod upstream_wgpu_native {
             let ([Some(c)], Some(d)) = (descriptor.color_attachments.as_mut_slice(), descriptor.depth_stencil_attachment.as_mut()) else {
                 return false;
             };
-            if descriptor.multiview_mask.is_some()
-                || color.texture.sample_count() <= 1
+            if color.texture.sample_count() <= 1
                 || depth.texture.sample_count() != color.texture.sample_count()
                 || c.view.texture() != &color.texture
                 || d.view.texture() != &depth.texture
@@ -7557,7 +7934,7 @@ mod upstream_wgpu_native {
                         self.execute_encoder_command(encoder, &EncoderCommand::RenderPass { descriptor: part, commands: batch });
                         return;
                     }
-                    if std::env::var_os("BABYLON_NATIVE_WEBGPU_TRACE").is_some()
+                    if webgpu_trace_enabled()
                         && descriptor
                             .label
                             .as_deref()
@@ -7642,14 +8019,35 @@ mod upstream_wgpu_native {
                             command_labels
                         );
                     }
-                    let color_attachments: Vec<_> =
+                    let mut color_attachments_stack: [Option<wgpu::RenderPassColorAttachment<'_>>; 8] =
+                        [None, None, None, None, None, None, None, None];
+                    let mut color_attachments_heap: Vec<Option<wgpu::RenderPassColorAttachment<'_>>> =
+                        Vec::new();
+                    let color_attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>] =
                         if descriptor.color_attachments.iter().all(Option::is_none) {
-                            Vec::new()
+                            &[]
+                        } else if descriptor.color_attachments.len() <= color_attachments_stack.len()
+                        {
+                            for (dst, attachment) in color_attachments_stack
+                                .iter_mut()
+                                .zip(descriptor.color_attachments.iter())
+                            {
+                                *dst = attachment.as_ref().map(|attachment| {
+                                    wgpu::RenderPassColorAttachment {
+                                        view: &attachment.view,
+                                        depth_slice: attachment.depth_slice,
+                                        resolve_target: attachment.resolve_target.as_ref(),
+                                        ops: wgpu::Operations {
+                                            load: attachment.load,
+                                            store: attachment.store,
+                                        },
+                                    }
+                                });
+                            }
+                            &color_attachments_stack[..descriptor.color_attachments.len()]
                         } else {
-                            descriptor
-                                .color_attachments
-                                .iter()
-                                .map(|attachment| {
+                            color_attachments_heap.extend(descriptor.color_attachments.iter().map(
+                                |attachment| {
                                     attachment.as_ref().map(|attachment| {
                                         wgpu::RenderPassColorAttachment {
                                             view: &attachment.view,
@@ -7661,8 +8059,9 @@ mod upstream_wgpu_native {
                                             },
                                         }
                                     })
-                                })
-                                .collect()
+                                },
+                            ));
+                            &color_attachments_heap
                         };
                     let depth_stencil_attachment = descriptor
                         .depth_stencil_attachment
@@ -8051,6 +8450,14 @@ mod upstream_wgpu_native {
 
         pub(super) fn release_device(&self) -> wgpu::Device {
             self.runtime.device.clone()
+        }
+
+        pub(super) fn openxr_pacer_mut(&mut self) -> &mut crate::OpenXrAdaptivePacer {
+            &mut self.openxr_pacer
+        }
+
+        pub(super) fn reset_openxr_release_pacer(&mut self) {
+            self.openxr_pacer.reset();
         }
 
         pub fn prepare_openxr_textures_for_release(
@@ -10985,6 +11392,9 @@ mod upstream_wgpu_native {
             if limits.max_multiview_view_count >= 2 {
                 required_features |= supported_features & wgpu::Features::MULTIVIEW;
             }
+            if supported_features.contains(wgpu::Features::MULTISAMPLE_ARRAY) {
+                required_features |= wgpu::Features::MULTISAMPLE_ARRAY;
+            }
             if supported_features.contains(wgpu::Features::EXTERNAL_TEXTURE) {
                 required_features |= wgpu::Features::EXTERNAL_TEXTURE;
             }
@@ -11256,6 +11666,31 @@ mod upstream_wgpu_native {
             }
             ctx.command_encoder_finish(enc).unwrap();
             assert!(!ctx.discard_resolved_msaa(enc, color, depth, resolve));
+
+            // Multiview 2-layer MSAA passes resolving into a 2-layer target also discard private MSAA attachments.
+            if ctx.runtime.device.features().contains(wgpu::Features::MULTIVIEW | wgpu::Features::MULTISAMPLE_ARRAY) {
+                let mut array_image = |format, samples| ctx.create_texture(&serde_json::json!({
+                    "size":{"width":16,"height":16,"depthOrArrayLayers":2},"format":format,"sampleCount":samples,"usage":16
+                }).to_string()).unwrap();
+                let mv_color = array_image("rgba8unorm", 4);
+                let mv_depth = array_image("depth24plus-stencil8", 4);
+                let mv_resolve = array_image("rgba8unorm", 1);
+                let mv_view_desc = r#"{"dimension":"2d-array","baseArrayLayer":0,"arrayLayerCount":2}"#;
+                let mv_cv = ctx.create_texture_view(mv_color, mv_view_desc).unwrap();
+                let mv_dv = ctx.create_texture_view(mv_depth, mv_view_desc).unwrap();
+                let mv_rv = ctx.create_texture_view(mv_resolve, mv_view_desc).unwrap();
+                let mv_enc = ctx.create_command_encoder().unwrap();
+                for load in ["load", "clear"] {
+                    let desc = serde_json::json!({"viewCount":2,"colorAttachments":[{"view":{"$nativeId":mv_cv},"resolveTarget":{"$nativeId":mv_rv},
+                        "loadOp":load,"storeOp":"store","clearValue":[0.0,0.0,0.0,1.0]}],"depthStencilAttachment":{
+                        "view":{"$nativeId":mv_dv},"depthLoadOp":"clear","depthStoreOp":"store","depthClearValue":1.0,
+                        "stencilLoadOp":"clear","stencilStoreOp":"store","stencilClearValue":0}});
+                    let pass = ctx.command_encoder_begin_render_pass(mv_enc, &desc.to_string()).unwrap();
+                    ctx.render_pass_end(pass).unwrap();
+                    assert_eq!(ctx.discard_resolved_msaa(mv_enc, mv_color, mv_depth, mv_resolve), load == "clear");
+                }
+                ctx.command_encoder_finish(mv_enc).unwrap();
+            }
         }
 
         #[test]
@@ -11299,6 +11734,145 @@ mod upstream_wgpu_native {
             assert!(context.resources.textures[&right].xr_release == super::XrReleaseState::Initialized);
             assert_eq!(context.read_texture_pixel_rgba(left, 0, 0).unwrap(), [0; 4]);
             assert_eq!(context.read_texture_pixel_rgba(right, 0, 0).unwrap(), [30, 20, 10, 255]);
+        }
+
+        #[test]
+        #[ignore = "requires a native GPU adapter; run explicitly on device"]
+        fn multiview_msaa_array_resolves_distinct_eyes() {
+            let mut context = super::InteropBackendContext::create(super::LocalBootstrapConfig {
+                width: 16, height: 16, surface_layer: std::ptr::null_mut(), prefer_low_power: false, hdr10: false,
+            }).unwrap();
+            let features = context.runtime.device.features();
+            assert!(
+                features.contains(wgpu::Features::MULTISAMPLE_ARRAY),
+                "expected MULTISAMPLE_ARRAY enabled on Metal/Vulkan adapter"
+            );
+            if !features.contains(wgpu::Features::MULTIVIEW) {
+                return;
+            }
+            // Match Babylon.js WebGPUTextureManager.createMSAATexture (RenderAttachment | TextureBinding = 20)
+            let msaa_color = context.create_texture(
+                r#"{"size":{"width":8,"height":8,"depthOrArrayLayers":2},"format":"rgba8unorm","sampleCount":4,"usage":20}"#
+            ).unwrap();
+            let msaa_depth = context.create_texture(
+                r#"{"size":{"width":8,"height":8,"depthOrArrayLayers":2},"format":"depth24plus-stencil8","sampleCount":4,"usage":20}"#
+            ).unwrap();
+            let resolve_color = context.create_texture(
+                r#"{"size":{"width":8,"height":8,"depthOrArrayLayers":2},"format":"rgba8unorm","sampleCount":1,"usage":17}"#
+            ).unwrap();
+            let array_view_desc = r#"{"dimension":"2d-array","baseArrayLayer":0,"arrayLayerCount":2}"#;
+            let msaa_color_view = context.create_texture_view(msaa_color, array_view_desc).unwrap();
+            let msaa_depth_view = context.create_texture_view(msaa_depth, array_view_desc).unwrap();
+            let resolve_color_view = context.create_texture_view(resolve_color, array_view_desc).unwrap();
+
+            let shader = context.create_shader_module(r#"
+                struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) eye: u32 };
+                @vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(view_index) eye: u32) -> VsOut {
+                    var p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+                    return VsOut(vec4<f32>(p[vid], 0.5, 1.0), eye);
+                }
+                @fragment fn fs(in: VsOut) -> @location(0) vec4<f32> {
+                    return select(vec4<f32>(1.0, 0.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 1.0, 1.0), in.eye != 0u);
+                }
+            "#).unwrap();
+            let pipeline_desc = serde_json::json!({
+                "layout": "auto",
+                "vertex": { "module": { "$nativeId": shader }, "entryPoint": "vs" },
+                "fragment": {
+                    "module": { "$nativeId": shader },
+                    "entryPoint": "fs",
+                    "targets": [{ "format": "rgba8unorm" }]
+                },
+                "depthStencil": { "format": "depth24plus-stencil8", "depthWriteEnabled": true, "depthCompare": "always" },
+                "multisample": { "count": 4 },
+                "multiviewMask": 3
+            });
+            let pipeline = context.create_render_pipeline(&pipeline_desc.to_string()).unwrap();
+
+            let enc = context.create_command_encoder().unwrap();
+            let pass_desc = serde_json::json!({
+                "colorAttachments": [{
+                    "view": { "$nativeId": msaa_color_view },
+                    "resolveTarget": { "$nativeId": resolve_color_view },
+                    "loadOp": "clear",
+                    "storeOp": "discard",
+                    "clearValue": { "r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0 }
+                }],
+                "depthStencilAttachment": {
+                    "view": { "$nativeId": msaa_depth_view },
+                    "depthLoadOp": "clear",
+                    "depthStoreOp": "discard",
+                    "depthClearValue": 1.0,
+                    "stencilLoadOp": "clear",
+                    "stencilStoreOp": "discard",
+                    "stencilClearValue": 0
+                },
+                "multiviewMask": 3
+            });
+            let pass = context.command_encoder_begin_render_pass(enc, &pass_desc.to_string()).unwrap();
+            context.render_pass_set_pipeline(pass, pipeline).unwrap();
+            context.render_pass_push_command(pass, super::RenderPassCommand::Draw {
+                vertices: 0..3, instances: 0..1,
+            }).unwrap();
+            context.render_pass_end(pass).unwrap();
+            let cmd = context.command_encoder_finish(enc).unwrap();
+            context.queue_submit(&[cmd]).unwrap();
+
+            // Read back eye 0 and eye 1 from the 2-layer resolve texture
+            let read_layer = |ctx: &super::InteropBackendContext, layer: u32| -> [u8; 4] {
+                let buf = ctx.runtime.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("mv_msaa_readback"),
+                    size: 256,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let mut encoder = ctx.runtime.device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &ctx.resources.textures[&resolve_color].texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 4, y: 4, z: layer },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buf,
+                        layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(1) },
+                    },
+                    wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                );
+                let idx = ctx.runtime.queue.submit([encoder.finish()]);
+                let slice = buf.slice(..4);
+                slice.map_async(wgpu::MapMode::Read, |_| {});
+                ctx.runtime.device.poll(wgpu::PollType::Wait { submission_index: idx, timeout: Some(std::time::Duration::from_secs(5)) }).unwrap();
+                let data = slice.get_mapped_range().unwrap();
+                [data[0], data[1], data[2], data[3]]
+            };
+            assert_eq!(read_layer(&context, 0), [255, 0, 0, 255], "eye 0 should resolve to red");
+            assert_eq!(read_layer(&context, 1), [0, 0, 255, 255], "eye 1 should resolve to blue");
+
+            // Also verify executing a multiview GPURenderBundle (viewCount=2) inside a multiview MSAA pass
+            // resolves both eyes cleanly without validation errors.
+            let bundle_desc = serde_json::json!({
+                "colorFormats": ["rgba8unorm"],
+                "depthStencilFormat": "depth24plus-stencil8",
+                "sampleCount": 4,
+                "viewCount": 2
+            });
+            let bundle_enc = context.create_bundle_encoder(&bundle_desc.to_string()).unwrap();
+            context.render_pass_set_pipeline(bundle_enc, pipeline).unwrap();
+            context.render_pass_push_command(bundle_enc, super::RenderPassCommand::Draw {
+                vertices: 0..3, instances: 0..1,
+            }).unwrap();
+            let bundle = context.finish_bundle(bundle_enc, "mv_msaa_bundle").unwrap();
+
+            let enc2 = context.create_command_encoder().unwrap();
+            let pass2 = context.command_encoder_begin_render_pass(enc2, &pass_desc.to_string()).unwrap();
+            assert_eq!(context.execute_bundles(pass2, &[bundle]).unwrap(), 1);
+            context.render_pass_end(pass2).unwrap();
+            let cmd2 = context.command_encoder_finish(enc2).unwrap();
+            context.queue_submit(&[cmd2]).unwrap();
+            assert_eq!(read_layer(&context, 0), [255, 0, 0, 255], "bundle eye 0 should resolve to red");
+            assert_eq!(read_layer(&context, 1), [0, 0, 255, 255], "bundle eye 1 should resolve to blue");
         }
 
         #[test]
@@ -11711,6 +12285,60 @@ mod upstream_wgpu_native {
                 assert_eq!(format.block_dimensions(), dimensions, "{name}");
                 assert_eq!(format.block_copy_size(None), Some(bytes), "{name}");
             }
+        }
+
+        #[test]
+        fn openxr_adaptive_pacer_stays_pipelined_at_normal_gpu_load_and_drains_closeup() {
+            let mut pacer = crate::OpenXrAdaptivePacer::default();
+            assert!(!pacer.drain_current);
+
+            // Normal ~1.8 m Quest 1 AR load (~63 ms GPU, ~15 ms host wait) stays 1-in-flight pipelined.
+            for _ in 0..10 {
+                assert!(!pacer.should_drain_on_pipelined_wait(63.0, 15.0));
+                assert!(!pacer.drain_current);
+            }
+
+            // A CPU-bound stall (wait < 1 ms) must not falsely trigger GPU drain mode.
+            assert!(!pacer.should_drain_on_pipelined_wait(95.0, 0.2));
+            assert!(!pacer.drain_current);
+
+            // A single-frame spike (e.g. ReflectionProbe face update) triggers an immediate drain
+            // of the follow-up frame, but stays pipelined when the follow-up completes within budget.
+            assert!(pacer.should_drain_on_pipelined_wait(87.7, 39.7));
+            assert!(!pacer.record_trigger_drain(66.4));
+            assert!(!pacer.drain_current);
+
+            // Sustained close-up load keeps the follow-up frame above the exit budget -> enters drain.
+            assert!(pacer.should_drain_on_pipelined_wait(84.0, 32.0));
+            assert!(pacer.record_trigger_drain(92.0));
+            assert!(pacer.drain_current);
+
+            // Heavy close-up frames stay drained.
+            assert!(!pacer.record_drained_wait(92.0));
+            assert!(pacer.drain_current);
+
+            // Stepping back to normal ~65 ms load requires 4 consecutive frames (hysteresis) to return to pipelined.
+            assert!(!pacer.record_drained_wait(65.0));
+            assert!(!pacer.record_drained_wait(64.0));
+            assert!(!pacer.record_drained_wait(66.0));
+            assert!(pacer.drain_current);
+            // A single spike resets the exit streak.
+            assert!(!pacer.record_drained_wait(78.0));
+            assert!(pacer.drain_current);
+
+            for _ in 0..3 {
+                assert!(!pacer.record_drained_wait(62.0));
+                assert!(pacer.drain_current);
+            }
+            assert!(pacer.record_drained_wait(62.0));
+            assert!(!pacer.drain_current);
+
+            // Session teardown resets drain state cleanly.
+            assert!(pacer.should_drain_on_pipelined_wait(86.0, 34.0));
+            assert!(pacer.record_trigger_drain(98.0));
+            assert!(pacer.drain_current);
+            pacer.reset();
+            assert!(!pacer.drain_current);
         }
     }
 }

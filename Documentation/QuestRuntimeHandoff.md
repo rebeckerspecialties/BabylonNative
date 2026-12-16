@@ -3,7 +3,18 @@
 Start with this file, not the historical timing logs. The renderer is wgpu/Vulkan. Do not enable GLES, a
 second graphics device, driver tracing, or camera diagnostics that restart the compositor.
 
-## Pico and Quest shared-engine retest
+## Current Unified `wgpu 31.0.1` Integration Stack (2026-12-15)
+
+- **Stack pins:**
+  - `rebeckerspecialties/wgpu#24`: `48775081ae9b2ce140315016c477bd5d7adf39a1` (`wgpu 31.0.1`)
+  - `rebeckerspecialties/wgpu-native`: `34452f836d3b802e49f25d9af54ef3237ae9323f`
+  - `rebeckerspecialties/Babylon.js#20` (`integration/android-xr-wgpu-31.0.1`): `7427f6dfe1ca9dbad05f58d5d58722ce14033904` — rebased on upstream `master` `4451992a1a` (which already contains merged #19389, #19390, #19391, #19393, #19394, #19397) and carrying open upstream PRs #19376, #19377, #19392, #19409–#19411, plus Wave 2 V8 shape-stability PRs #19414 (`UniformBuffer`, 1.58×), #19415 (`Mesh`/`Node` internal storage + thin-instance dicts, 1.64×), and #19416 (`WebGPUDrawContext`/`MaterialContext`/`WebGPUDataBuffer`, 2.19×).
+  - `rebeckerspecialties/BabylonNative#97` (`integration/quest-wgpu-31.0.1`): unifies discrete PRs #86–#89, #91–#96, and #98 (`OnceLock` env caching for `BABYLON_NATIVE_WEBGPU_TRACE` / `STAGING_TRACE` removing ~5.73% `getenv` overhead on Quest 1, stack-allocated pass color attachments, and AR Portal JS churn fixes).
+  - `rebeckerspecialties/babylonnative-webxr-samples#14` (`integration/quest-wgpu-31.0.1`): unifies #13 + #15 (per-frame launcher/spatial/grip/trackedInput/composition V8 & GC fixes) and pins `third_party/BabylonNative` to `#97`.
+  - `rebeckerspecialties/webapp#1373` (`integration/quest-wgpu-31.0.1`): pins all three CI-built APKs (`factotum-android-xr`, `quest-portal`, `quest-samples`) to the stack above and incorporates Factotum quick wins (`rebeckerspecialties/webapp#1375`).
+- **Next physical-device retest:** rebuild the three CI APKs from `#1373` and re-measure Quest 1 (Factotum FTUX March 2024 & react-native playback, AR Portal settled + pan, Samples menu + Input Selection) and Pico 4 Ultra (`gprobe` + head-sweep pacing) to validate the Wave 2 native + JS + Babylon.js uplift end-to-end.
+
+## Pico and Quest shared-engine retest (historical 9.38.1 baseline & device rules)
 
 - The integrated Vulkan extent policy selects 2560x2560 only when neither
   dimension of the OpenXR recommendation exceeds it, the runtime and wgpu limits
@@ -25,43 +36,7 @@ second graphics device, driver tracing, or camera diagnostics that restart the c
   that only the geometry source prelude changes. Verify both eyes in motion
   before making shared prepass the Android default.
 
-- The shared Babylon.js integration starts at upstream `c4deb73979` (9.38.1
-  release plus newer master fixes). [Babylon.js fork #18](https://github.com/rebeckerspecialties/Babylon.js/pull/18)
-  contains the rebased shared PBR UBO (`27359f019f`) and retained bundle, render
-  and per-eye geometry changes (`f1de75ae99`), plus the spectator-safe projection
-  clear on top of upstream lazy clears (`760ed4de58`). The follow-up
-  `9d241226dd` retains one-shot prepared draw contexts for the first primary
-  projection targets. Its 265 focused source tests and 16 Portal UMD checks
-  passed; the headset receipt below is for `760ed4de58`, not that follow-up.
-  Keep bit-exact integer staging, same-frame A/B/A isolation and recorded-draw
-  buffer protection.
-- Upstream already contains the fast snapshot clear (#19196), first post-process
-  extent (#19269), on-demand video pipeline (#19233), scissor (#19273), utility
-  picking (#19275), compute binding reuse (#19276), texture upload (#19277),
-  frame timing (#19279), glow depth (#19281), MRT count (#19282), effect-layer
-  filtering (#19293), single-buffer groups (#19298) and async pipelines (#19090).
-  Retire those backports when switching the consumers, not from the older pinned
-  release. Keep the per-eye prepass extent, geometry gathering, and prepared XR
-  draw-context work until equivalent behavior is verified. Check reprojection,
-  transparent depth and spectator output separately before dropping any clear
-  or output-target hunk.
-- The [last hosted three-APK build](https://github.com/rebeckerspecialties/webapp/actions/runs/47699628270)
-  used separate JS source pins. It is the qualified Pico media control, not the
-  shared-engine candidate. [Samples #12](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/pull/12)
-  builds ESM from `760ed4de58` without the 9.37.1 text rewrites and verifies the
-  APK's engine receipt. [Hosted Samples candidate](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/actions/runs/47709375073).
-  That run passed. The exact APK (SHA-256 `18dfdc52106065a058cdb4044a3695482b861b8747ce1f168c855967401968cd`)
-  ran offline on Quest 1: two-pass stereo with and without depth and the quad
-  image passed. The quad ran at 71.58 FPS with four missed refreshes in 23.0 s
-  steady. A direct intent completed the 32-frame stereo fixture and returned
-  to the menu; the first log-stream round-trip attempt timed out.
-  Portal's verified UMD built from both revisions with
-  `BABYLONJS_SOURCE_REVISION` and `BABYLONJS_SOURCE_VERSION`; keep these in the
-  environment for packaging and receipt verification. Factotum's 9.38.0
-  packaged overlay still needs a semantic rebase, especially first-use
-  pipeline yielding and XR depth/clear behavior. Verify the SHA in all three
-  CI APKs before replacing the remaining offline controls. The Factotum
-  device timing below does not use the integration branch.
+- *(Historical 9.38.1 receipt, superseded by `Babylon.js#20` / `Samples#14` / `webapp#1373` above)*: the prior shared Babylon.js integration started at upstream `c4deb73979` via [Babylon.js fork #18](https://github.com/rebeckerspecialties/Babylon.js/pull/18) and [Samples #12](https://github.com/rebeckerspecialties/babylonnative-webxr-samples/pull/12) (`760ed4de58`). Keep `BABYLONJS_SOURCE_REVISION` and `BABYLONJS_SOURCE_VERSION` in the environment for packaging and receipt verification, and verify the SHA in all three CI APKs before replacing offline controls.
 - Pico baseline education, Wi-Fi off, PID 27461: the 1 kHz process-scoped
   simpleperf run collected 2,769 CPU samples in 4.99 s with none lost.
   Megamorphic LoadIC, LoadIC trampoline and KeyedLoadIC builtins account for
@@ -943,3 +918,23 @@ Drive the independent texture decoder from monotonic playing time in that case
 only. Preserve the MediaPlayer position for audio-bearing clips and direct
 compositor surfaces. Samples cases 109/110 run a real, silent 24 fps stereo
 remux at 72 Hz; verify actual left/right source content, not just currentTime.
+
+## Quest 1 & Pico 4 Ultra handoff (2026-12-13, wgpu 31.0.1)
+
+- **Stack:** `wgpu` `48775081a` (v31.0.1 patch stack), `wgpu-native` `34452f83`, Babylon.js `93b0673995`, BabylonNative `7ffd979d` (`integration/quest-wgpu-31.0.1`), WebXR Samples `885378b`.
+- **Pico 4 Ultra `gprobe` sequence:** run `adb -s PA92Y0MGJ8170280G shell gprobe -e` before launch, attach with `gprobe -s <PACKAGE>` after the PID exists, and finish with `gprobe -d` before uninstrumented timing. Zero trace contexts or a connection reset invalidates the capture.
+- **Installed Quest 1 (`1PASH9B73E0193`) Release APKs:**
+  - AR Portal (`com.android.babylonnative.playground`): SHA-256 `e1ed20d8dadfe2ee1ccfab914adb976b0894081ab07f4e6715b0aaf89825a16a` (`:app:verifyReleasePortalApk` passed against `93b0673995`).
+  - WebXR Samples (`com.rebeckerspecialties.xrsamples`): SHA-256 `47f79b8c530aab337f2afa8d2309a31ec2dcdcd0bc55bd9dc37e35efc52dabfa` (`android/check-apk.py` passed).
+- **AR Portal (Quest 1, `2032×2245` 2-slice 4× MSAA, `fixedFoveation=1`, GT-VBAO + live reflection probe + GlowLayer + GPU particles, `ProjectionReleaseWaitMode::None`, 0 `FenceChecker` timeouts):**
+  - Phantom Oculus Go generic wand fixed (`e417171d`: `controllerMeshes` `13 → 6` with 1 Touch controller).
+  - Outside `1.8 m`: `13–15/60 FPS` (`14–16 FPS` at `1.4 m`, `Prd=107–112 ms`, `bundles=2`).
+  - Full-view `0.85 m`: `6.6 → 12–14/60 FPS` (`gpu=59–67 ms`, `js=15–18 ms`).
+  - Stepped inside `-0.6 m`: `5.2–6.0 → 12–14/60 FPS` sustained / `15–18 FPS` non-AO (`passes=2`, `gl=0`).
+  - Look-down (doorway offscreen): `10 → 20/60 FPS` (`passes=2`, `gl=0`, `Prd=82 ms`, 0 timeouts).
+- **WebXR Samples (Quest 1, `1216×1344`, single-pass multiview 4× MSAA unlocked by `5d358e8e`):**
+  - Menu: `72/72 FPS` (`App=8.3 ms`, `Stale=0`, stereo-correct laser).
+  - Tracked Input Selection 3×3 (`Fov=3`, `passes=1`): `36/72 FPS` locked (`App=22.8–23.2 ms`, `CPU&GPU=26.0–26.6 ms`, `eyeMs=20.7 ms`), up from two-pass `24–36 FPS` (`28.7–37.4 ms`). Tracked 2×2: `45–56/72 FPS` (`App=17.0–18.2 ms`).
+  - Space Warp scored benchmark: `2 shapes held 35.7 fps` (`ASW=72`, `Stale=0`), `3 shapes measured 28.9 fps`.
+  - Qualification: `test-roundtrip.py` 3/3 PASS; `test-layers.py` `[25,26,27,28,3,4,5,6,101]` 9/9 PASS; `validateDensity` (`sampleCount=4`) PASS (`240/0/240` peripheral collapse).
+- **Rejected / non-stacking experiments:** `OpenXrAdaptivePacer` (+1 frame latency `Prd=128 ms`, 5–7 FPS cliff), unconditional `WaitCurrent` (5–8 FPS), shared prepass vs separate geometry buffer (+4 passes, mismatched MSAA), unthrottled 128 px GlowLayer / 333 ms probe cadence, `getGPUFrameTimeCounter()`-only AO scheduling, `COPY_SRC` density-validation flag during timing (`+8–12 ms/frame` UBWC loss), and Quest 1 WGSL `subgroups` (unsupported on Adreno 540).

@@ -159,6 +159,9 @@ for (const mode of ["ready", "handheld", "single eye", "draw throws", "prepare r
         manager.onXRSessionEnded.tick();
         scene.onDisposeObservable.tick();
         assert.equal(manager._takePreparedProjectionRenderer, undefined);
+        if (mode === "ready" || mode === "handheld") {
+            assert.equal(Object.prototype.hasOwnProperty.call(manager, "_takePreparedProjectionRenderer"), true);
+        }
         assert.deepEqual(retired, contexts);
         if (mode === "single eye") assert.equal(ends, 16);
         if (mode === "running loop" || mode === "live target") assert.equal(creates, 0);

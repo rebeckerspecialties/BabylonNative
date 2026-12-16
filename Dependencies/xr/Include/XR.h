@@ -93,6 +93,7 @@ namespace xr
         uint32_t QueueIndex{};
         uint32_t MaxTextureDimension2D{};
         bool (*WaitForSubmittedWork)(){};
+        bool (*PreWaitFrame)(){};
         bool SupportsNonSubsampledDensityMaps{};
     };
 
@@ -340,8 +341,13 @@ namespace xr
                     bool GripPoseAvailable{true};
                     bool AimPoseAvailable{true};
 
-                    void SetControllerPoseStates(PoseState grip, PoseState aim)
+                    void SetControllerPoseStates(PoseState grip, PoseState aim, bool hasInteractionProfile = true)
                     {
+                        if (!hasInteractionProfile && grip != PoseState::Located && aim != PoseState::Located)
+                        {
+                            grip = PoseState::Inactive;
+                            aim = PoseState::Inactive;
+                        }
                         GripPoseAvailable = grip == PoseState::Located;
                         AimPoseAvailable = aim == PoseState::Located;
                         TrackedThisFrame = GamepadTrackedThisFrame = grip != PoseState::Inactive || aim != PoseState::Inactive;

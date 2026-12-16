@@ -39,11 +39,11 @@ This branch is a durable WebGPU/wgpu-native fork, not an upstream bgfx replaceme
 
 ## Local Workspace
 
-- Canonical BabylonNative checkout: `/Users/matt/src/BabylonNative` on branch `wgpu`.
-- Babylon.js fork checkout used for staged upstream fixes: `/Users/matt/src/Babylon.js` on branch `codex/webgpu-wgsl-gui3d-particles`.
-- Prefer the canonical checkouts above. Codex worktrees under `/Users/matt/.codex/worktrees/...` may be detached and stale.
+- Canonical BabylonNative checkout: `/Users/matt/src/BabylonNative` on branch `wgpu`. Use isolated git worktrees (never edit dirty canonical checkouts directly) for PR/integration work.
+- Babylon.js integration branch for Quest / Android XR `wgpu 31.0.1`: `rebeckerspecialties/Babylon.js#20` (`integration/android-xr-wgpu-31.0.1`, pinned at `7427f6dfe1` on upstream `master` `4451992a1a` plus open upstream PRs #19376, #19377, #19392, #19409–#19411, #19414–#19416).
+- Prefer clean worktrees off tracked integration branches over detached Codex worktrees under `/Users/matt/.codex/worktrees/...`.
 - Runtime changes, tests and handoffs for JsRuntimeHost, AndroidExtensions and UrlLib belong in this monorepo. The old forks are for provenance only. The [handoff ledger](Documentation/QuestRuntimeHandoff.md) maps their historical PRs to the maintained ones.
-- Keep one active Quest installation per app. Before replacing a differently signed package, confirm which app's data may be cleared. Retain CI run links, APK hashes and compact device receipts; remove superseded local APKs and test-only installs after qualification.
+- Replace Quest test builds from scratch, even when signers match. Verify the APK's application ID, uninstall that exact test package without retaining data, confirm it is absent, then install without `-r`. Do not create another variant to bypass a signer mismatch or remove unrelated packages. Retain the CI run, APK hash and compact device receipts; remove superseded artifacts and test-only installs after qualification.
 - Use Rust through rustup, especially `/Users/matt/.rustup/toolchains/1.94.1-aarch64-apple-darwin/bin`, so Rust LLVM stays aligned with the Xcode 26.5/LTO work.
 - Do not commit build outputs or generated dependency trees. Build artifacts should stay under top-level build directories.
 
@@ -86,9 +86,11 @@ runtime-first/test-second branches, attribution, current upstream pins, and
 validation commands. Those sibling repositories are durable work, not build
 artifacts to clean away. Use `configure-integration.mjs --canonical` and
 `validate-m4.mjs --canonical --run` to target the merged checkout. Ordinary
-builds use the published parity runtime at `8322fe1a` and apply
-`Patches/wgpu-native/0001-wgpu-30.0.1.patch` to align its wgpu dependencies
-with the workspace. A source override must already contain that patch.
+builds pin **`wgpu 31.0.1`** (`rebeckerspecialties/wgpu#24`, `48775081ae9b2ce140315016c477bd5d7adf39a1`)
+and **`wgpu-native`** (`34452f836d3b802e49f25d9af54ef3237ae9323f`) directly in
+`Cargo.toml` / `CMakeLists.txt` (superseding the historical `8322fe1a` +
+`0001-wgpu-30.0.1.patch` pin). A source override must match that `wgpu 31.0.1`
+revision.
 
 The local M4 Max exposes Metal and runs real WebGPU workloads with full
 execution access. A missing-adapter result in a restricted process does not
@@ -152,44 +154,14 @@ No new Babylon.js source experiment was needed for these integration fixes.
 Do not create replacement upstream PRs before integration acceptance, and
 preserve author/email/date plus source-commit provenance when reshaping tests.
 
-## Earlier Screenshot Baseline
+## Remaining NativeWgpu Visual Exclusions & TODOs
 
-- GUI3D now compiles through real Babylon.js WGSL paths, not the old validation shim:
-  - `26` GUI3D SpherePanel
-  - `177` GUI Near Menu
-- `176` GUI Slate is still not visually accepted. The native screenshot diff is
-  concentrated in the slate header/top-right controls: `377` pixels
-  (`0.157%`) differ at threshold `25`, and `renderCount=120/240` produced the
-  same result. Keep `errorRatio: 0.1` so this remains an automated failure
-  instead of a manual-inspection miss.
-- Browser visual tests now imported into the native catalog:
-  - `Texture Repetition - Standard Material` currently passes natively with
-    `2` differing pixels.
-  - `Texture Repetition - PBR Material` currently has a real native mismatch
-    (`7,808` pixels, about `3.25%`), so its native `errorRatio` is tightened to
-    `1.0` to keep it failing until root-caused.
-- `Lighting Volume` was force-run with NativeWgpu and only differed by
-  `22` pixels; do not tighten it without new visual evidence of missing
-  semantic content.
-- Refraction and material-plugin coverage now has useful NativeWgpu signal:
-  - `131` Simple refraction
-  - `249` PBR refraction
-  - `314` Refraction local cube map STD
-  - `315` Refraction local cube map PBR
-  - `376` MeshDebugPluginMaterial
-- GLSL-only samples should stay explicitly excluded from NativeWgpu unless they gain WGSL implementations:
-  - `337` Material Plugin uses GLSL-only custom MaterialPlugin code.
-  - `656` Particles - Effects uses custom GLSL `createEffectForParticles`.
-- Particle ramp-gradient tests are passing:
-  - `649` Particles - Ramp Gradient
-  - `650` Particles - Ramp Gradient Remap
-  - `651` Particles - Ramp Gradient Remap Alpha
-- GUI gradient tests are not resolved. Forced NativeWgpu runs still fail with large diffs:
-  - `354` GUI Gradient Linear: about 22k differing pixels
-  - `355` GUI Gradient Radial: about 60k differing pixels
-  - `356` GUI Gradient Linear with transparency: about 50k differing pixels
-
-The GUI gradient failures look like CanvasWgpu/browser-Canvas semantics work, not a screenshot threshold problem: colors/styles are visibly wrong in the saved result images.
+- GUI3D (`26` SpherePanel, `178` GUI Near Menu), `177` GUI Slate, PBR refraction (`250`), local refraction STD/PBR (`315`/`316`), `MeshDebugPluginMaterial` (`378`), texture repetition STD/PBR (`606`/`607`), and particle ramp-gradient tests (`649`–`651`) pass natively; see `Apps/Playground/Scripts/DAWN_VALIDATION.md` for current catalog indices and baselines.
+- GLSL-only samples stay explicitly excluded from NativeWgpu unless they gain WGSL implementations:
+  - `337` Material Plugin (GLSL-only custom `MaterialPlugin`).
+  - `656` Particles - Effects (custom GLSL `createEffectForParticles`).
+- GUI gradient tests remain open CanvasWgpu/browser-Canvas semantics work (not a screenshot threshold problem):
+  - `354` GUI Gradient Linear, `355` GUI Gradient Radial, `356` GUI Gradient Linear with transparency.
 
 ## Validation Commands
 
@@ -426,13 +398,8 @@ Original functional baseline (May 2026):
 - Runtime material overrides still mirror those GLB hints to protect the demo if
   Babylon.js import behavior changes. Keep the GLB hints and the runtime safety
   net in sync.
-- Scene reflection probes are default-off. Enabling the scene probe previously
-  regressed to "only the car is visible" / real room showing through most of the
-  portal. The packaged environment cube override is the current stable
-  reflection path.
-- IBL shadows are default-off. SSAO2 is enabled and tuned down, but the full
-  scene plus SSAO2 still needs a real GPU/CPU optimization pass before treating
-  it as a 60 fps target.
+- Live staggered 6-face `ReflectionProbe` is default-ON (`__nativeArPortalUseSceneReflectionProbe=true`, 1–2 Hz adaptive cadence, including door frame, exterior playspace floor proxy, and 6DOF controller meshes) with amortized single-face WebGPU mipgen; the packaged environment cube remains as fallback/base.
+- IBL shadows are default-off. Cosine-weighted multiview GT-VBAO (live every-frame multiview G-buffer with dynamic resolution/sample tiers) is the default AO path; SSAO2 remains an explicit opt-in control (`ssao2`).
 - Do not reintroduce `scene.freezeActiveMeshes()` or manual active-mesh freezing
   for this demo yet. It caused frustum/portal-stencil regressions where only a
   subset of the scene rendered.
@@ -531,6 +498,49 @@ Open NativeXR portal questions for the next optimization session:
 - A true SpringBoard/display-compositor screenshot path is still needed for AR
   camera passthrough validation. BabylonNative's in-app framebuffer readback is
   not enough evidence for physical camera composition.
+
+## Android XR & wgpu 31.0.1 Measurements (December 2026)
+
+### Pico 4 Ultra `gprobe` GPU Profiling
+
+- Enable the daemon **before** launching the target app:
+  `adb -s PA92Y0MGJ8170280G shell gprobe -e`
+- Launch the app, wait for its PID to exist, then attach by package:
+  `adb -s PA92Y0MGJ8170280G shell gprobe -s <PACKAGE>`
+- Always disable before uninstrumented timing runs:
+  `adb -s PA92Y0MGJ8170280G shell gprobe -d`
+- Zero trace contexts or a connection reset means the capture failed; never draw GMEM spill or GPU PMU claims from a dropped probe.
+
+### Quest 1 (Adreno 540, Vulkan 1.1) Runtime & App Findings
+
+- **Adapter capabilities:** Exposes `timestamp-query`, `texture-compression-astc`, `view-instancing`, `multisample-array`, and `multisampled-array-textures`. Does **not** expose `subgroups` (do not build Quest 1 optimizations around WGSL subgroups).
+- **View-instancing multiview MSAA:** Exposing `multisampled-array-textures` and inferring `multiview_mask = 0b11` for WGSL `enable view_instancing` / `@builtin(view_index)` pipelines (`5d358e8e`) unlocks single-pass multiview 4× MSAA in standard WebXR WebGPU apps (including `input-selection-benchmark`). Note that `NativeWgpu` caches only one descriptor-keyed `createView(desc)` slot per texture: single-pass multiview (`2d-array`) hits 100%, whereas two-pass stereo (`layer 0` / `layer 1`) thrashes that slot per eye and misses `wgpu-hal`'s Vulkan framebuffer cache.
+- **OpenXR controller filtering:** Ignore controllers with an empty interaction profile (`XR_NULL_PATH`) and `PoseState::Unlocated` (`e417171d`), eliminating the phantom Oculus Go generic wand at `(0,0,0)` when only one Touch controller is connected (`controllerMeshes`: `13 → 6`).
+- **AR Portal (`com.android.babylonnative.playground`, Babylon.js `7427f6dfe1` / prior `93b0673995`, `2032×2245` 2-slice 4× MSAA + `fixedFoveation=1` + 100% live multiview GT-VBAO + live reflection probe + GlowLayer + GPU particles, zero `+1` frame latency, 0 `FenceChecker` timeouts):**
+  - Cold-launch TTFMP: `12.5 s → 3.31 s` (`2.35 s` to `enter-request`, default launch enters live AR immediately while `townTicket` preloads asynchronously; opt-in pre-XR prewarm via `__nativeArPortalPrewarmBeforeXr = true`).
+  - Settled outside/full-view: `12–13/60 FPS` (`App=40–50 ms`, `CPU&GPU=69–75 ms`, 0 timeouts) with live every-frame multiview G-buffer + dynamic cached resolution/sample tiers (`1.0×` / `0.72×` / `0.54×`, `PORTAL_FAST_SAMPLES` 2×2 at tier ≥ 1), 6-plane frustum offscreen check (near-plane straddling keeps AO live with full-screen scissor), irradiance-cache staggered 6-face `ReflectionProbe` + amortized single-face updates, and view-gated `GlowLayer`.
+- **WebXR Samples (`com.rebeckerspecialties.xrsamples`, `1216×1344`, Quest V8 Intl monolith):**
+  - Cold menu TTFMP: `~8.5 s → 2.42 s` (`72/72 FPS`, `App=7.7 ms`, `Stale=0`, stereo-correct laser) after splitting `femtovg` ordinary paint into its own `ShaderModule` (Naga v31.0.1 `process_overrides` does not dead-branch-prune `if (false)` or re-compact `filters.wgsl`, previously causing a 5.25 s `libllvm-qgl.so` stall), defaulting `BABYLON_NATIVE_WGPU_PIPELINE_CACHE=ON` on Android, parallelizing `PipelineCompiler` (`2–4` threads), and eager-attaching offscreen XR views.
+  - Tracked Input Selection 2×2 (`Fov=3`): `60/72 FPS` (`App=17.4 ms`, `Early=0`, `Tear=0`); 3×3 (`Fov=3`): `36/72 FPS` with adaptive `PreWaitFrame` queue cap (`2` in-flight below `36 ms`, `1` in-flight at `>= 42 ms`); Space Warp: `21/72 FPS` + `ASW=40–46` (fixing prior `1/72 FPS` timeout); `SelectEmitReleaseBarrier` emits the Adreno 540 color-attachment write-flush barrier on both VR and AR on `monterey`.
+  - Gates: `test-roundtrip.py` 3/3 PASS; `test-layers.py` `[25,26,27,28,51,52,101]` PASS; `validateDensity` (`sampleCount=4`) `240/240/240/240 → 240/0/240/0 → 240/240/240/240` PASS.
+- **Factotum (`com.rebecker.factotum.xr`, `1216×1344`, Quest V8 Intl monolith):**
+  - Cold launch: `0.29 s` WebGPU host init, `8.62 s` first stereo frame, `30/60 FPS` opening scene (`App=18.5 ms`, `Early=0`), 0 phantom controllers, clean teardown.
+- **Wave 2 Native & V8 Shape-Stability / GC Pass (2026-12-15):**
+  - **Rust hot path (`#98`):** cached `BABYLON_NATIVE_WEBGPU_TRACE` and `BABYLON_NATIVE_WEBGPU_STAGING_TRACE` via `OnceLock<bool>` (eliminating ~5.73% `getenv` overhead in `execute_encoder_command` on Quest 1) and stack-allocated `color_attachments` (`<= 8` attachments) per render pass.
+  - **AR Portal JS (`#98`):** replaced `delete manager._takePreparedProjectionRenderer` with `= undefined`, deduplicated `isDoorwayInCameraView` per `renderId` with a reused mono rig array, skipped redundant `syncProbeRenderList()` on steady-state probe refreshes, and added `out` scratch `Vector3` reuse in `portalReferenceFloorPoint`.
+  - **Babylon.js Wave 1+2 (`Babylon.js#20` @ `7427f6dfe1`):** rolled in upstream PRs `#19409`–`#19411` plus Wave 2 `#19414` (`UniformBuffer` single hidden class + specialized static `updateUniform` loops, 1.58×), `#19415` (`Mesh`/`Node` internal storage shape stability + null-prototype thin-instance dicts, 1.64×), and `#19416` (`WebGPUDrawContext`/`MaterialContext`/`WebGPUDataBuffer` single hidden class + `setBuffer` fast path, 2.19×).
+  - **App-side V8/GC wins:** Factotum `rebeckerspecialties/webapp#1375` (monomorphic `VisualizedDataItemWorldView`, default `'packed-index-merge'` depth resort, zero-alloc consumer/date/trail/burnout hot loops, guarded `setEnabled`, `Map` replacing `delete`); WebXR Samples `rebeckerspecialties/babylonnative-webxr-samples#15` (`spatial.ts` scratch `Matrix` + direct plane iteration, guarded `gripModel.mjs`, allocation-free `trackedInput.js`, monomorphic `owned` entries + bounded video validation scopes in `composition.mjs`, hoisted hover-sweep ray in `publicMenu.ts`).
+
+### What Did Not Help or Did Not Stack Well (Do Not Reintroduce)
+
+- **`OpenXrAdaptivePacer` (+1 frame pipelining + synchronous drain at `xrEndFrame`):** added unacceptable `+1` frame input-to-photon latency (`Prd=128 ms`) and collapsed Portal to `5–7 FPS`. Use adaptive `PreWaitFrame` before `xrWaitFrame` (`1` in-flight for `>= 42 ms` GPU frames, `2` in-flight for `<= 36 ms`).
+- **Staggered G-buffer skipping + `portalReprojectUvMv` infinity reprojection & `ndc === null` offscreen test (`7ffd979d`):** caused misaligned AO after-images on head pitch (unflipped `uv` vs top-left `textureLoad`), AO flashing off/on whenever a doorway corner crossed `minZ`, and un-reset Babylon state in `GPURenderBundle` replay. Keep 100% live every-frame G-buffer + dynamic-tier GT-VBAO + 6-plane frustum check.
+- **Unconditional `ProjectionReleaseWaitMode::None` on Quest 1:** let two 65–80 ms Portal frames stack past Oculus's 100 ms `FenceChecker` timeout, causing whole-scene flickering on head turn and `1/72 FPS` Space Warp stalls.
+- **`override image_effects: bool` in combined `femtovg` `shader.wgsl + filters.wgsl`:** Naga v31.0.1 still emits `filters.wgsl` / `blurAt` into ordinary-paint SPIR-V (5.25 s Adreno compile stall); split ordinary paint into its own `ShaderModule`.
+- **Exposing `GPUTextureUsage.TRANSIENT_ATTACHMENT` (`0x20`) under `wgpu-core` 31.0.1:** `wgpu-core` rejects `TRANSIENT_ATTACHMENT` when `depth_or_array_layers != 1`, causing 2-layer multiview MSAA passes in `input-selection-benchmark` to fail validation and draw black.
+- **Shared prepass vs separate geometry buffer on Quest 1:** added 4 passes with mismatched sample counts and no speedup; keep separate geometry buffer default.
+- **Unthrottled 128 px / 64-tap `GlowLayer` & 333 ms `ReflectionProbe` cadence:** burned 10 GlowLayer passes/frame inside the portal (and when looking away) and injected 20–30 ms periodic probe spikes.
+- **Adding `GPUTextureUsage.COPY_SRC` during timing runs (`--ez validateDensity true`):** disables Adreno UBWC compression and adds ~8–12 ms/frame; keep density verification separate from timing runs.
 
 ## Error Handling Expectations
 
